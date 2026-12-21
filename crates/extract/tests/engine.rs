@@ -12,16 +12,12 @@ use arcty_extract::{
     PlanOptions, SafeRelativePath, Selection, VerificationOutcome, Workspace,
 };
 use arcty_formats::{ArchiveIndex, ArchiveInput, BytesInput, EntryId, IndexLimits, InputError};
-use common::{build_zip, parse_zip, Entry};
+use common::{build_zip, Entry};
 
 fn corpus_bytes() -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/corpus/archive-design-examples.zip");
     std::fs::read(path).expect("read corpus fixture")
-}
-
-fn corpus_index() -> ArchiveIndex {
-    parse_zip(corpus_bytes())
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
@@ -48,7 +44,10 @@ fn sample_first_data_offset(bytes: &[u8]) -> usize {
     30 + name_len + extra_len
 }
 
-fn sample_plan(bytes: Vec<u8>, selection: Selection) -> (BytesInput, arcty_extract::ExtractionPlan) {
+fn sample_plan(
+    bytes: Vec<u8>,
+    selection: Selection,
+) -> (BytesInput, arcty_extract::ExtractionPlan) {
     let input = BytesInput::new(bytes);
     let index = ArchiveIndex::parse_zip(&input, &IndexLimits::default()).unwrap();
     let plan = plan_extraction(&index, selection, &PlanOptions::default()).unwrap();
@@ -74,7 +73,11 @@ fn verify_corpus_all_and_selected_entries_without_writing_files() {
         );
     }
     assert_eq!(
-        report.entries.iter().map(|entry| entry.outcome.bytes()).sum::<u64>(),
+        report
+            .entries
+            .iter()
+            .map(|entry| entry.outcome.bytes())
+            .sum::<u64>(),
         7961
     );
 
@@ -231,7 +234,10 @@ fn verify_reports_size_mismatch_and_extract_aborts_without_result() {
         extract_into(&input, &plan, workspace, &control).unwrap_err(),
         ExtractError::Integrity {
             entry: EntryId(0),
-            failure: IntegrityFailure::SizeMismatch { expected: 1792, actual: 1791 }
+            failure: IntegrityFailure::SizeMismatch {
+                expected: 1792,
+                actual: 1791
+            }
         }
     ));
     assert_eq!(aborts.load(Ordering::SeqCst), 1);
@@ -332,9 +338,16 @@ fn workspace_create_write_and_finish_failures_fail_job_and_clean_up() {
         let control = ExtractionControl::for_plan(&plan);
         let (workspace, aborts, _) = TrackingWorkspace::new(mode);
         let error = extract_into(&input, &plan, workspace, &control).unwrap_err();
-        assert!(matches!(error, ExtractError::Output { .. }), "{mode:?}: {error:?}");
+        assert!(
+            matches!(error, ExtractError::Output { .. }),
+            "{mode:?}: {error:?}"
+        );
         assert_eq!(aborts.load(Ordering::SeqCst), 1, "{mode:?}");
-        assert_eq!(control.job().phase(), arcty_extract::JobPhase::Failed, "{mode:?}");
+        assert_eq!(
+            control.job().phase(),
+            arcty_extract::JobPhase::Failed,
+            "{mode:?}"
+        );
         assert!(!control.job().is_visible());
     }
     let control = ExtractionControl::for_plan(&plan);
@@ -399,13 +412,19 @@ fn read_failure_is_reported_and_extract_aborts_workspace() {
     fail.store(true, Ordering::SeqCst);
     assert!(matches!(
         verify(&input, &plan, &CancelToken::new()).unwrap_err(),
-        ExtractError::Input { entry: Some(EntryId(4)), .. }
+        ExtractError::Input {
+            entry: Some(EntryId(4)),
+            ..
+        }
     ));
     let control = ExtractionControl::for_plan(&plan);
     let (workspace, aborts, _) = TrackingWorkspace::new(FailMode::None);
     assert!(matches!(
         extract_into(&input, &plan, workspace, &control).unwrap_err(),
-        ExtractError::Input { entry: Some(EntryId(4)), .. }
+        ExtractError::Input {
+            entry: Some(EntryId(4)),
+            ..
+        }
     ));
     assert_eq!(aborts.load(Ordering::SeqCst), 1);
     assert_eq!(control.job().phase(), arcty_extract::JobPhase::Failed);
@@ -418,7 +437,13 @@ fn control_for_another_plan_is_rejected_and_workspace_is_aborted() {
     let control = ExtractionControl::new(999, 999);
     let (workspace, aborts, _) = TrackingWorkspace::new(FailMode::None);
     let error = extract_into(&input, &plan, workspace, &control).unwrap_err();
-    assert_eq!(error, ExtractError::ControlMismatch { expected: 999, actual: 113 });
+    assert_eq!(
+        error,
+        ExtractError::ControlMismatch {
+            expected: 999,
+            actual: 113
+        }
+    );
     assert_eq!(aborts.load(Ordering::SeqCst), 1);
     assert_eq!(control.job().phase(), arcty_extract::JobPhase::Writing);
     assert!(!control.job().is_visible());
@@ -431,7 +456,9 @@ fn already_cancelled_token_stops_verification() {
     token.cancel();
     assert!(matches!(
         verify(&input, &plan, &token).unwrap_err(),
-        ExtractError::Cancelled { entry: Some(EntryId(4)) }
+        ExtractError::Cancelled {
+            entry: Some(EntryId(4))
+        }
     ));
 }
 
@@ -565,4 +592,3 @@ impl OutputFile for TrackingFile {
         Ok(())
     }
 }
-

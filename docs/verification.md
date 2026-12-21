@@ -233,6 +233,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **Zstandard 連結フレーム（タスク9）**: `decompress_zstd_to_sink` が `StreamingDecoder::into_parts` の残りスライスを次フレームへ渡し、連結された複数 Zstd フレームを順に出力するよう対応。2フレーム連結参照ベクターで内容一致を確認。
 - **Zstandard 辞書対応（タスク9）**: `decompress_zstd_with_dictionary_to_sink` で `ruzstd::Dictionary` をフレーム初期化前に `FrameDecoder::add_dict` へ登録。`--zstd-dict <FILE>` を CLI の open / probe / batch 経路へ接続し、`Archive::open_file_with_zstd_dictionary` / `probe_file_with_zstd_dictionary` を追加。`zstd --train` 生成辞書と `-D` 圧縮参照データで codec と CLI 抽出・probe を確認。
 - **`.deb` の `.zst` メンバーへの辞書伝播（タスク9）**: `open_deb_data_with_zstd_dictionary` / `open_deb_control_with_zstd_dictionary` を追加し、`--zstd-dict` を `.deb` の data/control `.tar.zst` 復号へ渡す。辞書圧縮した `deb_data.tar.zst` を使った CLI 抽出テストを追加。
+- **ZIP Zstd エントリーへの辞書伝播（タスク9）**: `PlanOptions.zstd_dictionary` と `PlannedEntry.zstd_dictionary` を追加し、CLI の `plan_options` が `--zstd-dict` を読み込んで計画へ保持、展開エンジンの `stream_zstd` が辞書付きで ZIP 方法 93/20 を復号する。辞書圧縮した method 93 ZIP 参照データで CLI 抽出を確認。
 - **ZIP 方法 20（旧 Zstd）エイリアス（タスク10）**: `CompressionMethod::from_u16(20)` を `Zstd` にマップし、ZIP のローカルヘッダー検証で中央ディレクトリの正準 method 93 と旧 method 20 の一致を許可。同一参照 ZIP の method を 93/20 に差し替えて verify / extract を確認。
 - **LZ4 legacy 複数ブロックの linked 履歴（タスク9）**: legacy フレームのブロックを独立履歴ではなく同一フレームの履歴を共有して復号するよう修正（一括経路は `decode_block` に frame_start、sink 経路は `decode_block_stream(..., false, ...)`）。`lz4 -l -B4` 生成の複数ブロック legacy 参照フレームで一括・sink 両経路の一致を確認。
 - **CAB ディレクトリ属性（タスク9）**: CFFILE の attribs に 0x10 が立つ場合は `EntryKind::Directory` として分類し、通常ファイルと区別する。既存の plain.cab / mszip.cab テスト通過。

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use arcty_formats::{ArchiveEntry, ArchiveIndex, ByteRange, CompressionMethod, EntryId, EntryKind};
 
@@ -71,6 +72,8 @@ impl Limits {
 pub struct PlanOptions {
     pub limits: Limits,
     pub legacy_name_encoding: Option<LegacyNameEncoding>,
+    /// Optional Zstandard dictionary shared by every planned entry.
+    pub zstd_dictionary: Option<Arc<Vec<u8>>>,
 }
 
 /// Why an extraction plan was rejected.
@@ -162,6 +165,7 @@ pub struct PlannedEntry {
     pub flags: u16,
     pub decoded: bool,
     pub has_integrity: bool,
+    pub zstd_dictionary: Option<Arc<Vec<u8>>>,
 }
 
 /// Immutable, validated plan produced for one archive and policy.
@@ -285,6 +289,7 @@ pub fn plan_extraction(
             flags: entry.flags,
             decoded: entry.decoded,
             has_integrity: entry.has_integrity,
+            zstd_dictionary: options.zstd_dictionary.clone(),
         });
     }
     detect_path_conflicts(&planned)?;

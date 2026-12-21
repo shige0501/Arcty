@@ -1337,6 +1337,22 @@ fn extract_and_probe_zstd_with_dictionary_option() {
         fs::read(out.join("dict_payload")).unwrap(),
         b"dictionary payload from zstd with dictionary\n".repeat(20)
     );
+    let zip = temp.path().join("dict_payload.zip");
+    fs::copy(base.join("dict_payload.zip"), &zip).unwrap();
+    let zip_out = temp.path().join("zip-out");
+    let zip_extract = Command::new(binary())
+        .args(["extract", "--zstd-dict"])
+        .arg(&dict)
+        .arg("-o")
+        .arg(&zip_out)
+        .arg(&zip)
+        .output()
+        .unwrap();
+    assert!(zip_extract.status.success(), "{}", stderr(&zip_extract));
+    assert_eq!(
+        fs::read(zip_out.join("a.txt")).unwrap(),
+        b"dictionary payload from zstd with dictionary\n".repeat(20)
+    );
 }
 
 #[test]

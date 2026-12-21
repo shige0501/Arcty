@@ -36,7 +36,7 @@
 | `.xz` / `.tar.xz` / `.txz` | XZ single/concatenated stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、ヘッダー・index・footer 検証、複数ブロック並列復号、連結ストリーム。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター（legacy `.lzma` は別形式として対応） |
 | `.bz2` / `.tar.bz2` / `.tbz2` | bzip2 | Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック／結合 CRC32、連結ストリーム。`.tar.bz2` はスプールから遅延 TAR 索引化 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
 | `.Z` / `.tar.Z` | Unix compress LZW | LZW 9..16bit 可変幅コード、block mode CLEAR、`.tar.Z` は遅延 TAR 索引化 | 連結ストリーム、旧 compress の一部非標準変種、並列復号 |
-| `.zst` / `.zstd` / `.tar.zst` / `.cpio.zst` | Zstandard | pure Rust `ruzstd` 0.9.1（MIT）で復号。64MiB ウィンドウ上限、連結フレーム、単一ファイル／遅延 TAR／遅延 CPIO | Zstandard の並列ブロック復号（辞書は `--zstd-dict <FILE>` で対応（単一・バッチ・`.deb` の `.zst` メンバー）） |
+| `.zst` / `.zstd` / `.tar.zst` / `.cpio.zst` | Zstandard | pure Rust `ruzstd` 0.9.1（MIT）で復号。64MiB ウィンドウ上限、連結フレーム、単一ファイル／遅延 TAR／遅延 CPIO | Zstandard の並列ブロック復号（辞書は `--zstd-dict <FILE>` で対応（単一・バッチ・ZIP 方法93/20・`.deb` の `.zst` メンバー）） |
 | `.cab` | Microsoft Cabinet | 単一キャビネット、複数フォルダー、非圧縮フォルダー、MSZIP（`CK` + raw Deflate、前ブロック辞書含む）、CFDATA チェックサム検証、ディレクトリ属性分類、バックスラッシュを `/` に正規化 | 複数キャビネット、LZX / Quantum |
 | `.lzma` / `.tlzma` | legacy LZMA1-alone | 5 バイト LZMA プロパティ + 8 バイト unpacked size（未知は EOS マーカー）、単一ファイル／TAR をスプール遅延参照 | `.xz` との自動判別なし（拡張子で選択）、既知サイズヘッダーの一部特殊形、暗号化 |
 

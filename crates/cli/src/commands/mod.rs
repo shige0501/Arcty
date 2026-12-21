@@ -106,6 +106,11 @@ pub(super) fn plan_options(options: &Options) -> PlanOptions {
                 .max(Limits::default().max_decoded_bytes),
             ..Limits::default()
         },
+        zstd_dictionary: options
+            .zstd_dict
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .map(std::sync::Arc::new),
     }
 }
 

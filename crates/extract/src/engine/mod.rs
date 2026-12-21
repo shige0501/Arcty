@@ -382,7 +382,13 @@ where
         CompressionMethod::Bzip2 => stream_bzip2(input, entry, cancel, on_output)?,
         CompressionMethod::Lzma => stream_lzma(input, entry, cancel, on_output)?,
         CompressionMethod::Xz => stream_xz(input, entry, cancel, on_output)?,
-        CompressionMethod::Zstd => stream_zstd(input, entry, cancel, on_output)?,
+        CompressionMethod::Zstd => stream_zstd(
+            input,
+            entry,
+            cancel,
+            on_output,
+            entry.zstd_dictionary.as_deref().map(|dict| dict.as_slice()),
+        )?,
         CompressionMethod::Other(method) => return Err(DecodeFailure::Unsupported(method)),
         CompressionMethod::Gzip
         | CompressionMethod::Lha(_)
@@ -498,13 +504,21 @@ fn stream_zstd<F>(
     entry: &PlannedEntry,
     cancel: &CancelToken,
     on_output: &mut F,
+    dictionary: Option<&[u8]>,
 ) -> Result<(), DecodeFailure>
 where
     F: FnMut(&[u8]) -> Result<(), ExtractError>,
 {
     let compressed = read_entry_bytes(input, entry)?;
-    let output = arcty_codecs::zstd::decompress_zstd(&compressed, entry.uncompressed_size)
-        .map_err(|error| DecodeFailure::Data(format!("zstd: {error}")))?;
+    let result = match dictionary {
+        Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary(
+            &compressed,
+            entry.uncompressed_size,
+            dict,
+        ),
+        None => arcty_codecs::zstd::decompress_zstd(&compressed, entry.uncompressed_size),
+    };
+    let output = result.map_err(|error| DecodeFailure::Data(format!("zstd: {error}")))?;
     emit_decoded(&output, cancel, on_output)
 }
 

@@ -18,6 +18,7 @@ pub enum CompressError {
     InvalidData(&'static str),
     OutputLimitExceeded { limit: u64, produced: u64 },
     Sink(String),
+    Io(String),
 }
 
 impl fmt::Display for CompressError {
@@ -31,41 +32,115 @@ impl fmt::Display for CompressError {
                 "Unix compress output limit {limit} exceeded (already produced {produced})"
             ),
             Self::Sink(message) => write!(f, "Unix compress output sink failed: {message}"),
+            Self::Io(message) => write!(f, "Unix compress input read failed: {message}"),
         }
     }
 }
 
 impl std::error::Error for CompressError {}
 
+enum ChunkSource<'a> {
+    Slice {
+        data: &'a [u8],
+        pos: usize,
+    },
+    Reader {
+        reader: Box<dyn std::io::Read + 'a>,
+        eof: bool,
+    },
+}
+
 struct ChunkReader<'a> {
-    data: &'a [u8],
-    pos: usize,
+    source: ChunkSource<'a>,
     chunk: [u8; 16],
     chunk_bits: u32,
     offset: u32,
 }
 
 impl<'a> ChunkReader<'a> {
-    fn new(data: &'a [u8], pos: usize) -> Self {
+    fn new(data: &'a [u8]) -> Self {
         Self {
-            data,
-            pos,
+            source: ChunkSource::Slice { data, pos: 0 },
             chunk: [0; 16],
             chunk_bits: 0,
             offset: 0,
         }
     }
 
-    fn load(&mut self, width: u32) -> bool {
-        let count = (width as usize).min(self.data.len().saturating_sub(self.pos));
-        if count == 0 {
-            return false;
+    fn new_reader(reader: Box<dyn std::io::Read + 'a>) -> Self {
+        Self {
+            source: ChunkSource::Reader { reader, eof: false },
+            chunk: [0; 16],
+            chunk_bits: 0,
+            offset: 0,
         }
-        self.chunk[..count].copy_from_slice(&self.data[self.pos..self.pos + count]);
-        self.pos += count;
-        self.chunk_bits = (count as u32) * 8;
-        self.offset = 0;
-        true
+    }
+
+    fn load(&mut self, width: u32) -> Result<bool, CompressError> {
+        match &mut self.source {
+            ChunkSource::Slice { data, pos } => {
+                let count = (width as usize).min(data.len().saturating_sub(*pos));
+                if count == 0 {
+                    return Ok(false);
+                }
+                self.chunk[..count].copy_from_slice(&data[*pos..*pos + count]);
+                *pos += count;
+                self.chunk_bits = (count as u32) * 8;
+                self.offset = 0;
+                Ok(true)
+            }
+            ChunkSource::Reader { reader, eof } => {
+                if *eof {
+                    return Ok(false);
+                }
+                let want = width as usize;
+                let mut count = 0usize;
+                while count < want {
+                    match reader.read(&mut self.chunk[count..want]) {
+                        Ok(0) => {
+                            *eof = true;
+                            break;
+                        }
+                        Ok(read) => count += read,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(CompressError::Io(error.to_string())),
+                    }
+                }
+                if count == 0 {
+                    return Ok(false);
+                }
+                self.chunk_bits = (count as u32) * 8;
+                self.offset = 0;
+                Ok(true)
+            }
+        }
+    }
+
+    fn read_byte(&mut self) -> Result<Option<u8>, CompressError> {
+        match &mut self.source {
+            ChunkSource::Slice { data, pos } => {
+                if *pos >= data.len() {
+                    return Ok(None);
+                }
+                let byte = data[*pos];
+                *pos += 1;
+                Ok(Some(byte))
+            }
+            ChunkSource::Reader { reader, eof } => {
+                let mut byte = [0u8; 1];
+                loop {
+                    match reader.read(&mut byte) {
+                        Ok(0) => {
+                            *eof = true;
+                            return Ok(None);
+                        }
+                        Ok(_) => return Ok(Some(byte[0])),
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(CompressError::Io(error.to_string())),
+                    }
+                }
+            }
+        }
     }
 
     fn exhausted(&self, width: u32) -> bool {
@@ -85,30 +160,23 @@ impl<'a> ChunkReader<'a> {
 }
 
 /// Decode a single Unix compress stream into a bounded sink.
-pub fn decompress_compress_to_sink(
-    input: &[u8],
+fn decode_compress_stream(
+    reader: &mut ChunkReader<'_>,
+    flags: u8,
     max_output: u64,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<u64, CompressError> {
-    if input.len() < 3 {
-        return Err(CompressError::Truncated);
-    }
-    if input[..2] != MAGIC {
-        return Err(CompressError::InvalidHeader("magic mismatch"));
-    }
-    let flags = input[2];
+    let block_mode = flags & 0x80 != 0;
     let max_bits = u32::from(flags & 0x1F);
     if !(9..=16).contains(&max_bits) {
         return Err(CompressError::InvalidHeader("invalid maximum code width"));
     }
-    let block_mode = flags & 0x80 != 0;
     let first = if block_mode { 257 } else { 256 };
     let max_max_code = 1u32 << max_bits;
     let mut free_ent = first;
     let mut n_bits = 9u32;
     let mut max_code = (1u32 << n_bits) - 1;
-    let mut reader = ChunkReader::new(input, 3);
-    if !reader.load(n_bits) {
+    if !reader.load(n_bits)? {
         return Ok(0);
     }
     let mut prefix = vec![0u32; max_max_code as usize];
@@ -140,7 +208,7 @@ pub fn decompress_compress_to_sink(
             n_bits = 9;
             max_code = (1u32 << n_bits) - 1;
             clear_pending = false;
-            if !reader.load(n_bits) {
+            if !reader.load(n_bits)? {
                 break;
             }
         }
@@ -151,12 +219,12 @@ pub fn decompress_compress_to_sink(
             } else {
                 (1u32 << n_bits) - 1
             };
-            if !reader.load(n_bits) {
+            if !reader.load(n_bits)? {
                 break;
             }
         }
         if reader.exhausted(n_bits) {
-            if !reader.load(n_bits) {
+            if !reader.load(n_bits)? {
                 break;
             }
             if reader.exhausted(n_bits) {
@@ -231,6 +299,47 @@ pub fn decompress_compress_to_sink(
     }
     flush(&mut out, &mut total, sink)?;
     Ok(total)
+}
+
+/// Decode a single Unix compress stream from a slice into a bounded sink.
+pub fn decompress_compress_to_sink(
+    input: &[u8],
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, CompressError> {
+    if input.len() < 3 {
+        return Err(CompressError::Truncated);
+    }
+    if input[..2] != MAGIC {
+        return Err(CompressError::InvalidHeader("magic mismatch"));
+    }
+    let flags = input[2];
+    let mut reader = ChunkReader::new(&input[3..]);
+    decode_compress_stream(&mut reader, flags, max_output, sink)
+}
+
+/// Decode a single Unix compress stream from a `Read` source.
+pub fn decompress_compress_reader_to_sink<R: std::io::Read>(
+    reader: R,
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, CompressError> {
+    let mut source = ChunkReader::new_reader(Box::new(reader));
+    let mut header = [0u8; 3];
+    let mut filled = 0usize;
+    while filled < 3 {
+        match source.read_byte()? {
+            Some(byte) => {
+                header[filled] = byte;
+                filled += 1;
+            }
+            None => return Err(CompressError::Truncated),
+        }
+    }
+    if header[..2] != MAGIC {
+        return Err(CompressError::InvalidHeader("magic mismatch"));
+    }
+    decode_compress_stream(&mut source, header[2], max_output, sink)
 }
 
 /// Decode a Unix compress stream into memory (bounded by `max_output`).

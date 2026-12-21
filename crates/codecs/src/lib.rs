@@ -23,7 +23,10 @@ pub mod zstd;
 pub use bzip2::{
     decompress_bzip2, decompress_bzip2_reader_to_sink, decompress_bzip2_to_sink, Bz2Error,
 };
-pub use compress::{decompress_compress, decompress_compress_to_sink, CompressError};
+pub use compress::{
+    decompress_compress, decompress_compress_reader_to_sink, decompress_compress_to_sink,
+    CompressError,
+};
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]
 pub use gzip::{

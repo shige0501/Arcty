@@ -23,10 +23,12 @@ use crate::error::{FormatError, FormatErrorKind};
 use crate::input::ArchiveInput;
 use crate::zip::EntryId;
 
+mod decode;
 mod parser;
-use parser::{
-    decode_folder, invalid, io_error, limit_error, parse_plain_header, parse_streams_info, Cursor,
-};
+mod streams;
+use decode::decode_folder;
+use parser::{invalid, io_error, limit_error, parse_plain_header, Cursor};
+use streams::parse_streams_info;
 
 const SIGNATURE: &[u8; 6] = b"7z\xbc\xaf\x27\x1c";
 const SIGNATURE_HEADER_SIZE: u64 = 32;

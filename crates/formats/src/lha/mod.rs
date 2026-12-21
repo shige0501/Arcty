@@ -34,8 +34,10 @@ use crate::range::ByteRange;
 use crate::zip::{EntryId, EntryKind};
 
 /// Length of the method ID field in every supported header level.
+mod levels;
 mod parser;
-use parser::{parse_level0_or_1, parse_level2, read_exact, remaining_is_zero};
+use levels::{parse_level0_or_1, parse_level2};
+use parser::{read_exact, remaining_is_zero};
 
 pub const LHA_METHOD_ID_LEN: usize = 5;
 /// OS type byte used by MS-DOS archives.

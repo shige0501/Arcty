@@ -223,6 +223,9 @@ impl Archive {
                 warnings: Vec::new(),
             });
         }
+        if adapters::lz4::looks_like_lz4(&prefix) {
+            return adapters::lz4::open_lz4_spooled(&*input, path_hint, limits, stage);
+        }
         #[cfg(feature = "deflate")]
         if prefix.starts_with(&[0x1f, 0x8b]) {
             if let Some(archive) =
@@ -247,7 +250,6 @@ impl Archive {
     }
 
     /// Wrap adapter-built parts into a session (used by streaming spool paths).
-    #[cfg(feature = "deflate")]
     pub(crate) fn from_parts(
         format: ArchiveFormat,
         parts: crate::normalized::NormalizedParts,

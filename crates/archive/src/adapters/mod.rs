@@ -14,7 +14,7 @@ mod ar;
 mod cpio;
 pub(super) mod gzip;
 mod lha;
-mod lz4;
+pub(super) mod lz4;
 mod rar;
 mod sevenz;
 pub(super) mod tar;

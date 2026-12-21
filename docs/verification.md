@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（76 件）
+### codecs（77 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（60 件。archive 41、CLI 19）
+### archive / CLI（61 件。archive 42、CLI 19）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **282 件**（codecs 76、formats 105、extract 41、archive 41、CLI 19）。`--no-default-features` の Store のみビルドでも archive の 34 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **284 件**（codecs 77、formats 105、extract 41、archive 42、CLI 19）。`--no-default-features` の Store のみビルドでも archive の 36 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -153,7 +153,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 282 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 284 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -186,5 +186,6 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - 追加の性能改善: DEFLATE の固定 Huffman 表をプロセス内で 1 回だけ構築して共有し、`HistoryWindow` と入出力バッファを項目間で再利用する。さらに最大 9bit のコードを直接引く Huffman ルックアップ表を追加し、長いコードだけ従来の正準木探索へフォールバックする。`--jobs` により `verify` は全サイズで、`extract` は上限付きバッチ（CLI 既定 64MiB）で独立項目を並列復号してから順次トランザクション書き込みする。合計出力が上限を超えてもバッチを繰り返すため、多数の小ファイルは全体サイズにかかわらず並列化され、単一項目だけが上限を超える場合はその項目を逐次ストリーミングする。`FsWorkspace` と export は作成済み／検証済みディレクトリをキャッシュし、Unix ではコピー後に保存先ディレクトリごとに 1 回だけ fsync する。
 - 非ZIPの直接入力化: 平文 TAR、Unix ar/deb/a、CPIO newc/crc、RAR5 Store は、ペイロードを正規化バッファへコピーせず元 `ArchiveInput` の検査済み `ByteRange` を直接参照する。ar / CPIO / RAR5 は `probe` と `open` がヘッダーだけを読み、選択項目の展開時にその範囲だけを読む。TAR は索引作成時に一度ファイル全体を読むが、ペイロードのコピーは行わない。CPIO `crc` のバイトサムは索引作成時に検証するが、遅延 Store 項目の `verify` は CRC-32 を持たないため `NoIntegrityInformation` を返す。
 - **GZIP スプールストリーミング（タスク1の第一歩）**: 単一 GZIP は `gunzip_with_sink` でデコードしながら一意な一時ファイルへ書き、`ArchiveInput` の範囲読み取りとして選択項目だけをストリームする。`max_normalized_bytes` を超える展開結果もディスク容量の範囲で扱える（テストで 4KiB 出力・上限 128B を確認）。`tar.gz` もデコード結果をスプールしてから TAR 索引を作るため正規化バッファへの二重コピーをなくした。一時ファイルは Archive の Drop で削除する。
+- **LZ4 frame スプールストリーミング**: `decompress_lz4_to_sink` を追加し、64KiB の履歴リングだけで LZ4 ブロックを復号してスプールへ書く。単一 `.lz4` は `max_normalized_bytes` を超える出力も扱え、`.tar.lz4` はスプールから遅延 TAR 索引を作る。コード側テストでストリーミング結果が一括デコーダーと一致し、出力上限が効くことを確認。
 - 残る性能上の制約: `tar.lz4` / LHA / 7z / RAR5 の圧縮項目・LZ4 frame / GZIP+TAR の索引は、引き続き開く段階でメモリまたは上限付き索引バッファを使う。`tar.gz` の TAR 索引はスプールを一度メモリへ読むため真の逐次索引読みではなく、`max_normalized_bytes` を超える TAR.GZ は索引段階で明示エラーになる。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

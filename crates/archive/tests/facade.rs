@@ -1386,3 +1386,23 @@ fn single_gzip_streams_to_spool_beyond_normalized_memory_limit() {
         .unwrap();
     assert_eq!(completed.workspace.files["big.bin"], payload);
 }
+
+#[test]
+fn single_lz4_streams_to_spool_beyond_normalized_memory_limit() {
+    let payload = vec![b'q'; 4096];
+    let bytes = lz4_stored_frame(&payload);
+    let limits = arcty_formats::IndexLimits {
+        max_normalized_bytes: 128,
+        ..arcty_formats::IndexLimits::default()
+    };
+    let archive = Archive::open_bytes_with_index_limits(bytes, &limits).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Lz4);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["data"], payload);
+}

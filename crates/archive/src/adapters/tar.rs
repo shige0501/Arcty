@@ -118,7 +118,6 @@ fn format_tar(stage: ErrorStage, error: TarError) -> ArchiveError {
 
 /// Cheap first-block check used by the GZIP spool path before committing to a
 /// TAR index. A full parse still validates checksums and every header.
-#[cfg(feature = "deflate")]
 pub(crate) fn looks_like_tar_header(block: &[u8]) -> bool {
     if block.len() < 512 {
         return false;

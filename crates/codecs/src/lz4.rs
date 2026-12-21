@@ -31,6 +31,7 @@ pub enum Lz4Error {
         limit: u64,
         produced: u64,
     },
+    Sink(String),
     Allocation,
 }
 
@@ -55,6 +56,7 @@ impl fmt::Display for Lz4Error {
                 f,
                 "LZ4 output limit {limit} exceeded (already produced {produced})"
             ),
+            Self::Sink(message) => write!(f, "LZ4 output sink failed: {message}"),
             Self::Allocation => f.write_str("could not reserve LZ4 output buffer"),
         }
     }
@@ -397,6 +399,408 @@ pub fn decompress_lz4(input: &[u8], max_output: u64) -> Result<Vec<u8>, Lz4Error
         return Err(Lz4Error::InvalidHeader("no LZ4 frame found"));
     }
     Ok(output)
+}
+
+struct Xxh32State {
+    seed: u32,
+    total_len: u64,
+    v1: u32,
+    v2: u32,
+    v3: u32,
+    v4: u32,
+    mem: [u8; 16],
+    mem_size: usize,
+}
+
+impl Xxh32State {
+    fn new(seed: u32) -> Self {
+        Self {
+            seed,
+            total_len: 0,
+            v1: seed.wrapping_add(PRIME1).wrapping_add(PRIME2),
+            v2: seed.wrapping_add(PRIME2),
+            v3: seed,
+            v4: seed.wrapping_sub(PRIME1),
+            mem: [0; 16],
+            mem_size: 0,
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.mem_size + data.len() < 16 {
+            self.mem[self.mem_size..self.mem_size + data.len()].copy_from_slice(data);
+            self.mem_size += data.len();
+            return;
+        }
+        if self.mem_size > 0 {
+            let take = 16 - self.mem_size;
+            self.mem[self.mem_size..].copy_from_slice(&data[..take]);
+            data = &data[take..];
+            let stripe = self.mem;
+            self.process_stripe(&stripe);
+            self.mem_size = 0;
+        }
+        while data.len() >= 16 {
+            self.process_stripe(&data[..16]);
+            data = &data[16..];
+        }
+        self.mem[..data.len()].copy_from_slice(data);
+        self.mem_size = data.len();
+    }
+
+    fn process_stripe(&mut self, stripe: &[u8]) {
+        self.v1 = round(
+            self.v1,
+            u32::from_le_bytes(stripe[0..4].try_into().unwrap()),
+        );
+        self.v2 = round(
+            self.v2,
+            u32::from_le_bytes(stripe[4..8].try_into().unwrap()),
+        );
+        self.v3 = round(
+            self.v3,
+            u32::from_le_bytes(stripe[8..12].try_into().unwrap()),
+        );
+        self.v4 = round(
+            self.v4,
+            u32::from_le_bytes(stripe[12..16].try_into().unwrap()),
+        );
+    }
+
+    fn digest(&self) -> u32 {
+        let mut hash = if self.total_len >= 16 {
+            rotl(self.v1, 1)
+                .wrapping_add(rotl(self.v2, 7))
+                .wrapping_add(rotl(self.v3, 12))
+                .wrapping_add(rotl(self.v4, 18))
+        } else {
+            self.seed.wrapping_add(PRIME5)
+        };
+        hash = hash.wrapping_add(self.total_len as u32);
+        let mut pos = 0usize;
+        while pos + 4 <= self.mem_size {
+            let value = u32::from_le_bytes(self.mem[pos..pos + 4].try_into().unwrap());
+            hash = hash
+                .wrapping_add(value.wrapping_mul(PRIME3))
+                .rotate_left(17)
+                .wrapping_mul(PRIME4);
+            pos += 4;
+        }
+        while pos < self.mem_size {
+            hash = hash
+                .wrapping_add(u32::from(self.mem[pos]).wrapping_mul(PRIME5))
+                .rotate_left(11)
+                .wrapping_mul(PRIME1);
+            pos += 1;
+        }
+        hash ^= hash >> 15;
+        hash = hash.wrapping_mul(PRIME2);
+        hash ^= hash >> 13;
+        hash = hash.wrapping_mul(PRIME3);
+        hash ^ (hash >> 16)
+    }
+}
+
+struct StreamOutput<'a> {
+    sink: &'a mut dyn FnMut(&[u8]) -> Result<(), String>,
+    window: Vec<u8>,
+    window_pos: usize,
+    window_len: usize,
+    pending: Vec<u8>,
+    total: u64,
+    frame_len: u64,
+    block_produced: u64,
+    max_output: u64,
+    content_hash: Xxh32State,
+}
+
+impl<'a> StreamOutput<'a> {
+    fn new(sink: &'a mut dyn FnMut(&[u8]) -> Result<(), String>, max_output: u64) -> Self {
+        Self {
+            sink,
+            window: vec![0u8; 65_536],
+            window_pos: 0,
+            window_len: 0,
+            pending: Vec::with_capacity(65_536),
+            total: 0,
+            frame_len: 0,
+            block_produced: 0,
+            max_output,
+            content_hash: Xxh32State::new(0),
+        }
+    }
+
+    fn start_frame(&mut self) {
+        self.window_pos = 0;
+        self.window_len = 0;
+        self.frame_len = 0;
+        self.block_produced = 0;
+        self.content_hash = Xxh32State::new(0);
+    }
+
+    fn flush(&mut self) -> Result<(), Lz4Error> {
+        if !self.pending.is_empty() {
+            self.content_hash.update(&self.pending);
+            (self.sink)(&self.pending).map_err(Lz4Error::Sink)?;
+            self.pending.clear();
+        }
+        Ok(())
+    }
+
+    fn push_byte(&mut self, byte: u8) -> Result<(), Lz4Error> {
+        let next = self.total.saturating_add(1);
+        if next > self.max_output {
+            return Err(Lz4Error::OutputLimitExceeded {
+                limit: self.max_output,
+                produced: self.total,
+            });
+        }
+        self.window[self.window_pos] = byte;
+        self.window_pos = (self.window_pos + 1) % self.window.len();
+        if self.window_len < self.window.len() {
+            self.window_len += 1;
+        }
+        self.pending.push(byte);
+        self.total = next;
+        self.frame_len += 1;
+        if self.pending.len() >= 65_536 {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn push_bytes(&mut self, bytes: &[u8]) -> Result<(), Lz4Error> {
+        for &byte in bytes {
+            self.push_byte(byte)?;
+        }
+        Ok(())
+    }
+
+    fn byte_at_distance(&self, distance: usize) -> Result<u8, Lz4Error> {
+        if distance == 0 || distance > self.window_len {
+            return Err(Lz4Error::InvalidBlock(
+                "match offset is outside the available history",
+            ));
+        }
+        let index = (self.window_pos + self.window.len() - distance) % self.window.len();
+        Ok(self.window[index])
+    }
+}
+
+fn decode_block_stream(
+    block: &[u8],
+    output: &mut StreamOutput<'_>,
+    independent: bool,
+    max_block: usize,
+) -> Result<(), Lz4Error> {
+    let mut pos = 0usize;
+    while pos < block.len() {
+        let token = block[pos];
+        pos += 1;
+        let mut literal_len = usize::from(token >> 4);
+        if literal_len == 15 {
+            loop {
+                let byte = *block
+                    .get(pos)
+                    .ok_or(Lz4Error::InvalidBlock("literal length is truncated"))?;
+                pos += 1;
+                literal_len = literal_len
+                    .checked_add(usize::from(byte))
+                    .ok_or(Lz4Error::InvalidBlock("literal length overflows"))?;
+                if byte != 255 {
+                    break;
+                }
+            }
+        }
+        let literal_end = pos
+            .checked_add(literal_len)
+            .ok_or(Lz4Error::InvalidBlock("literal length overflows"))?;
+        let literals = block
+            .get(pos..literal_end)
+            .ok_or(Lz4Error::InvalidBlock("literal bytes are truncated"))?;
+        if output.block_produced as usize + literal_len > max_block {
+            return Err(Lz4Error::InvalidBlock(
+                "decoded block exceeds maximum block size",
+            ));
+        }
+        output.push_bytes(literals)?;
+        output.block_produced += literal_len as u64;
+        pos = literal_end;
+        if pos == block.len() {
+            return Ok(());
+        }
+        let offset = u16::from_le_bytes([
+            *block
+                .get(pos)
+                .ok_or(Lz4Error::InvalidBlock("match offset is truncated"))?,
+            *block
+                .get(pos + 1)
+                .ok_or(Lz4Error::InvalidBlock("match offset is truncated"))?,
+        ]);
+        pos += 2;
+        let offset = usize::from(offset);
+        let history_limit = if independent {
+            output.block_produced.min(output.window_len as u64) as usize
+        } else {
+            output.window_len
+        };
+        if offset == 0 || offset > history_limit {
+            return Err(Lz4Error::InvalidBlock(
+                "match offset is outside the available history",
+            ));
+        }
+        let mut match_len = usize::from(token & 0x0F) + 4;
+        if token & 0x0F == 15 {
+            loop {
+                let byte = *block
+                    .get(pos)
+                    .ok_or(Lz4Error::InvalidBlock("match length is truncated"))?;
+                pos += 1;
+                match_len = match_len
+                    .checked_add(usize::from(byte))
+                    .ok_or(Lz4Error::InvalidBlock("match length overflows"))?;
+                if byte != 255 {
+                    break;
+                }
+            }
+        }
+        if output.block_produced as usize + match_len > max_block {
+            return Err(Lz4Error::InvalidBlock(
+                "decoded block exceeds maximum block size",
+            ));
+        }
+        for _ in 0..match_len {
+            let byte = output.byte_at_distance(offset)?;
+            output.push_byte(byte)?;
+        }
+        output.block_produced += match_len as u64;
+    }
+    Ok(())
+}
+
+/// Decode LZ4 frames into a caller-provided sink without retaining the decoded
+/// payload in memory. A 64 KiB ring retains only the history needed for
+/// overlapping and linked-block back-references.
+pub fn decompress_lz4_to_sink(
+    input: &[u8],
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, Lz4Error> {
+    let mut pos = 0usize;
+    let mut frames = 0usize;
+    let mut output = StreamOutput::new(sink, max_output);
+    while pos < input.len() {
+        let magic = read_u32(input, &mut pos)?;
+        if (SKIPPABLE_MIN..=SKIPPABLE_MAX).contains(&magic) {
+            let size = read_u32(input, &mut pos)? as usize;
+            let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
+            input.get(pos..end).ok_or(Lz4Error::Truncated)?;
+            pos = end;
+            continue;
+        }
+        if magic != FRAME_MAGIC {
+            return Err(Lz4Error::InvalidHeader("frame magic mismatch"));
+        }
+        frames += 1;
+        let header_start = pos;
+        let flg = read_u8(input, &mut pos)?;
+        let bd = read_u8(input, &mut pos)?;
+        if (flg >> 6) & 0x03 != 1 || flg & 0x02 != 0 {
+            return Err(Lz4Error::InvalidHeader(
+                "unsupported frame version or reserved flag",
+            ));
+        }
+        if bd & 0x8F != 0 {
+            return Err(Lz4Error::InvalidHeader(
+                "reserved block descriptor bits are set",
+            ));
+        }
+        let independent = flg & 0x20 != 0;
+        let block_checksum = flg & 0x10 != 0;
+        let has_content_size = flg & 0x08 != 0;
+        let content_checksum = flg & 0x04 != 0;
+        if flg & 0x01 != 0 {
+            return Err(Lz4Error::UnsupportedDictionary);
+        }
+        let max_block = block_max_size(bd)?;
+        let content_size = if has_content_size {
+            Some(read_u64(input, &mut pos)?)
+        } else {
+            None
+        };
+        let header_end = pos;
+        let header_checksum = read_u8(input, &mut pos)?;
+        let actual_header = (xxhash32(&input[header_start..header_end], 0) >> 8) as u8;
+        if actual_header != header_checksum {
+            return Err(Lz4Error::ChecksumMismatch {
+                kind: "header",
+                expected: u32::from(header_checksum),
+                actual: u32::from(actual_header),
+            });
+        }
+        output.start_frame();
+        loop {
+            let raw_size = read_u32(input, &mut pos)?;
+            if raw_size == 0 {
+                break;
+            }
+            let uncompressed = raw_size & 0x8000_0000 != 0;
+            let size = (raw_size & 0x7FFF_FFFF) as usize;
+            if size > max_block {
+                return Err(Lz4Error::InvalidBlock("block exceeds maximum block size"));
+            }
+            let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
+            let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
+            pos = end;
+            if block_checksum {
+                let expected = read_u32(input, &mut pos)?;
+                let actual = xxhash32(block, 0);
+                if expected != actual {
+                    return Err(Lz4Error::ChecksumMismatch {
+                        kind: "block",
+                        expected,
+                        actual,
+                    });
+                }
+            }
+            output.block_produced = 0;
+            if uncompressed {
+                if block.len() > max_block {
+                    return Err(Lz4Error::InvalidBlock(
+                        "stored block exceeds maximum block size",
+                    ));
+                }
+                output.push_bytes(block)?;
+                output.block_produced = block.len() as u64;
+            } else {
+                decode_block_stream(block, &mut output, independent, max_block)?;
+            }
+        }
+        output.flush()?;
+        if let Some(expected_size) = content_size {
+            if expected_size != output.frame_len {
+                return Err(Lz4Error::InvalidBlock(
+                    "decoded size disagrees with frame content size",
+                ));
+            }
+        }
+        if content_checksum {
+            let expected = read_u32(input, &mut pos)?;
+            let actual = output.content_hash.digest();
+            if expected != actual {
+                return Err(Lz4Error::ChecksumMismatch {
+                    kind: "content",
+                    expected,
+                    actual,
+                });
+            }
+        }
+    }
+    if frames == 0 {
+        return Err(Lz4Error::InvalidHeader("no LZ4 frame found"));
+    }
+    Ok(output.total)
 }
 
 #[cfg(test)]

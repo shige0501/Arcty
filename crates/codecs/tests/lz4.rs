@@ -103,3 +103,35 @@ fn rejects_checksum_output_limit_dictionary_and_truncation() {
         Err(Lz4Error::Truncated)
     ));
 }
+
+#[test]
+fn streaming_sink_matches_buffered_decoder_and_bounds_output() {
+    use arcty_codecs::lz4::decompress_lz4_to_sink;
+    let mut frame = 0x184D_2204u32.to_le_bytes().to_vec();
+    frame.extend_from_slice(&frame_header(0x20, None));
+    let block = [0x5Bu8, b'h', b'e', b'l', b'l', b'o', 0x05, 0x00];
+    frame.extend_from_slice(&(block.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&block);
+    frame.extend_from_slice(&0u32.to_le_bytes());
+    let expected = decompress_lz4(&frame, 1024).unwrap();
+    let mut collected = Vec::new();
+    let written = decompress_lz4_to_sink(&frame, 1024, &mut |chunk| {
+        collected.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(collected, expected);
+    assert_eq!(written, expected.len() as u64);
+    assert!(matches!(
+        decompress_lz4_to_sink(&frame, 4, &mut |_| Ok(())),
+        Err(Lz4Error::OutputLimitExceeded { limit: 4, .. })
+    ));
+    let stored = stored_frame(b"stored stream", true, true, true);
+    let mut collected = Vec::new();
+    decompress_lz4_to_sink(&stored, 1024, &mut |chunk| {
+        collected.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(collected, b"stored stream");
+}

@@ -10,6 +10,7 @@ pub mod error;
 #[cfg(feature = "deflate")]
 pub mod gzip;
 pub mod lz77;
+pub mod lzma;
 
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]

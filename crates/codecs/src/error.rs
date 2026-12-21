@@ -30,6 +30,12 @@ pub enum CodecError {
     },
     /// The DEFLATE stream ended before the supplied compressed range ended.
     TrailingData,
+    /// LZMA/LZMA2 coder properties are malformed or outside the supported range.
+    InvalidLzmaProperties(&'static str),
+    /// An LZMA/LZMA2 stream is structurally invalid or contradicts its declared size.
+    InvalidLzmaStream(&'static str),
+    /// The dictionary size declared by a coder exceeds the configured limit.
+    DictionaryLimitExceeded { size: u64, limit: u64 },
 }
 
 /// Reasons a canonical Huffman codebook cannot be used for a DEFLATE tree.
@@ -76,6 +82,14 @@ impl fmt::Display for CodecError {
                 "output limit {limit} exceeded (already produced {produced}, next request {requested})"
             ),
             Self::TrailingData => f.write_str("extra complete bytes follow the DEFLATE stream"),
+            Self::InvalidLzmaProperties(reason) => {
+                write!(f, "invalid LZMA properties: {reason}")
+            }
+            Self::InvalidLzmaStream(reason) => write!(f, "invalid LZMA stream: {reason}"),
+            Self::DictionaryLimitExceeded { size, limit } => write!(
+                f,
+                "LZMA dictionary size {size} exceeds the configured limit {limit}"
+            ),
         }
     }
 }

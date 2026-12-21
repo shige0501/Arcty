@@ -57,3 +57,16 @@ fn rejects_bad_crc_truncation_and_output_limit() {
         Err(XzError::OutputLimitExceeded { .. })
     ));
 }
+
+#[test]
+fn decodes_sha256_check_and_rejects_corruption() {
+    let bytes = decode("fd 37 7a 58 5a 00 00 0a e1 fb 0c a1 02 00 21 01 16 00 00 00 74 2f e5 a3 e0 01 2b 00 17 5d 00 34 19 49 ee 8d e9 17 d0 b4 0e 4d 09 64 16 eb d0 28 ec 2b f6 e9 00 00 00 00 42 49 4b cf 0d fb 87 95 01 b6 e3 38 7a 33 d8 19 e1 0f 74 9d 5c 36 c7 d4 1a bb 04 2d bb 93 4d 2a 00 01 4b ac 02 00 00 00 6e 94 14 b9 b6 e9 df 1c 02 00 00 00 00 0a 59 5a");
+    assert_eq!(decompress_xz(&bytes, 1024).unwrap(), PAYLOAD);
+    let mut bad = bytes.clone();
+    let idx = bad.len() - 28;
+    bad[idx] ^= 0xFF;
+    assert!(matches!(
+        decompress_xz(&bad, 1024),
+        Err(XzError::InvalidData(_))
+    ));
+}

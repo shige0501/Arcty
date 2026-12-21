@@ -813,6 +813,122 @@ fn unsupported_7z_filters_encryption_and_split_volumes_fail_explicitly() {
     }
 }
 
+fn lha_fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/formats/tests/fixtures/lha")
+        .join(name);
+    fs::read(path).expect("read LHA fixture")
+}
+
+#[test]
+fn supports_lha_levels_0_to_2_and_lh0_lh5_lh6_lh7() {
+    for (fixture, expected_entries) in [
+        ("level0_lh0.lzh", 3),
+        ("level0_lh5.lzh", 4),
+        ("level1_lh5.lzh", 4),
+        ("level2_lh5.lzh", 4),
+        ("level2_lh6.lzh", 4),
+        ("level2_lh7.lzh", 4),
+    ] {
+        let bytes = lha_fixture(fixture);
+        let probe = Archive::probe_bytes(&bytes).unwrap();
+        assert_eq!(probe.format, ArchiveFormat::Lha, "{fixture}");
+        assert_eq!(probe.entry_count, expected_entries, "{fixture}");
+        let archive = Archive::open_bytes(bytes).unwrap();
+        assert_eq!(archive.format(), ArchiveFormat::Lha);
+        let plan = archive
+            .plan(Selection::All, &PlanOptions::default())
+            .unwrap();
+        assert_eq!(plan.entries().len(), expected_entries, "{fixture}");
+        let report = archive.verify(&plan).unwrap();
+        assert!(report.is_all_verified(), "{fixture}: {report:?}");
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(
+            completed.workspace.files["hello.txt"],
+            b"Hello, LHA world!\n"
+        );
+        assert_eq!(completed.workspace.files["repeat.txt"].len(), 3364);
+        if expected_entries == 4 {
+            assert_eq!(completed.workspace.files["sub/random.bin"].len(), 1500);
+        }
+        assert!(completed.workspace.files["empty.txt"].is_empty());
+        assert!(control.job().is_visible());
+    }
+
+    let dict = Archive::open_bytes(lha_fixture("level2_dict_lh5.lzh")).unwrap();
+    let plan = dict.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = dict
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["dict.bin"].len(), 10239);
+}
+
+#[test]
+fn lha_links_directories_and_unsupported_methods_are_explicit() {
+    let archive = Archive::open_bytes(lha_fixture("level2_meta.lzh")).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries.len(), 5);
+    assert!(page
+        .entries
+        .iter()
+        .any(|entry| entry.name.starts_with("emptydir")));
+    assert!(page
+        .entries
+        .iter()
+        .any(|entry| entry.name.starts_with("link.txt|")));
+    let hello = page
+        .entries
+        .iter()
+        .find(|entry| entry.name == "hello.txt")
+        .unwrap();
+    let plan = archive
+        .plan(Selection::single(hello.id), &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["hello.txt"],
+        b"Hello, LHA world!\n"
+    );
+    let all_error = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap_err();
+    assert!(matches!(
+        all_error.kind,
+        ErrorKind::Plan(PlanErrorKind::UnsupportedEntryKind(_))
+    ));
+
+    let unsupported = Archive::open_bytes(lha_fixture("level2_lh1.lzh")).unwrap();
+    let page = unsupported.list(0, 10);
+    assert_eq!(page.entries.len(), 3);
+    let error = unsupported
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap_err();
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Plan(PlanErrorKind::UnsupportedMethodName(_))
+    ));
+    let stored = page
+        .entries
+        .iter()
+        .find(|entry| entry.name == "empty.txt")
+        .unwrap();
+    let plan = unsupported
+        .plan(Selection::single(stored.id), &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = unsupported
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert!(completed.workspace.files["empty.txt"].is_empty());
+}
+
 fn build_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
     for (name, data) in entries {

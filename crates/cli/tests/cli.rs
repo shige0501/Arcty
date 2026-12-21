@@ -605,6 +605,53 @@ fn supports_7z_and_rar5_store_through_the_cli() {
     assert!(stderr(&denied).contains("plan failed"));
 }
 
+#[test]
+fn supports_lha_levels_and_lh7_through_the_cli() {
+    let temp = TestDir::new("lha");
+    let lha_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/formats/tests/fixtures/lha/level2_lh7.lzh");
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&lha_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: lha"));
+    assert!(stdout(&probe).contains("entries: 4"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&lha_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 4/4 entries"));
+    let out = temp.path().join("lha-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&lha_path)
+        .args(["--entry", "1", "--output"])
+        .arg(&out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("hello.txt")).unwrap(),
+        b"Hello, LHA world!\n"
+    );
+
+    let legacy_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/formats/tests/fixtures/lha/level0_lh5.lzh");
+    let listed = Command::new(binary())
+        .arg("list")
+        .arg(&legacy_path)
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert!(stdout(&listed).contains("sub/random.bin"));
+}
+
 fn build_store_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
     build_multi_store_zip(&[(name, data)])
 }

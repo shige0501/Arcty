@@ -15,4 +15,5 @@ deflate = []
 workspace = true
 
 [dependencies]
+compcol = { version = "=0.7.0", default-features = false, features = ["alloc", "lha"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }

@@ -7,7 +7,7 @@
 | 領域 | 状態 |
 | --- | --- |
 | コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5 / RAR4（Store・LZSS/PPMd 圧縮）、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc、LZ4 / TAR.LZ4 |
-| 方式 | Store / raw DEFLATE、GZIP、LHA `-lh0-` / `-lh5-` / `-lh6-` / `-lh7-`、7z Copy / LZMA / LZMA2 / PPMd、RAR5/RAR4 Store を自前実装し、RAR 圧縮は `rar-reader` を利用 |
+| 方式 | Store / raw DEFLATE、GZIP、LHA `-lh0-` / `-lh5-` / `-lh6-` / `-lh7-`、7z Copy / LZMA / LZMA2 / PPMd、RAR5/RAR4 Store を自前実装し、RAR 圧縮は `rar-reader`、CAB Quantum と LHA lh2 は `compcol` を利用 |
 | ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
 | 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
@@ -25,7 +25,7 @@
 | `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサム、GNU sparse（旧 GNU `S`・pax 0.0 / 0.1 / 1.0、穴のゼロ埋め、`max_normalized_bytes` 上限付きメモリ展開） | リンクの復元、複合フィルター、`max_normalized_bytes` を超える sparse の展開 |
 | `.gz` / `.cpio.gz` | GZIP (RFC 1952) | 1 ファイルを 1 論理出力として展開。複数メンバー連結、FEXTRA/FNAME/FCOMMENT/FHCRC、CRC-32/ISIZE 検査。中身が CPIO `newc`/`crc` なら `.cpio.gz` initramfs として CPIO 項目を遅延索引化 | 暗号化・分割・マルチストリームの逐次 API はなし（初期実装は上限付きメモリ展開） |
 | `.tar.gz` / `.tgz` / `.taz` | GZIP + TAR | GZIP を検証展開して TAR として一覧・検査・選択展開 | 同上。TAR の未対応機能も同様 |
-| `.lzh` / `.lha` | LHA ヘッダーレベル 0〜3 | `-lh0-`（無圧縮）、`-lh1-`（4 KiB 辞書の旧 LHarc 適応 Huffman）、`-lh4-`（`-lh5-` と同じ静的 Huffman レイアウト）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、`-lz5-`（旧 LArc 4 KiB リング）、`-lzs-`（旧 LArc 2 KiB リング）、CRC-16、ディレクトリ・シンボリックリンクの列挙、レベル3の32バイト固定ヘッダー・4バイト次ポインタ付き拡張ヘッダー連鎖・共通ヘッダーCRC | `-lh2-` / `-lh3-` 等、分割・SFX |
+| `.lzh` / `.lha` | LHA ヘッダーレベル 0〜3 | `-lh0-`（無圧縮）、`-lh1-`（4 KiB 辞書の旧 LHarc 適応 Huffman）、`-lh2-`（8 KiB 辞書・適応 Huffman、`compcol` 0.7.0）、`-lh4-`（`-lh5-` と同じ静的 Huffman レイアウト）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、`-lz5-`（旧 LArc 4 KiB リング）、`-lzs-`（旧 LArc 2 KiB リング）、CRC-16、ディレクトリ・シンボリックリンクの列挙、レベル3の32バイト固定ヘッダー・4バイト次ポインタ付き拡張ヘッダー連鎖・共通ヘッダーCRC | `-lh3-` 等、分割・SFX |
 | `.7z` | 単一ボリューム 7z | Copy、LZMA、LZMA2、PPMd（`ppmd-rust`）、bzip2、Deflate、Zstd、BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・BCJ2 x86・Delta フィルター、平文・圧縮ヘッダー、ソリッドフォルダ、単純なマルチコーダー連鎖、BCJ2 の4入力フォルダ、CRC-32、7zAES（AES-256-CBC + SHA-256鍵導出、`IndexLimits.password`） | 分割（`.7z.001`）、BCJ2 以外の複雑な多入出力コーダー |
 | `.rar`（RAR5） / `.partNN.rar` | RAR5 平文ヘッダー | 一覧、ヘッダー CRC、Store（方式 0）の遅延展開、圧縮方式 1〜5・ソリッド・Delta/x86/ARM フィルター・CRC32/BLAKE2sp 検証のスプール展開、複数ボリュームの順次指定による結合 | 予約方式 6〜7、RAR7 圧縮版1、暗号化、未知フィルター／ハッシュ、旧圧縮 |
 | `.rar` / `.r00`（RAR4） | RAR4 | 平文ヘッダー（CRC16）と Store（method 0x30）の一覧・遅延展開、LZSS/PPMd 圧縮（method 0x31〜0x35）・標準フィルターのスプール展開、SFX 検出、複数ボリュームの順次指定による結合 | RAR 1.5/2.x 旧圧縮、RAR4 ソリッド、暗号化、未知 VM プログラム |

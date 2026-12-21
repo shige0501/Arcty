@@ -61,6 +61,8 @@ pub enum LhaMethod {
     Stored,
     /// `-lh1-`: legacy LHarc adaptive Huffman with a 4 KiB dictionary.
     Lh1,
+    /// `-lh2-`: 8 KiB dictionary with adaptive Huffman for literals/lengths and positions.
+    Lh2,
     /// `-lh4-`: static Huffman using the `-lh5-` layout.
     Lh4,
     /// `-lh5-`: 8 KiB dictionary.
@@ -86,6 +88,7 @@ impl LhaMethod {
         match &id {
             b"-lh0-" => Self::Stored,
             b"-lh1-" => Self::Lh1,
+            b"-lh2-" => Self::Lh2,
             b"-lh4-" => Self::Lh4,
             b"-lh5-" => Self::Lh5,
             b"-lh6-" => Self::Lh6,
@@ -102,6 +105,7 @@ impl LhaMethod {
         match self {
             Self::Stored => *b"-lh0-",
             Self::Lh1 => *b"-lh1-",
+            Self::Lh2 => *b"-lh2-",
             Self::Lh4 => *b"-lh4-",
             Self::Lh5 => *b"-lh5-",
             Self::Lh6 => *b"-lh6-",
@@ -120,6 +124,7 @@ impl LhaMethod {
             self,
             Self::Stored
                 | Self::Lh1
+                | Self::Lh2
                 | Self::Lh4
                 | Self::Lh5
                 | Self::Lh6
@@ -237,6 +242,7 @@ impl LhaEntry {
         match self.method {
             LhaMethod::Stored => Some(LhaCodec::Stored),
             LhaMethod::Lh1 => Some(LhaCodec::Lh1),
+            LhaMethod::Lh2 => Some(LhaCodec::Lh2),
             LhaMethod::Lh4 => Some(LhaCodec::Lh4),
             LhaMethod::Lh5 => Some(LhaCodec::Lh5),
             LhaMethod::Lh6 => Some(LhaCodec::Lh6),

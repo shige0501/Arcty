@@ -38,6 +38,8 @@ pub enum LhaCodec {
     Stored,
     /// `-lh1-`: legacy LHarc adaptive Huffman with a 4 KiB dictionary.
     Lh1,
+    /// `-lh2-`: 8 KiB dictionary with adaptive literal/length and position trees.
+    Lh2,
     /// `-lh4-`: static Huffman using the `-lh5-` layout.
     Lh4,
     /// `-lh5-`: 8 KiB dictionary.
@@ -62,6 +64,7 @@ impl LhaCodec {
         match method {
             b"-lh0-" => Some(Self::Stored),
             b"-lh1-" => Some(Self::Lh1),
+            b"-lh2-" => Some(Self::Lh2),
             b"-lh4-" => Some(Self::Lh4),
             b"-lh5-" => Some(Self::Lh5),
             b"-lh6-" => Some(Self::Lh6),
@@ -77,6 +80,7 @@ impl LhaCodec {
         match self {
             Self::Stored => b"-lh0-",
             Self::Lh1 => b"-lh1-",
+            Self::Lh2 => b"-lh2-",
             Self::Lh4 => b"-lh4-",
             Self::Lh5 => b"-lh5-",
             Self::Lh6 => b"-lh6-",
@@ -91,6 +95,7 @@ impl LhaCodec {
         match self {
             Self::Stored => 0,
             Self::Lh1 => 1 << 12,
+            Self::Lh2 => 1 << 13,
             Self::Lh4 => 1 << 13,
             Self::Lh5 => 1 << 13,
             Self::Lh6 => 1 << 15,
@@ -302,6 +307,48 @@ pub fn decode_lh1(
     Ok(output)
 }
 
+/// Decode `-lh2-` compressed bytes using the clean-room compcol LHA
+/// decoder. The method is size-terminated, so the declared original size is
+/// supplied out of band and bounded before allocation.
+pub fn decode_lh2(
+    compressed: &[u8],
+    original_size: u64,
+    max_output: u64,
+) -> Result<Vec<u8>, LhaDecodeError> {
+    use compcol::Algorithm as _;
+    use compcol::Decoder as _;
+    let (target, mut output) = lha_output_buffer(original_size, max_output)?;
+    output.resize(target, 0);
+    let mut decoder =
+        compcol::lha::Lh2::decoder_with(compcol::lha::DecoderConfig::with_len(target));
+    let mut consumed = 0usize;
+    let mut written = 0usize;
+    while written < target {
+        let input = compressed.get(consumed..).unwrap_or(&[]);
+        let (progress, _status) = decoder
+            .decode(input, &mut output[written..])
+            .map_err(|_| LhaDecodeError::InvalidCode("lh2"))?;
+        consumed = consumed.saturating_add(progress.consumed);
+        written = written.saturating_add(progress.written);
+        if written == target {
+            break;
+        }
+        if progress.consumed == 0 && progress.written == 0 {
+            let (finished, status) = decoder
+                .finish(&mut output[written..])
+                .map_err(|_| LhaDecodeError::InvalidCode("lh2"))?;
+            written = written.saturating_add(finished.written);
+            if written == target || status == compcol::Status::StreamEnd || finished.written == 0 {
+                break;
+            }
+        }
+    }
+    if written != target {
+        return Err(LhaDecodeError::UnexpectedEof);
+    }
+    Ok(output)
+}
+
 /// Decode `-lh4-` compressed bytes. Its bitstream layout is the same as
 /// `-lh5-`; only the encoder's block sizing differs.
 pub fn decode_lh4(
@@ -461,6 +508,7 @@ pub fn decode(
     match codec {
         LhaCodec::Stored => decode_stored(compressed, original_size, max_output),
         LhaCodec::Lh1 => decode_lh1(compressed, original_size, max_output),
+        LhaCodec::Lh2 => decode_lh2(compressed, original_size, max_output),
         LhaCodec::Lh4 => decode_lh4(compressed, original_size, max_output),
         LhaCodec::Lh5 => decode_lh5(compressed, original_size, max_output),
         LhaCodec::Lh6 => decode_lh6(compressed, original_size, max_output),

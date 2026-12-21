@@ -1677,7 +1677,7 @@ fn synthetic_decode_entry_checks_sizes_crc_and_methods() {
 
     // Unknown and encrypted-looking method IDs stay in metadata and fail
     // explicitly on decode with the exact raw bytes.
-    for method in [*b"-lh2-", *b"-lh3-", [0x80, b'e', b'n', b'c', 0x81]] {
+    for method in [*b"-lh3-", [0x80, b'e', b'n', b'c', 0x81]] {
         let bytes = level0_archive(
             &method,
             b"mystery",
@@ -1782,10 +1782,10 @@ fn legacy_lzs_lz5_and_lh4_entries_decode_from_synthetic_level0_archives() {
         }
     }
     assert_eq!(
-        LhaMethod::from_id(*b"-lh2-"),
-        LhaMethod::Unsupported(*b"-lh2-")
+        LhaMethod::from_id(*b"-lh3-"),
+        LhaMethod::Unsupported(*b"-lh3-")
     );
-    assert!(!LhaMethod::from_id(*b"-lh2-").is_supported());
+    assert!(!LhaMethod::from_id(*b"-lh3-").is_supported());
 }
 
 #[test]
@@ -1848,4 +1848,21 @@ fn malformed_level3_headers_never_panic() {
             let _ = LhaArchive::parse(&BytesInput::new(mutated), &limits);
         }
     }
+}
+
+#[test]
+fn level2_lh2_fixture_decodes_with_compcol() {
+    let bytes = include_bytes!("fixtures/lha/level2_lh2.lzh");
+    let archive = parse(bytes);
+    assert_eq!(archive.len(), 1);
+    let entry = &archive.entries()[0];
+    assert_eq!(entry.header_level, 2);
+    assert_eq!(entry.method, LhaMethod::Lh2);
+    assert_eq!(entry.raw_name, b"repeat.txt");
+    assert_eq!(entry.original_size, REPEAT.len() as u64);
+    assert_eq!(entry.compressed_size, 88);
+    assert_eq!(entry.file_crc16, 0xf6bf);
+    assert!(entry.header_crc16.is_some());
+    let compressed = slice(bytes, entry.data_range);
+    assert_eq!(entry.decode(compressed).unwrap(), REPEAT);
 }

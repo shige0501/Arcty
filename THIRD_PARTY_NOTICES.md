@@ -127,9 +127,9 @@ at the user's option.
 
 ## compcol
 
-CAB Quantum folders are decoded with `compcol` 0.7.0 (no_std, MIT, MSRV
-1.88; only the `alloc` and `quantum` features are enabled). The crate is used
-at runtime and is not vendored.
+CAB Quantum folders and LHA `-lh2-` entries are decoded with `compcol` 0.7.0
+(no_std, MIT, MSRV 1.88; only the `alloc`, `quantum` and `lha` features are
+enabled). The crate is used at runtime and is not vendored.
 
 The CAB Quantum regression fixture `tests/corpus/cab/quantum_mixed.cab` is the
 unmodified `libmspack/test/test_files/cabd/mszip_lzx_qtm.cab` file from

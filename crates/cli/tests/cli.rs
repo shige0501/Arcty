@@ -2071,3 +2071,23 @@ fn extract_split_mszip_cabinet_parts_with_repeated_cab_part() {
         assert_eq!(computed, crc, "{name}");
     }
 }
+
+#[test]
+fn extract_lha_lh2_member() {
+    let temp = TestDir::new("lha-lh2");
+    let base =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/formats/tests/fixtures/lha");
+    let archive = base.join("level2_lh2.lzh");
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&out)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("repeat.txt")).unwrap(),
+        fs::read(base.join("payload/repeat.txt")).unwrap()
+    );
+}

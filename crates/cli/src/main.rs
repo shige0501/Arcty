@@ -70,7 +70,10 @@ fn run() -> u8 {
             cmd_probe(&archive_path)
         }
         Command::List => {
-            if options.output.is_some() || options.work_dir.is_some() || !options.entries.is_empty()
+            if options.output.is_some()
+                || options.work_dir.is_some()
+                || !options.entries.is_empty()
+                || options.legacy
             {
                 return usage_error("list accepts only --page-size (and an archive path)");
             }
@@ -245,6 +248,9 @@ fn cmd_list(archive_path: &std::path::Path, page_size: usize) -> u8 {
             if entry.encrypted {
                 markers.push_str(" [encrypted]");
             }
+            if entry.unicode_path.is_some() && entry.name != entry.raw_name {
+                markers.push_str(" [unicode-path]");
+            }
             if !matches!(
                 entry.kind,
                 arcty_archive::EntryKind::File | arcty_archive::EntryKind::Directory
@@ -307,7 +313,7 @@ fn cmd_verify(archive_path: &std::path::Path, options: &Options) -> u8 {
         Ok(report) => report,
         Err(error) => {
             eprintln!("verify failed: {error}");
-            return 1;
+            return if is_cancelled(&error) { 130 } else { 1 };
         }
     };
     let mut verified = 0usize;

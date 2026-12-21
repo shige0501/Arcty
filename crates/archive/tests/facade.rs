@@ -194,6 +194,83 @@ fn export_to_an_unusable_destination_reports_every_item_as_not_saved() {
 }
 
 #[test]
+fn export_cache_rechecks_targets_and_normalizes_destination_aliases() {
+    let bytes = build_store_zip(&[("a.txt", b"alpha", None)]);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let temp = TestDir::new("export-cache");
+    let result = archive.extract(&plan, temp.path().join("work")).unwrap();
+    let destination = temp.path().join("dest");
+    assert!(result.export_to(&destination).is_complete());
+    let target = destination.join("a.txt");
+    assert_eq!(fs::read(&target).unwrap(), b"alpha");
+
+    // An equivalent relative spelling resolves to the same cached destination.
+    let alias = destination.join(".");
+    let aliased = result.export_to(&alias);
+    assert!(aliased.is_complete());
+    assert!(matches!(aliased.items[0].status, ExportStatus::Saved));
+
+    // A deleted export is not reported as saved; retry copies it again.
+    fs::remove_file(&target).unwrap();
+    let retried = result.export_to(&destination);
+    assert!(retried.is_complete());
+    assert_eq!(fs::read(&target).unwrap(), b"alpha");
+
+    // Replacing the exported file with different content invalidates the cache.
+    fs::write(&target, b"omega!").unwrap();
+    let changed = result.export_to(&destination);
+    assert!(matches!(
+        changed.items[0].status,
+        ExportStatus::NotSaved { .. }
+    ));
+    assert_eq!(fs::read(&target).unwrap(), b"omega!");
+}
+
+#[cfg(unix)]
+#[test]
+fn export_rejects_symlinked_destination_root_and_internal_parents() {
+    use std::os::unix::fs::symlink;
+
+    let bytes = build_store_zip(&[
+        ("a.txt", b"alpha", None),
+        ("sub/escaped.txt", b"payload", None),
+    ]);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let temp = TestDir::new("export-symlink");
+    let result = archive.extract(&plan, temp.path().join("work")).unwrap();
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let destination = temp.path().join("dest");
+    fs::create_dir_all(&destination).unwrap();
+    symlink(&outside, destination.join("sub")).unwrap();
+    let report = result.export_to(&destination);
+    assert!(!report.is_complete());
+    assert!(matches!(report.items[0].status, ExportStatus::Saved));
+    assert!(matches!(
+        report.items[1].status,
+        ExportStatus::NotSaved { .. }
+    ));
+    assert!(!outside.join("escaped.txt").exists());
+
+    let linked_root = temp.path().join("linked-root");
+    symlink(&outside, &linked_root).unwrap();
+    let report = result.export_to(&linked_root);
+    assert_eq!(report.saved_count(), 0);
+    assert!(report
+        .items
+        .iter()
+        .all(|item| matches!(item.status, ExportStatus::NotSaved { .. })));
+    assert!(!outside.join("a.txt").exists());
+    assert!(!outside.join("sub/escaped.txt").exists());
+}
+
+#[test]
 fn facade_reports_plan_verify_and_extract_errors_with_stage_and_entry() {
     let unsafe_zip = build_store_zip(&[("../evil.txt", b"x", None)]);
     let archive = Archive::open_bytes(unsafe_zip).unwrap();

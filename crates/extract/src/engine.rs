@@ -337,6 +337,10 @@ pub fn extract_into<W: Workspace>(
     let finished = match workspace.finish() {
         Ok(finished) => finished,
         Err(error) => {
+            if control.job.phase() == JobPhase::Cancelled || control.is_cancelled() {
+                let _ = control.job.cancel();
+                return Err(ExtractError::Cancelled { entry: None });
+            }
             let _ = control.job.fail();
             return Err(ExtractError::Output {
                 entry: None,
@@ -352,6 +356,10 @@ pub fn extract_into<W: Workspace>(
     }
     if let Err(error) = control.job.finish_verification() {
         drop(finished);
+        if control.job.phase() == JobPhase::Cancelled || control.is_cancelled() {
+            let _ = control.job.cancel();
+            return Err(ExtractError::Cancelled { entry: None });
+        }
         if control.job.phase() == JobPhase::Writing {
             let _ = control.job.fail();
         }

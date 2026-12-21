@@ -202,8 +202,14 @@ fn unicode_path_must_be_valid_and_consistent_with_the_utf8_flag() {
     let unicode = "日本語.txt".as_bytes();
     let valid = UnicodePathState::Valid(unicode.to_vec());
     assert_eq!(
-        resolve_entry_name(&name_entry(raw, 0, valid.clone()), None),
+        resolve_entry_name(&name_entry(CP932_NAME, 0, valid.clone()), None),
         Ok("日本語.txt".to_owned())
+    );
+    // An ASCII raw name cannot be silently renamed by the extra field, even
+    // when the UTF-8 flag is absent.
+    assert_eq!(
+        resolve_entry_name(&name_entry(raw, 0, valid.clone()), None),
+        Err(NameResolutionError::ContradictoryUnicodePath)
     );
     assert_eq!(
         resolve_entry_name(&name_entry(raw, 0x0800, valid.clone()), None),
@@ -404,17 +410,17 @@ fn plan_rejects_unsafe_names_and_applies_path_limits_after_resolution() {
 
 #[test]
 fn plan_resolves_unicode_path_and_rechecks_legacy_collisions() {
-    let raw = b"legacy.txt";
+    let raw = CP932_NAME;
     let unicode = "日本語.txt".as_bytes();
     let mut unicode_entry = Entry::store(raw.to_vec(), b"x");
     unicode_entry.central_extra = unicode_path_extra(raw, unicode);
     let plan = run_plan(&[unicode_entry], Selection::All, &PlanOptions::default()).unwrap();
     assert_eq!(plan.entries()[0].save_path.as_str(), "日本語.txt");
 
-    let mut utf8_entry = Entry::store(raw.to_vec(), b"x");
-    utf8_entry.central_extra = unicode_path_extra(raw, unicode);
-    utf8_entry.flags = 0x0800;
-    let error = run_plan(&[utf8_entry], Selection::All, &PlanOptions::default()).unwrap_err();
+    let ascii_raw = b"invoice.txt";
+    let mut spoof_entry = Entry::store(ascii_raw.to_vec(), b"x");
+    spoof_entry.central_extra = unicode_path_extra(ascii_raw, b"invoice.txt.exe");
+    let error = run_plan(&[spoof_entry], Selection::All, &PlanOptions::default()).unwrap_err();
     assert_eq!(
         error,
         PlanError {

@@ -7,7 +7,7 @@ use arcty_extract::{
 };
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, BytesInput, CompressionMethod, EntryId, EntryKind,
-    IndexLimits,
+    IndexLimits, UnicodePathState,
 };
 
 use crate::error::{ArchiveError, ErrorStage};
@@ -41,8 +41,13 @@ pub struct ProbeReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryInfo {
     pub id: EntryId,
-    /// Control characters and undecodable bytes are escaped; this is not a save path.
+    /// Preferred display name: a validated Unicode Path extra field when
+    /// present, otherwise the escaped raw name. This is not a save path.
     pub name: String,
+    /// Escaped raw archive name, retained separately for display diagnostics.
+    pub raw_name: String,
+    /// Escaped validated Unicode Path candidate, when the extra field exists.
+    pub unicode_path: Option<String>,
     pub method: CompressionMethod,
     pub kind: EntryKind,
     pub encrypted: bool,
@@ -228,9 +233,17 @@ impl Archive {
 }
 
 fn entry_info(entry: &ArchiveEntry) -> EntryInfo {
+    let raw_name = display_name(&entry.raw_name);
+    let unicode_path = match &entry.unicode_path {
+        UnicodePathState::Valid(bytes) => Some(display_name(bytes)),
+        UnicodePathState::Absent | UnicodePathState::Invalid(_) => None,
+    };
+    let name = unicode_path.clone().unwrap_or_else(|| raw_name.clone());
     EntryInfo {
         id: entry.id,
-        name: display_name(&entry.raw_name),
+        name,
+        raw_name,
+        unicode_path,
         method: entry.method,
         kind: entry.kind,
         encrypted: entry.flags & (0x0001 | 0x0040 | 0x1000) != 0,
@@ -246,7 +259,7 @@ fn display_name(raw: &[u8]) -> String {
         Ok(text) => text
             .chars()
             .map(|ch| {
-                if ch.is_control() {
+                if is_display_hazard(ch) {
                     ch.escape_default().collect::<String>()
                 } else {
                     ch.to_string()
@@ -263,5 +276,59 @@ fn display_name(raw: &[u8]) -> String {
                 }
             })
             .collect(),
+    }
+}
+
+fn is_display_hazard(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{FEFF}'
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arcty_formats::{ByteRange, DescriptorKind, NameEncoding, UnicodePathState};
+
+    #[test]
+    fn list_entry_info_prefers_valid_unicode_path_and_keeps_raw_name() {
+        let entry = ArchiveEntry {
+            id: EntryId(0),
+            raw_name: vec![0x97, 0x5C, 0x92, 0xE8, 0x95, 0x5C, b'.', b'c', b's', b'v'],
+            name_encoding: NameEncoding::Unknown,
+            unicode_path: UnicodePathState::Valid("日本語.txt".as_bytes().to_vec()),
+            method: CompressionMethod::Store,
+            flags: 0,
+            crc32: 0,
+            compressed_size: 0,
+            uncompressed_size: 0,
+            local_header_offset: 0,
+            data_range: ByteRange::new(0, 0).unwrap(),
+            descriptor_kind: DescriptorKind::None,
+            kind: EntryKind::File,
+            external_attributes: 0,
+            version_made_by: 0,
+        };
+        let info = entry_info(&entry);
+        assert_eq!(info.name, "日本語.txt");
+        assert_eq!(info.unicode_path.as_deref(), Some("日本語.txt"));
+        assert_eq!(info.raw_name, r"\x97\x5C\x92\xE8\x95\x5C.csv");
+    }
+
+    #[test]
+    fn display_name_escapes_bidi_and_zero_width_format_characters() {
+        let rendered = display_name("safe\u{202E}txt\u{200B}.exe".as_bytes());
+        assert!(!rendered.contains('\u{202E}'));
+        assert!(!rendered.contains('\u{200B}'));
+        assert!(rendered.contains("\\u{202e}"));
+        assert!(rendered.contains("\\u{200b}"));
     }
 }

@@ -746,6 +746,32 @@ fn rejects_malformed_extra_structure_and_enforces_index_limits() {
             ..
         })
     ));
+
+    // Local-header extras count toward the same cumulative metadata budget as
+    // central metadata. This archive's central directory is only 51 bytes, so
+    // a 60-byte budget passes the early CD check but must reject the 100-byte
+    // local extra before allocating or reading it.
+    let mut entry = Entry::new(b"a.txt".to_vec(), b"hello".to_vec()).store();
+    let mut local_extra = vec![0x34, 0x12, 96, 0x00];
+    local_extra.extend_from_slice(&[0u8; 96]);
+    entry.local_extra = local_extra;
+    let built = build_zip(&[entry], b"");
+    let limits = IndexLimits {
+        max_metadata_bytes: 60,
+        ..IndexLimits::default()
+    };
+    let result = ArchiveIndex::parse_zip(&BytesInput::new(built.bytes), &limits);
+    assert!(matches!(
+        result,
+        Err(FormatError {
+            kind: FormatErrorKind::LimitExceeded {
+                resource: "metadata",
+                ..
+            },
+            entry: Some(EntryId(0)),
+            ..
+        })
+    ));
 }
 
 #[test]

@@ -189,9 +189,10 @@ impl ArchiveIndex {
         for relative in 0..=window_len - EOCD_MIN_SIZE {
             if read_u32(&window, relative) == EOCD_SIG {
                 let comment_len = usize::from(read_u16(&window, relative + 20));
-                let candidate_end =
-                    search_start + relative as u64 + EOCD_MIN_SIZE as u64 + comment_len as u64;
-                if candidate_end == file_len {
+                let candidate_end = search_start
+                    .checked_add(relative as u64)
+                    .and_then(|end| end.checked_add(EOCD_MIN_SIZE as u64 + comment_len as u64));
+                if candidate_end == Some(file_len) {
                     candidates.push((relative, comment_len));
                 }
             }
@@ -563,6 +564,28 @@ impl ArchiveIndex {
                     Some(entry.id),
                 ));
             }
+            metadata_used = metadata_used
+                .checked_add(local_extra_len as u64)
+                .ok_or_else(|| {
+                    FormatError::new(
+                        FormatErrorKind::LimitExceeded {
+                            resource: "metadata",
+                            limit: limits.max_metadata_bytes,
+                        },
+                        Some(local_offset),
+                        Some(entry.id),
+                    )
+                })?;
+            if metadata_used > limits.max_metadata_bytes {
+                return Err(FormatError::new(
+                    FormatErrorKind::LimitExceeded {
+                        resource: "metadata",
+                        limit: limits.max_metadata_bytes,
+                    },
+                    Some(local_offset),
+                    Some(entry.id),
+                ));
+            }
             let variable_len = local_name_len.checked_add(local_extra_len).ok_or_else(|| {
                 FormatError::invalid_entry(
                     "local variable fields overflow",
@@ -881,4 +904,41 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
         bytes[offset + 2],
         bytes[offset + 3],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::BytesInput;
+
+    #[test]
+    fn data_descriptor_matching_both_candidate_shapes_is_rejected_as_ambiguous() {
+        let signature = DESCRIPTOR_SIG.to_le_bytes();
+        let mut bytes = Vec::new();
+        for _ in 0..4 {
+            bytes.extend_from_slice(&signature);
+        }
+        let entry = ArchiveEntry {
+            id: EntryId(0),
+            raw_name: b"a".to_vec(),
+            name_encoding: NameEncoding::Ascii,
+            unicode_path: UnicodePathState::Absent,
+            method: CompressionMethod::Store,
+            flags: 0x0008,
+            crc32: DESCRIPTOR_SIG,
+            compressed_size: u64::from(DESCRIPTOR_SIG),
+            uncompressed_size: u64::from(DESCRIPTOR_SIG),
+            local_header_offset: 0,
+            data_range: ByteRange { offset: 0, len: 0 },
+            descriptor_kind: DescriptorKind::None,
+            kind: EntryKind::File,
+            external_attributes: 0,
+            version_made_by: 0,
+        };
+        let error = parse_data_descriptor(&BytesInput::new(bytes), 0, 16, &entry).unwrap_err();
+        assert!(matches!(
+            error.kind,
+            FormatErrorKind::InvalidHeader(reason) if reason.contains("ambiguous")
+        ));
+    }
 }

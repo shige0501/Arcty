@@ -2,6 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use arcty_extract::{CompletedExtraction, CompletedFile, SafeRelativePath};
 use arcty_formats::EntryId;
@@ -53,7 +54,14 @@ impl ExportReport {
 /// remembers successful copies so a retry only attempts the failed items.
 pub struct ExtractionResult {
     completed: CompletedExtraction<FinishedDirectory>,
-    saved_destinations: Mutex<Vec<Vec<PathBuf>>>,
+    saved_copies: Mutex<Vec<Vec<SavedCopy>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SavedCopy {
+    destination: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
 }
 
 impl std::fmt::Debug for ExtractionResult {
@@ -70,7 +78,7 @@ impl ExtractionResult {
         let saved_destinations = vec![Vec::new(); completed.files.len()];
         Self {
             completed,
-            saved_destinations: Mutex::new(saved_destinations),
+            saved_copies: Mutex::new(saved_destinations),
         }
     }
 
@@ -82,45 +90,90 @@ impl ExtractionResult {
         &self.completed.workspace
     }
 
-    fn saved(&self) -> MutexGuard<'_, Vec<Vec<PathBuf>>> {
-        self.saved_destinations
+    fn saved(&self) -> MutexGuard<'_, Vec<Vec<SavedCopy>>> {
+        self.saved_copies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn already_saved(&self, index: usize, destination: &Path) -> bool {
-        self.saved()[index].iter().any(|saved| saved == destination)
+    fn already_saved(&self, index: usize, file: &CompletedFile, destination: &Path) -> bool {
+        let mut saved = self.saved();
+        saved[index].retain(|copy| {
+            if copy.destination != destination {
+                return true;
+            }
+            let target = target_path(destination, &file.path);
+            match fs::symlink_metadata(&target) {
+                Ok(metadata) => {
+                    let file_type = metadata.file_type();
+                    file_type.is_file()
+                        && !file_type.is_symlink()
+                        && metadata.len() == copy.len
+                        && (copy.modified.is_none() || metadata.modified().ok() == copy.modified)
+                }
+                Err(_) => false,
+            }
+        });
+        saved[index]
+            .iter()
+            .any(|copy| copy.destination == destination)
     }
 
-    fn mark_saved(&self, index: usize, destination: &Path) {
+    fn mark_saved(&self, index: usize, file: &CompletedFile, destination: &Path) {
+        let target = target_path(destination, &file.path);
+        let metadata = fs::symlink_metadata(&target).ok();
+        let copy = SavedCopy {
+            destination: destination.to_path_buf(),
+            len: metadata.as_ref().map_or(file.bytes, fs::Metadata::len),
+            modified: metadata
+                .as_ref()
+                .and_then(|metadata| metadata.modified().ok()),
+        };
         let mut saved = self.saved();
-        if !saved[index].iter().any(|existing| existing == destination) {
-            saved[index].push(destination.to_path_buf());
+        if let Some(existing) = saved[index]
+            .iter_mut()
+            .find(|existing| existing.destination == destination)
+        {
+            *existing = copy;
+        } else {
+            saved[index].push(copy);
         }
     }
 
     /// Copy completed files into `destination` without overwriting anything.
     ///
-    /// The destination directory is created if needed. Each target is opened
-    /// with `create_new`; if a target or its directory cannot be created, that
-    /// item is `NotSaved` and other items are still attempted. A failed copy
-    /// attempts to remove its partial target; failure to clean it up is
-    /// reported as `Unknown` rather than `NotSaved`.
+    /// The destination root is created if needed and must be a real directory,
+    /// not a symbolic link. Parent directories inside it are created one
+    /// component at a time and existing symlinks/reparse points are rejected.
+    /// Each target is opened with `create_new`; if a target or its directory
+    /// cannot be created, that item is `NotSaved` and other items are still
+    /// attempted. A failed copy attempts to remove its partial target; failure
+    /// to clean it up is reported as `Unknown` rather than `NotSaved`.
+    ///
+    /// Successful copies are remembered by canonical destination path together
+    /// with the target's size and modification time. A cache hit is returned
+    /// only if that regular file still exists with the same metadata, so a
+    /// deleted or replaced export is retried instead of falsely reported saved.
     pub fn export_to(&self, destination: impl AsRef<Path>) -> ExportReport {
-        let destination = destination.as_ref().to_path_buf();
-        let destination_ready = fs::create_dir_all(&destination);
+        let requested = destination.as_ref().to_path_buf();
+        let destination_ready = ensure_destination_root(&requested);
+        let destination_key = if destination_ready.is_ok() {
+            fs::canonicalize(&requested).unwrap_or_else(|_| requested.clone())
+        } else {
+            requested
+        };
         let mut items = Vec::with_capacity(self.completed.files.len());
         for (index, file) in self.completed.files.iter().enumerate() {
-            let status = if self.already_saved(index, &destination) {
-                ExportStatus::Saved
-            } else if let Err(error) = &destination_ready {
+            let status = if let Err(error) = &destination_ready {
                 ExportStatus::NotSaved {
                     reason: format!("destination directory is unavailable: {error}"),
                 }
+            } else if self.already_saved(index, file, &destination_key) {
+                ExportStatus::Saved
             } else {
-                let status = self.export_one(file, &destination);
+                let status = self.export_one(file, &destination_key);
                 if matches!(status, ExportStatus::Saved) {
-                    self.mark_saved(index, &destination);
+                    self.mark_saved(index, file, &destination_key);
                 }
                 status
             };
@@ -135,16 +188,49 @@ impl ExtractionResult {
 
     fn export_one(&self, file: &CompletedFile, destination: &Path) -> ExportStatus {
         let source = self.completed.workspace.resolve(&file.path);
-        let mut target = destination.to_path_buf();
-        for component in file.path.components() {
-            target.push(component);
-        }
-        if let Some(parent) = target.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                return ExportStatus::NotSaved {
-                    reason: format!("could not create destination directory: {error}"),
-                };
+        let components = file.path.components();
+        let Some((file_name, parent_components)) = components.split_last() else {
+            return ExportStatus::NotSaved {
+                reason: "completed path has no file name".to_owned(),
+            };
+        };
+        let mut parent = destination.to_path_buf();
+        for component in parent_components {
+            parent.push(component);
+            match fs::create_dir(&parent) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    match fs::symlink_metadata(&parent) {
+                        Ok(metadata)
+                            if metadata.file_type().is_dir()
+                                && !metadata.file_type().is_symlink() => {}
+                        Ok(_) => {
+                            return ExportStatus::NotSaved {
+                                reason: format!(
+                                    "destination parent is not a plain directory: {}",
+                                    parent.display()
+                                ),
+                            };
+                        }
+                        Err(error) => {
+                            return ExportStatus::NotSaved {
+                                reason: format!("could not inspect destination parent: {error}"),
+                            };
+                        }
+                    }
+                }
+                Err(error) => {
+                    return ExportStatus::NotSaved {
+                        reason: format!("could not create destination directory: {error}"),
+                    };
+                }
             }
+        }
+        let target = parent.join(file_name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return ExportStatus::NotSaved {
+                reason: "destination entry already exists; refusing to overwrite".to_owned(),
+            };
         }
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -155,7 +241,7 @@ impl ExtractionResult {
         }
         let mut target_file = match options.open(&target) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 return ExportStatus::NotSaved {
                     reason: "destination entry already exists; refusing to overwrite".to_owned(),
                 };
@@ -176,7 +262,9 @@ impl ExtractionResult {
                 );
             }
         };
-        let result = io::copy(&mut source_file, &mut target_file).and_then(|_| target_file.flush());
+        let result = io::copy(&mut source_file, &mut target_file)
+            .and_then(|_| target_file.flush())
+            .and_then(|_| target_file.sync_all());
         match result {
             Ok(_) => ExportStatus::Saved,
             Err(error) => {
@@ -184,6 +272,47 @@ impl ExtractionResult {
                 cleanup_failed_target(&target, format!("copy failed: {error}"))
             }
         }
+    }
+}
+
+fn target_path(destination: &Path, path: &SafeRelativePath) -> PathBuf {
+    let mut target = destination.to_path_buf();
+    for component in path.components() {
+        target.push(component);
+    }
+    target
+}
+
+fn ensure_destination_root(destination: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) => {
+            let file_type = metadata.file_type();
+            if file_type.is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "destination root is a symbolic link",
+                ));
+            }
+            if !file_type.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "destination path is not a directory",
+                ));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(destination)?;
+            let metadata = fs::symlink_metadata(destination)?;
+            if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "destination root is not a plain directory",
+                ));
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 

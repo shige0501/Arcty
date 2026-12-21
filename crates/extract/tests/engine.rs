@@ -462,6 +462,68 @@ fn already_cancelled_token_stops_verification() {
     ));
 }
 
+#[test]
+fn cancellation_during_finalization_is_classified_as_cancelled_for_success_and_failure() {
+    let (input, plan) = sample_plan(corpus_bytes(), Selection::single(EntryId(4)));
+    for fail_finish in [false, true] {
+        let control = ExtractionControl::for_plan(&plan);
+        let workspace = FinalizeCancelWorkspace {
+            control: control.clone(),
+            fail_finish,
+        };
+        let error = extract_into(&input, &plan, workspace, &control).unwrap_err();
+        assert!(
+            matches!(error, ExtractError::Cancelled { .. }),
+            "fail_finish={fail_finish}: {error:?}"
+        );
+        assert_eq!(control.job().phase(), arcty_extract::JobPhase::Cancelled);
+        assert!(!control.job().is_visible());
+        assert!(control.cancel_token().is_cancelled());
+    }
+}
+
+struct FinalizeCancelWorkspace {
+    control: ExtractionControl,
+    fail_finish: bool,
+}
+
+impl Workspace for FinalizeCancelWorkspace {
+    type Finished = ();
+
+    fn create_file(
+        &mut self,
+        _path: &SafeRelativePath,
+    ) -> Result<Box<dyn OutputFile + '_>, OutputError> {
+        Ok(Box::new(NullOutputFile))
+    }
+
+    fn finish(self) -> Result<Self::Finished, OutputError> {
+        let _ = self.control.cancel();
+        if self.fail_finish {
+            Err(OutputError::Io {
+                operation: "finish",
+                message: "simulated finish failure after cancellation".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn abort(self) {}
+}
+
+struct NullOutputFile;
+
+impl OutputFile for NullOutputFile {
+    fn write_chunk(&mut self, _bytes: &[u8]) -> Result<(), OutputError> {
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), OutputError> {
+        Ok(())
+    }
+}
+
 struct ToggleInput {
     inner: BytesInput,
     fail: Arc<AtomicBool>,

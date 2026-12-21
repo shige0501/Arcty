@@ -64,6 +64,14 @@ pub fn resolve_entry_name(
                 if raw != unicode {
                     return Err(NameResolutionError::ContradictoryUnicodePath);
                 }
+            } else if let Ok(raw) = std::str::from_utf8(&entry.raw_name) {
+                // An ASCII/UTF-8 raw name is already unambiguous. A Unicode
+                // Path that renames it (for example "invoice.txt" to
+                // "invoice.txt.exe") would make listing and saving disagree.
+                // Only legacy raw bytes that are not UTF-8 may be translated.
+                if raw != unicode {
+                    return Err(NameResolutionError::ContradictoryUnicodePath);
+                }
             }
             Ok(unicode.to_owned())
         }

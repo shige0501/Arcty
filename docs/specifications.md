@@ -1,81 +1,221 @@
-# 仕様 ID と受け入れ条件
+# Arcty
 
-基本設計の検証 ID（D01–D04, J01, Z01, P01）を維持し、実装単位の ID を追加する。テスト名・定理名との対応は [verification.md](verification.md) に記録する。
+書庫を一覧表示し、選んだ項目を端末内で検査・展開するための Rust ライブラリと CLI。基本設計は [archive-design.md](archive-design.md)、実装上の境界と依存方向は [docs/architecture.md](docs/architecture.md)、仕様 ID と受け入れ条件は [docs/specifications.md](docs/specifications.md)、実測した検証範囲と未達事項は [docs/verification.md](docs/verification.md) を参照。
 
-## データ復元（codecs）
+## この版で動くこと
 
-| ID | 仕様 | 受け入れる例 | 拒否・境界 |
+| 領域 | 状態 |
+| --- | --- |
+| コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5 の平文ヘッダー、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc、LZ4 / TAR.LZ4 |
+| 方式 | Store / raw DEFLATE、GZIP、LHA `-lh0-` / `-lh5-` / `-lh6-` / `-lh7-`、7z Copy / LZMA / LZMA2、RAR5 Store を自前実装 |
+| ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
+| 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
+| 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
+| 形式検証 | Quint の安全モデルを **Apalache で全実行・全到達状態まで網羅**（Q01）、対照モデルで反例検出、範囲モデルも検証。Lean 4 の LZ77 参照モデル証明。**製品 Rust の Charon/Aeneas 対応証明は未実施** |
+
+対象外（遭遇時は理由を明示して失敗）: 暗号化、分割書庫、RAR5 圧縮方式、7z の BCJ2/IA64 等のフィルター、LHA の旧方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
+
+## 対応形式と拡張子
+
+| 拡張子 | コンテナ / 方式 | この版の範囲 | 明示的に失敗する範囲 |
 | --- | --- | --- | --- |
-| B01 | `BitReader` はバイト内 LSB 優先で読み、要求ビットが足りなければカーソルを進めず失敗する | バイト境界をまたぐ 1/3/13/16 ビット読み | 1 ビット不足、0 ビット以外の不正幅、末尾越え |
-| C01 | CRC-32 は IEEE 802.3 多項式の反射実装。分割更新と一括計算が一致する | `"123456789"` → `CBF43926`、空列 → 0 | 1 バイトずつの更新、任意分割 |
-| D01 | 正しい距離・長さの参照コピーは元の履歴を保ち、重複を再読込しながら指定長だけ追加する | XY, d=2, n=5 → XYXYXYX、d=1 n=258、d=32768 | — |
-| D02 | 距離 0／履歴超過、長さ 3..258 外、予算・容量不足のマッチは履歴も出力も変更しない | d=3 for XY, d=0, n=2/259, cap 6 | 部分バイトを残さない |
-| D03 | 上限付きの原子的マッチ復元に成功すれば出力長は上限以下 | 履歴長+長さ=上限 | 上限超過は失敗し不変 |
-| D04 | 製品用 32 KiB リングバッファは参照リストモデルの末尾ウィンドウと一致する | 書き込み位置折り返し前後、d=1/32768、上書き後 | 製品 Rust との翻訳対応証明は未実施（参照モデルのみ） |
-| H01 | Huffman 表は完全符号（または単一距離符号の特例）だけを受け入れ、終端符号 EOB を必須とする | 固定表、動的 lit/len、距離なしのリテラル専用 | 過剰割当、未完了（特例以外）、長さ 15 超、EOB 欠落、距離コード 30/31 の使用 |
-| H02 | 動的ヘッダーは HLIT≤29、HDIST≤29、コード長順列、繰り返し 16/17/18 の範囲を検証する | RFC 1951 例、zlib/Python 生成の動的ブロック | 初回 16、範囲外の反復、未定義シンボル、表超過 |
-| E01 | DEFLATE は非圧縮・固定・動的ブロック、複数ブロック、履歴のブロック境界越え、BFINAL を処理する | RFC 例、Python zlib 生成の各レベル、大容量反復 | 予約 BTYPE=3、LEN/NLEN 不一致、最終ブロック欠落、ストリーム終了後の完全バイト、不完全な最終ブロック |
-| E02 | デコーダーは入力・出力を任意分割しても一括結果と一致し、待ち状態を明示する | 1 バイト入力、1 バイト出力、出力満杯直後の再開、空スライス | 状態喪失、無限ループ、二重出力なし |
-| E03 | デコーダーの出力上限は書き込み前に検査し、超過時はエラーを返す | 宣言サイズちょうど、リテラル境界 | リテラル・マッチ・非圧縮ブロックで +1 超過、極端に小さい上限 |
-| E04 | 不正入力で panic しない（公開 API はエラーを返す） | 切り詰め、ランダムビット列、全 0/全 FF | 公開関数で panic なし |
+| `.zip` | ZIP32 / ZIP64、Store / Deflate | EOCD/ZIP64 EOCD、64bitサイズ・オフセット・件数、extra 0x0001、32/64bitデータ記述子（署名あり／なし）、CRC-32、検査付き範囲 | 暗号化、分割・複数ディスク、Store/Deflate 以外、SFX の先頭ゴミ |
+| `.jar` | ZIP32 / ZIP64 コンテナ | ルートに `META-INF/MANIFEST.MF` がある ZIP を JAR と構造分類。一覧・検査・選択展開は ZIP と同じ | 暗号化、署名検証（署名は単なるエントリとして扱う） |
+| `.apk` | ZIP32 / ZIP64 コンテナ | ルートに `AndroidManifest.xml` がある ZIP を APK と構造分類。APK v2 署名ブロックのような「ローカル記録と中央ディレクトリの間の非重複領域」を許容 | 暗号化、署名検証、バイナリ XML / `resources.arsc` の意味解析、未対応方式 |
+| `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサム | sparse、リンクの復元、複合フィルター |
+| `.gz` / `.cpio.gz` | GZIP (RFC 1952) | 1 ファイルを 1 論理出力として展開。複数メンバー連結、FEXTRA/FNAME/FCOMMENT/FHCRC、CRC-32/ISIZE 検査。中身が CPIO `newc`/`crc` なら `.cpio.gz` initramfs として CPIO 項目を遅延索引化 | 暗号化・分割・マルチストリームの逐次 API はなし（初期実装は上限付きメモリ展開） |
+| `.tar.gz` / `.tgz` / `.taz` | GZIP + TAR | GZIP を検証展開して TAR として一覧・検査・選択展開 | 同上。TAR の未対応機能も同様 |
+| `.lzh` / `.lha` | LHA ヘッダーレベル 0〜2 | `-lh0-`（無圧縮）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、CRC-16、ディレクトリ・シンボリックリンクの列挙 | ヘッダーレベル 3、`-lh1-`〜`-lh4-`、`-lzs-` 等、分割・SFX |
+| `.7z` | 単一ボリューム 7z | Copy、LZMA、LZMA2、bzip2、Deflate、BCJ x86/ARM/ARMThumb/PowerPC/SPARC・Delta フィルター、平文・圧縮ヘッダー、ソリッドフォルダ、単純なマルチコーダー連鎖、CRC-32 | BCJ2 / IA64 等のフィルター、7zAES、分割（`.7z.001`）、PPMd 等、複雑な多入出力コーダー |
+| `.rar`（RAR5） / `.partNN.rar` | RAR5 平文ヘッダー | 一覧、ヘッダー CRC、Store（方式 0）の検査・展開。`.partNN.rar` はヘッダーを読める範囲で列挙 | 圧縮方式 1〜5、予約方式 6〜7、暗号化、ソリッド、分割・複数ボリュームの結合、Store 以外の復元 |
+| `.rar` / `.r00`（RAR4） | RAR4 | シグネチャ識別のみ | 一覧・展開は明示エラー |
+| `.ar` / `.a` | Unix ar（SysV/GNU/BSD） | 通常メンバー、GNU `//` 長名テーブル、`/offset` 名、BSD `#1/length` 名、記号表のスキップ。Store 相当で CRC なし | 特殊なメンバー種別・暗号化・壊れた数値フィールド。`.a` のリンカ解釈はしない |
+| `.deb` | Debian ar コンテナ | `debian-binary` メンバーを持つ ar を Deb と構造分類。`control.tar.*` / `data.tar.*` はメンバーとして一覧・選択展開（内部の tar は再帰展開しない） | ar の未対応構造、ネストしたアーカイブの自動展開、署名検証 |
+| `.cpio` / `.newc` / `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` | SVR4 newc / crc / POSIX odc / old binary | 通常ファイル・ディレクトリ・シンボリックリンク、4 バイト整列、`TRAILER!!!`。crc 形式はバイトサムを検証 | 暗号化、特殊ノードの復元、gz 圧縮 initramfs の自動複合展開 |
+| `.lz4` / `.tar.lz4` / `.tlz4` | LZ4 frame | 独立・連鎖ブロック、Store/圧縮ブロック、ヘッダー・ブロック・コンテンツの xxHash32、複数フレーム・スキップ可能フレーム。tar を含めば TAR.LZ4 として項目展開 | プリセット辞書 ID、LZ4 legacy 形式、壊れた checksum、`.lz4` 内の非 tar 複合形式 |
+| `.xz` / `.tar.xz` / `.txz` | XZ single stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、単一ストリームのヘッダー・index・footer 検証。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター、legacy `.lzma`、legacy `.lzma`、マルチスレッド XZ ブロック並列化 |
+| `.bz2` / `.tar.bz2` / `.tbz2` | bzip2 | Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック／結合 CRC32。`.tar.bz2` はスプールから遅延 TAR 索引化 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
+| `.Z` / `.tar.Z` | Unix compress LZW | LZW 9..16bit 可変幅コード、block mode CLEAR、`.tar.Z` は遅延 TAR 索引化 | 連結ストリーム、旧 compress の一部非標準変種、並列復号 |
+| `.lzma` / `.tlzma` | legacy LZMA1-alone | 5 バイト LZMA プロパティ + 8 バイト unpacked size（未知は EOS マーカー）、単一ファイル／TAR をスプール遅延参照 | `.xz` との自動判別なし（拡張子で選択）、既知サイズヘッダーの一部特殊形、暗号化 |
 
-## ZIP の解釈（formats）
+基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は、この版ではまだ対応していません。`.xz` / `.bz2` / `.zst` 単体や `.z`（Unix compress）、`.iso`、`.wim`、`.dmg`、`.cab` も今後の候補です。
 
-| ID | 仕様 | 受け入れる例 | 拒否・境界 |
-| --- | --- | --- | --- |
-| Z01 | 全格納範囲・記録領域・管理領域は `u64` の検査付き算術で求め、入力内かつ相互非重複 | サンプル 5 項目、データ記述子あり | 加算オーバーフロー、CD/EOCD 重複、項目同士の重複、入力外 |
-| Z02 | EOCD は末尾最大 65,557 バイトから探索し、コメント長・末尾位置・CD 範囲・件数を照合する。候補が曖昧なら拒否 | コメント付き ZIP、空 ZIP | EOCD なし、署名だけの偽物、候補複数、件数不一致、末尾ゴミ |
-| Z03 | ZIP64 EOCD・locator・extra 0x0001 を検証し、64bit のサイズ・ローカルヘッダーオフセット・件数、32/64bit データ記述子を扱う。中央ディレクトリを索引化し、選択項目の 64bit 格納範囲だけを復号する | ZIP32、ZIP64 の小データ（センチネルと 64bit extra）、ZIP64 データ記述子、64bit 値の extra 単体テスト、外部 `zip -fz` 生成物 | 分割・複数ディスク、欠落/不一致の ZIP64 レコード、重複・範囲外、暗号化、ZIP64 を超える 4GiB 超実ファイルの実メモリ展開テストは未実施 |
-| Z04 | 中央ディレクトリ項目とローカルヘッダーの署名・名前・フラグ・方式・（bit3 なし時の）CRC/サイズを照合する | サンプル、bit3 あり | 不一致、未知の中央署名、可変長領域の切り詰め |
-| Z05 | 汎用フラグ bit3 では既知のデータ末尾だけを検査し、署名あり 16 バイト／なし 12 バイトの候補全体を中央値と照合する | 署名あり・なし、CRC=シグネチャ値の偶然一致 | 両候補不成立、両候補成立の曖昧さ、管理領域へはみ出す、圧縮データ内の署名探索なし |
-| Z06 | Store は圧縮サイズ＝展開サイズを要求する。方式は Store/Deflate/Other を区別し、暗号化フラグは索引に保持して抽出時に拒否する | サンプル 5 項目、方式 0/8 | 方式 12 等、暗号化 bit0/6/13、フラグ bit5 |
-| Z07 | 項目 ID はセッション内で一意で列挙順。名前は生バイトとエンコード情報を保持し、表示名と分離する | UTF-8 フラグ、ASCII、CP932 名、Unicode Path 拡張 | 名前長・extra 長の切り詰め、上限超過、空名前、Unicode Path の CRC/版/UTF-8 不一致 |
-| Z08 | インデックス構築前に件数・メタデータ長・名前長・extra 長を検査し、確保量を制限する | 既定 10,000 項目、16 MiB メタデータ | 上限 +1、算術オーバーフロー |
+## クイックスタート
 
-## 展開と検査（extract）
+Rust 1.88 以上（MSRV。主検証は 1.98.0）。通常のテストは外部ツールを必要としない。
 
-| ID | 仕様 | 受け入れる例 | 拒否・境界 |
-| --- | --- | --- | --- |
-| P01 | 保存名はデコード後の文字列から判定し、絶対パス、`..`、ドライブ／UNC、NUL・制御文字、Windows 禁止文字・予約名・末尾空白/ドットを拒否する。深さ・長さも制限する | `dir/予定表.csv`、`./a/b.txt` の正規化 | `/etc/x`, `../x`, `a/../../x`, `C:\x`, `\\server\x`, `a:stream`, `CON`, `aux.txt`, `a./b`, 深さ 33 |
-| P02 | 選択項目の保存名は NFKC＋Unicode 小文字化キーで衝突検査し、ファイル／暗黙親ディレクトリの競合も検出して項目 ID を返す | 別名の通常ファイル、日本語名、NFD/NFC、全角／半角 | 同名、大小文字違い、正規化差、`a` と `a/b` |
-| N01 | UTF-8 フラグを尊重し、非 ASCII で情報不足の名前は推測せず `AmbiguousNameEncoding`。`Windows31J` を明示した場合だけ CP932 系デコードを試し、失敗や置換文字は保存しない。再デコード後に全衝突を再検査 | `予定表.csv` の `97 5C ... 95 5C`、Unicode Path | 不正 UTF-8、Unicode Path 矛盾、Windows31J 不正列、衝突の再検査漏れ |
-| J01 | `Job` は Writing→Ready→Done のみ可視化。書き込みは予算内、Ready は全書込量＝予期サイズかつ検査済み、Done は Ready からだけ。Done/Cancelled/Failed は吸収状態。確定とキャンセルの競合は直列化され、確定先行後のキャンセルは TooLate | 通常完了、書き込み途中キャンセル、Ready 中キャンセル、確定後キャンセル | 未検査 Done、二重確定、キャンセル後の Done、完了後の取消、上限超過書込 |
-| J02 | 抽出エンジンは途中失敗・CRC 不一致・デコード失敗・キャンセル時に完成結果を返さず、作業領域を破棄する | 破損データ、上限超過、任意境界キャンセル | 部分ファイルの公開、Cancelled/Failed の visible |
-| J03 | `verify` はディスクへ書かず、項目ごとの結果を返す。CRC 不一致、サイズ不一致、不正ストリーム、末尾データ、整合性情報なし、未検査を区別 | 正常 ZIP、CRC 改ざん、サイズ改ざん | 検査失敗を Verified と報告しない、未選択項目を検査済みと報告しない |
-| J04 | 選択外の項目を復元せず、未対応項目を含む全件計画は失敗する。暗号化・リンク・未対応方式は項目 ID 付き | 5 項目から 1 件、全件 | 暗号化項目を全件で黙ってスキップ |
-| I01 | `ArchiveInput` / `Workspace` / `OutputFile` は OS 非依存で、途中読み書き失敗を上位へ返す。`FsWorkspace` は上書きせず、完了結果の Drop で領域を回収する | メモリ出力先、実ファイル、同一計画の検査→展開 | 既存ファイル上書き、作成失敗、書込失敗、未確定結果の露出 |
-| I02 | `export` は再展開せず、外部保存先へ上書きなしでコピーし、項目ごとの結果を返す。内容が完全一致する既存ファイルは書き込み直さず保存済みとして扱い、異なる既存ファイルは拒否する。`export_to_with_cancel` はチャンク境界で中断できる。未完了時は作業領域とマニフェストを残し、CLI の `export --workspace` で別プロセスから未保存項目だけ再試行できる | 初回成功、一部既存ファイル、同一内容の読み飛ばし、再試行、保存中キャンセル | 異なる既存ファイル破壊、再展開、保存失敗で完成結果を失う、部分ファイルの残留を `Saved` と誤報告 |
+```sh
+cargo test --workspace
 
-## 追加コンテナ・コーデック
+cargo run -p arcty-cli -- probe  archive-design-examples.zip
+cargo run -p arcty-cli -- list   archive-design-examples.zip
+cargo run -p arcty-cli -- verify archive-design-examples.zip
+cargo run -p arcty-cli -- extract archive-design-examples.zip --output /tmp/arcty-out
+```
 
-| ID | 仕様 | 受け入れる例 | 拒否・境界 |
-| --- | --- | --- | --- |
-| F01 | ZIP 系コンテナを構造で分類する。ルート `AndroidManifest.xml` があれば APK、ルート `META-INF/MANIFEST.MF` があれば JAR、それ以外は ZIP。APK v2 署名ブロックのようなローカル記録と中央ディレクトリ間の非重複ギャップを許容する。ZIP32/ZIP64 の Store/Deflate に加えて ZIP 方法 12 (bzip2) / 14 (LZMA) を扱う | 最小 JAR、`classes.dex`/`resources.arsc`/`lib/*.so` を含む APK、ギャップ付き APK、ZIP64 の選択展開 | 暗号化、未対応方式、重複・管理領域と重なるギャップ。署名検証はしない |
-| F02 | TAR は ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサムを検証し、通常ファイル・ディレクトリ・シンボリックリンク・特殊項目を分類する。TAR 項目に CRC はないため検証結果は `NoIntegrityInformation` | ustar、GNU、pax、空アーカイブ、切り詰め、不正チェックサム | 壊れたヘッダー、データ範囲外、GNU base-256、sparse。リンクは復元しない |
-| F03 | GZIP は RFC 1952 のヘッダーフラグ、複数メンバー連結、CRC-32、ISIZE を検証する。単体 GZIP は FNAME またはファイル名由来の 1 論理出力、GZIP+TAR は複合アーカイブとして TAR 項目を公開する | 複数メンバー、FEXTRA/FNAME/FCOMMENT/FHCRC、tar.gz、tgz | 不正ヘッダー、FHCRC/CRC/ISIZE 不一致、途中終端、末尾ゴミ、出力上限 |
-| F04 | LHA はヘッダーレベル 0〜2、レベル別チェックサム、拡張ヘッダー、CRC-16、データ範囲を検証し、`-lh0-` / `-lh5-` / `-lh6-` / `-lh7-` を復号する。旧ヘッダーの 0xFF 区切りを `/` に正規化する | レベル 0/1/2、lh0/lh5/lh6/lh7、辞書境界、ディレクトリ、シンボリックリンク、未対応 lh1 | レベル 3、lh1〜lh4、lzs 等、分割・SFX。非対応方式は列挙しても展開時に明示エラー |
-| F05 | 単一ボリューム 7z はヘッダー CRC、平文・圧縮ヘッダー、フォルダー、コーダー、結合、部分ストリーム、CRC-32、ファイル名・属性を検証し、Copy / LZMA / LZMA2 / bzip2 / Deflate / BCJ x86・ARM・ARMThumb・PowerPC・SPARC / Delta と単純な多段コーダーを復号する | Copy、LZMA、LZMA2、bzip2、Deflate、BCJ x86/ARM/ARMThumb/PowerPC/SPARC、Delta、圧縮ヘッダー、ソリッド、ランダム用非圧縮 LZMA2 チャンク、4.5 MiB 出力 | BCJ2/IA64 等、7zAES、分割、PPMd 等、複雑な多入出力、未知の必須プロパティ。非対応は明示エラー |
-| F06 | RAR5 は署名、vint、ヘッダー CRC32、メインヘッダー、ファイル／サービスヘッダー、extra 記録、データ範囲を検証し、Store（方式 0）を CRC32 付きで復号する。圧縮方式は一覧に保持し、選択時に明示エラー | RAR5 Store、複数項目、日本語 UTF-8 名、空ファイル、ディレクトリ、リンク列挙、混在アーカイブの Store 選択 | RAR4、RAR5 圧縮方式 1〜5、予約 6〜7、暗号化、ソリッド、分割・複数ボリューム、SFX。非対応は列挙と展開を区別して明示 |
-| F07 | Unix ar はマジック、60 バイトヘッダー、偶数パディング、ASCII 数値、GNU `//` 長名テーブル・`/offset` 名・BSD `#1/length` 名、記号表のスキップを検証する。`debian-binary` を持つ ar は Deb と分類する | 通常メンバー、GNU 長名、BSD 長名、`.deb` の `debian-binary`/`control.tar.gz`/`data.tar.gz` 列挙 | 壊れたヘッダー・範囲外、重複名前、記号表以外の未知メタデータ、ネストした tar の自動展開、署名検証 |
-| F08 | CPIO は `newc`/`crc` の 110 バイト、および `odc` の 76 バイト ASCII hex ヘッダー、名前・データの 4 バイト整列、ファイル/ディレクトリ/シンボリックリンク、`TRAILER!!!` を検証する。crc 形式はバイトサム一致を要求する | newc の複数種別、crc の checksum 一致、上限、旧形式拒否 | 暗号化、名前なし、チェックサム不一致、範囲外、gz 圧縮 initramfs の複合展開 |
-| F09 | LZ4 frame はマジック、FLG/BD 予約ビット、ヘッダー checksum、独立/連鎖ブロック、Store/圧縮ブロック、ブロック・コンテンツの xxHash32、コンテンツサイズ、複数フレーム、スキップ可能フレームを検証する。LZ4 を復号した結果が TAR なら TAR.LZ4 として項目を公開する | ハンドクラフト frame の Store/圧縮ブロック、全 checksum、複数フレーム、tar.lz4、上限、辞書 ID 拒否 | プリセット辞書 ID、legacy LZ4、壊れた checksum、出力上限超過、未知フレーム |
-| F10 | XZ は単一ストリームのヘッダー/footer/index/ブロックヘッダーを CRC32 で検証し、LZMA2、Delta+LZMA2、x86/ARM/ARMThumb/PowerPC/SPARC/IA64 BCJ+LZMA2 のブロックを復号して None/CRC32/CRC64/SHA-256 チェックを照合する。`.xz` は単一ファイル、`.tar.xz` はスプールから TAR を遅延索引化する | liblzma 生成 CRC64/CRC32/None ベクター、破損 CRC、切り詰め、出力上限、`.tar.xz` 抽出 | 未対応フィルター、legacy `.lzma`、複数ストリーム（連結 XZ は対応） |
-| F11 | bzip2 はストリームヘッダー、Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック CRC と結合 CRC を検証する。`.bz2` は単一ファイル、`.tar.bz2` / `.tbz2` はスプールから遅延 TAR 索引化 | libbz2 生成ベクター（通常・空）、CRC 破損、切り詰め、出力上限、`.tar.bz2` 抽出 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
-| F12 | legacy `.lzma` は 5 バイト LZMA プロパティと 8 バイト unpacked size を読み、既知サイズは厳密一致、未知サイズ（全 FF）は LZMA1 EOS マーカーまで出力上限付きで復号する。拡張子で選択し、単一ファイル／TAR をスプール遅延参照 | liblzma `FORMAT_ALONE` 参照ベクター、出力上限、facade 抽出 | `.xz` との内容自動判別、暗号化、既知サイズ特殊形 |
-| F13 | `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` initramfs は各スプール先頭の CPIO `newc`/`crc` マジックを検出し、CPIO 項目として遅延索引化する（再帰的なファイル展開はしない） | 各圧縮形式の CPIO probe/抽出、GZIP・XZ・bzip2・LZ4・LZMA・compress の参照ベクター | 旧 CPIO、CPIO 内のネスト展開、未対応圧縮との組み合わせ |
-| F14 | Unix compress `.Z` はヘッダー `1F 9D` と maxbits 9..16、block mode CLEAR、可変幅 LZW チャンクを復号し、`.Z` 単一ファイル／`.tar.Z` 遅延 TAR として扱う | `/usr/bin/compress` 生成 `.Z` / `tar.Z` 参照ベクター、出力上限、不正ヘッダ、facade 抽出 | 連結 `.Z`、一部非標準変種、並列復号 |
+一部だけ展開する場合は `list` の ID を指定する。日本語名の旧書庫は推測せず、`--legacy windows-31j` を明示した場合だけデコードする。
 
-## CLI バッチ入力モデル
+```sh
+cargo run -p arcty-cli -- verify  archive-design-examples.zip --entry 4
+cargo run -p arcty-cli -- extract archive-design-examples.zip --entry 4 --output /tmp/arcty-out
+```
 
-| ID | 仕様 | 受け入れる例 | 拒否・境界 |
-| --- | --- | --- | --- |
-| CB01 | 複数入力またはディレクトリ入力を決定的に展開する。ディレクトリは通常ファイルを再帰収集し、出力・作業ディレクトリ配下とシンボリックリンクを除外する。バッチは入力ごとに独立した結果を返し、1 件の失敗で他を中断しない | 複数ファイル、ネストしたディレクトリ、`-o` エイリアス、1 件破損を含むバッチ | 入力なし、読み取り不能、通常ファイルでない入力、バッチ内の重複出力名は決定的一意名で回避 |
-| CB02 | 単一コマンド内の worker 数を `--jobs`（0=自動、最大 8）で制限する。バッチではアーカイブ単位で並列、各アーカイブ内は逐次。単一ファイルではアーカイブ内並列を使う。出力は単一ファイルなら `DIR` 直下、バッチなら `DIR/<一意名>/` に置き、既存ファイルを上書きしない | `--jobs 2`、単一ファイル `-o DIR`、複数ファイル `-o ROOT`、同一内容の再実行 | worker 上限超過は実行しない（Quint/Lean モデル）、異なる既存ファイルは `NotSaved`、複数プロセスは同じ一意サブディレクトリを共有し非上書き・同一内容スキップで競合を安全に処理する |
+形式は拡張子ではなく内容から判定する。例えば次のように、TAR・GZIP・LHA・7z・RAR5 のフィクスチャも同じ CLI で確認できる。
 
-## 形式検証モデル
+```sh
+cargo run -p arcty-cli -- probe  tests/corpus/sevenz/copy_unencoded.7z
+cargo run -p arcty-cli -- verify tests/corpus/rar/rar5_store.rar
+cargo run -p arcty-cli -- list   crates/formats/tests/fixtures/lha/level2_lh7.lzh
+```
 
-| ID | モデル | 範囲 |
-| --- | --- | --- |
-| Q01 | Quint `job.qnt` + Apalache | 1 項目・出力 2 単位。状態、可視性、予算、キャンセル／確定競合を、Apalache で最大8ステップの全実行を探索し、全到達状態（状態変化は最大5ステップ）を網羅検査。5つの到達可能性観測も確認。非有界の帰納証明・Rust 対応証明ではない |
-| Q02 | Quint 対照モデル + Apalache | 確定ガードを意図的に緩めたモデルで、シミュレーションと Apalache の両方が安全不変条件の反例を検出 |
-| L01 | Lean `proofs/lean` | 参照 LZ77 の D01–D03 と拡張 D04 参照性質。依存公理は標準 3 つだけ。Rust 製品コードとの対応証明は未実施 |
+旧日本語名は一覧でも明示的にデコードできる。
+
+```sh
+cargo run -p arcty-cli -- list legacy.zip --legacy windows-31j
+```
+
+### 複数入力・ディレクトリ入力（バッチ）
+
+`extract` は `-o` を `--output` の別名として受け付けます。単一ファイル入力では従来どおり `-o DIR` がそのまま展開先です。複数ファイル、またはディレクトリを渡した場合は **バッチモード** になり、`DIR` をバッチルートとして各アーカイブに一意なサブディレクトリを作ります。
+
+```sh
+# 単一ファイル: DIR 直下へ展開（従来と同じ）
+cargo run -p arcty-cli -- extract archive.zip -o /tmp/out
+
+# 複数ファイル: /tmp/out/<アーカイブ名>/ へ並列展開
+cargo run -p arcty-cli -- extract a.zip b.tar.gz --jobs 4 -o /tmp/out
+
+# ディレクトリ: 通常ファイルを再帰的にソートして並列処理
+cargo run -p arcty-cli -- extract archives/ --jobs 0 -o /tmp/out
+```
+
+- ディレクトリ入力は通常ファイルを再帰的に集め、出力先・作業ディレクトリ配下を除外します。シンボリックリンクはたどりません
+- バッチではアーカイブごとに worker を割り当て、各アーカイブ内の展開は逐次です（入れ子の並列過剰を避けるため）
+- `--jobs N` は総 worker 数の上限、`0` は自動（最大 8）です。単一ファイルでは従来どおりアーカイブ内の並列度にも使います
+- 出力サブディレクトリ名はアーカイブ名から拡張子を除いた相対パスで、衝突時は `-2`, `-3` を付けます
+- 1 アーカイブが失敗しても他のアーカイブは続行し、最後に `batch summary: X succeeded, Y failed` と終了コードで示します
+- これは将来の GUI が「1 コマンドで複数ジョブ」と「複数プロセス起動」の両方を扱えるよう、入力展開・worker 上限・出力名前空間・非上書きを共通規則にしています
+
+CLI の詳細は `cargo run -p arcty-cli -- --help`。終了コードは 0=成功、1=検証不一致・処理失敗・保存未完了、2=引数エラー、130=検証・展開・保存中の Ctrl-C によるキャンセル。`extract` は OS 一時領域の専用作業ディレクトリに検査済みファイルを作り、指定出力先へ上書きせずコピーする。
+
+端末で実行すると `verify` と `extract` は stderr に現在の項目番号・名前・バイト数・進捗率を表示する（100ms 間隔で更新し、完了時に項目ごとの行を確定）。パイプやテストなど stderr が端末でない場合は、既存の出力形式を保つため進捗行を抑止する。
+
+巨大書庫向けに上限を CLI から変更できる。`--entry` を指定した選択展開では、中央ディレクトリ全体を索引化した後、選んだ項目の格納範囲だけを復号する。
+
+```sh
+cargo run -p arcty-cli -- list big.zip --max-entries 200000
+cargo run -p arcty-cli -- extract big.zip --entry 12345 --output /tmp/one \
+  --max-entries 200000 --max-file-size 8G --max-total-output 20G
+```
+
+`--max-entries`、`--max-file-size`、`--max-total-output`、`--max-normalized-bytes` はバイト数または K/M/G/T（1024 進）接尾辞で指定する。非 ZIP 形式は正規化バッファへ全体を展開するため、`--max-normalized-bytes` を上げるとその分メモリを使う。
+
+- 出力先に **内容が異なる既存ファイル**があれば、その項目は保存せず他の項目を続け、終了コード 1 を返す。既存ファイルは変更しない。
+- 内容が完成結果と **完全に一致する既存ファイル**は、書き込み直さず保存済みとして扱う。別プロセスからの再試行で、前回保存済みの項目を安全に読み飛ばすため。
+- 保存が未完了またはキャンセルされた場合、専用作業ディレクトリを削除せず残し、`retry: arcty export --workspace <DIR> --output <DIR>` を表示する。競合を解消してから再実行すると、再展開せず未保存項目だけをコピーし、成功後に作業ディレクトリを解放する。再試行しない場合は表示されたディレクトリを手動で削除する。
+- `export` 中も Ctrl-C でキャンセルできる。書きかけのコピー先ファイルは削除を試み、削除に失敗した場合は `Unknown` と表示する。
+
+## ライブラリとして使う
+
+```rust
+use arcty_archive::{
+    Archive, EntryId, ExtractionControl, PlanOptions, Selection,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let archive = Archive::open_file("archive-design-examples.zip")?;
+
+    // 一覧。ID はこのセッション内だけで有効。
+    let page = archive.list(0, 50);
+    for entry in &page.entries {
+        println!("{} {} {:?} {:?}", entry.id.0, entry.name, entry.method, entry.uncompressed_size);
+    }
+
+    // 選んだ項目だけの計画。安全パス・衝突・上限・未対応方式をここで検査する。
+    let plan = archive.plan(
+        Selection::single(EntryId(4)),
+        &PlanOptions::default(),
+    )?;
+
+    // ファイルを書かずに全項目の CRC-32 とサイズを検査。
+    let report = archive.verify(&plan)?;
+    assert!(report.is_all_verified());
+
+    // アプリ管理領域でトランザクション展開。全検査とクローズ後にだけ結果が返る。
+    let control = ExtractionControl::for_plan(&plan);
+    let result = archive.extract_with_control(&plan, "/tmp/arcty-work", &control)?;
+
+    // 外部保存は別操作。再展開せず、未保存項目だけ再試行できる。
+    let export = result.export_to("/tmp/arcty-out");
+    println!("saved {}/{}", export.saved_count(), export.items.len());
+    Ok(())
+}
+```
+
+別スレッドから `control.cancel()` を呼ぶと、検証・展開の読み書き境界でキャンセルする。確定が先に成功していれば `CancelOutcome::TooLate` を返し、完成結果を取り消さない。保存をキャンセルしたい場合は `result.export_to_with_cancel(destination, &token)` を使う。`export_to` はキャンセルなしの簡易版。保存が未完了なら `result.preserve()` で作業領域を残し、`ExtractionResult::from_existing_workspace` で別プロセスから再開できる。`result` を破棄すると専用作業ディレクトリを削除する。完成結果を独自の一時領域やテスト用メモリへ渡す場合は `Workspace` / `OutputFile` を実装し `Archive::extract_into` を使う。
+
+## 設計と依存関係
+
+```text
+crates/cli       引数・表示・終了コード（ctrlc でキャンセル通知）
+    │
+crates/archive   公開窓口、FileInput、FsWorkspace、export
+    ├──────────────┐
+crates/extract   計画・安全パス・名前解決・Job・Workspace 契約・検証／展開エンジン
+    ├──────────────┤
+crates/formats   ZIP32/JAR/APK、TAR、LHA、7z、RAR5 の索引・ヘッダー・検査付き範囲
+    │
+crates/codecs    CRC-32/CRC-16、DEFLATE、GZIP、LZMA/LZMA2、LHA LH5/6/7（OS 非依存）
+
+spec/quint       ジョブと範囲の有限モデル（実行時依存なし）
+proofs/lean      LZ77 参照モデルの定理（実行時依存なし）
+tests/corpus     実データ回帰テスト
+```
+
+- 全クレートで `unsafe` を禁止。コアの `arcty-codecs` は標準ライブラリだけで、ファイル・パス・時計・スレッド・乱数を知らない。
+- ファイル I/O は `ArchiveInput`（再読可能な範囲読み取り）と `Workspace`（排他出力）の外側アダプターに隔離する。デコーダーへファイル作成権限や項目名を渡さない。
+- コーデックと形式解析は実行時外部依存なし。名前変換に `encoding_rs`、衝突検査に `unicode-normalization`、CLI の Ctrl-C に `ctrlc` を使う。既存の圧縮・書庫解析ライブラリは実行時依存に含めない。
+- `deflate` feature を無効にすると ZIP は Store のみ、GZIP は無効になり、Deflate/GZIP 項目は明示エラーになる。TAR・LHA・7z・RAR5 のリーダーは引き続きビルドされる。
+- **非 ZIP 形式の初期実装上の制約**: TAR/GZIP/LHA/7z/RAR5 はアダプターがペイロードを上限付きメモリバッファへ正規化してから、共通の計画・検査・ジョブ・安全パス・出力エンジンへ渡す（`IndexLimits.max_normalized_bytes`、既定 512 MiB）。`tar.gz` や圧縮 7z は開く段階で全体を復号するため、ZIP のようなチャンク単位の逐次展開・開く段階での Ctrl-C キャンセル・進捗通知はまだない。7z ソリッドの複数項目は各項目取得時にフォルダを復号する。巨大書庫向けのストリーミング化は次の拡張点。
+
+## 検証
+
+```sh
+./scripts/verify.sh
+```
+
+個別に実行する場合:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p arcty-archive --no-default-features
+
+quint typecheck spec/quint/job.qnt
+quint test spec/quint/job.qnt --backend=typescript --seed=42
+quint run spec/quint/job.qnt --backend=typescript --seed=42 \
+  --max-samples=1000 --max-steps=8 --invariant=safe
+
+# 網羅検証: 最大8ステップの全実行を Apalache が探索（Q01 は状態変化が最大5ステップ）
+quint verify spec/quint/job.qnt --invariant=safe --max-steps=8
+quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
+
+(cd proofs/lean && lake build)
+```
+
+2026-12-21 の実測では Rust 317 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+
+**証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
+
+性能の再現計測は `./scripts/benchmark.sh` で実行できます（10,000件・100,000件の小ファイル ZIP を合成し、probe/list/verify/extract を計測。詳細と実測値は [docs/verification.md](docs/verification.md)）。
+
+## ライセンス
+
+**MIT OR Apache-2.0 のデュアルライセンス**を採用する。利用者はどちらかを選択できる。
+
+- [LICENSE-MIT](LICENSE-MIT): 簡潔で、MIT を好む利用者・プロジェクトに合わせやすい。
+- [LICENSE-APACHE](LICENSE-APACHE): 特許許諾と変更表示の条件を明示する Apache-2.0。企業の法務確認を通しやすい。
+- Rust エコシステムで広く使われる組み合わせであり、片方だけを選ぶより採用時の摩擦が小さい。コントリビューションも同じデュアルライセンスで受け入れる想定。
+
+依存クレートのライセンス一覧と配布条件の最終確認は、公開前に `cargo license` 等で別途行う。

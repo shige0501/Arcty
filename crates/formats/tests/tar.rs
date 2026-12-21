@@ -1095,3 +1095,28 @@ fn enforces_max_total_data_bytes_for_declared_entry_sizes() {
         }
     );
 }
+
+#[test]
+fn parses_gnu_base256_size_and_rejects_negative_values() {
+    let mut h = base_header(b"big.txt", b'0', 0);
+    h[124..136].copy_from_slice(&[0u8; 12]);
+    h[124] = 0x80;
+    h[135] = 5;
+    set_checksum(&mut h, false);
+    let mut bytes = Vec::new();
+    append_raw(&mut bytes, &h, b"hello");
+    append_end(&mut bytes);
+    let archive = parse(&bytes).unwrap();
+    assert_eq!(archive.entries()[0].size, 5);
+    assert_eq!(archive.entries()[0].data_range.len(), 5);
+
+    let mut negative = base_header(b"bad.txt", b'0', 0);
+    negative[124..136].copy_from_slice(&[0u8; 12]);
+    negative[124] = 0xC0;
+    negative[135] = 1;
+    set_checksum(&mut negative, false);
+    let mut bytes = Vec::new();
+    append_raw(&mut bytes, &negative, b"");
+    append_end(&mut bytes);
+    assert!(parse(&bytes).is_err());
+}

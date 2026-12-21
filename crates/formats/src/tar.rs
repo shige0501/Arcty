@@ -566,6 +566,28 @@ fn validate_checksum(header: &[u8], offset: usize) -> Result<(), TarError> {
 /// ignored; an all-blank field is zero. Embedded or non-octal bytes are
 /// rejected, as are values that overflow `u64`.
 fn parse_octal(field: &[u8], field_offset: usize, name: &'static str) -> Result<u64, TarError> {
+    if field.first().is_some_and(|byte| byte & 0x80 != 0) {
+        // GNU base-256 extension: the high bit marks binary, bit 6 of the
+        // first byte is the sign bit. Negative values are not representable
+        // in this parser's unsigned numeric fields.
+        if field[0] & 0x40 != 0 {
+            return Err(TarError::InvalidOctal {
+                offset: field_offset,
+                field: name,
+            });
+        }
+        let mut value = u64::from(field[0] & 0x3F);
+        for (index, &byte) in field[1..].iter().enumerate() {
+            value = value
+                .checked_mul(256)
+                .and_then(|current| current.checked_add(u64::from(byte)))
+                .ok_or(TarError::InvalidOctal {
+                    offset: field_offset + 1 + index,
+                    field: name,
+                })?;
+        }
+        return Ok(value);
+    }
     let mut end = field.len();
     while end > 0 && matches!(field[end - 1], 0 | b' ') {
         end -= 1;

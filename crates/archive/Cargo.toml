@@ -22,3 +22,4 @@ workspace = true
 arcty-codecs = { path = "../codecs", default-features = false }
 arcty-extract = { path = "../extract", default-features = false }
 arcty-formats = { path = "../formats", default-features = false }
+lzxd = "0.2.7"

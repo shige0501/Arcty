@@ -29,3 +29,4 @@ strip = "symbols"
 
 [patch.crates-io]
 ruzstd = { path = "vendor/ruzstd" }
+lzxd = { path = "vendor/lzxd" }

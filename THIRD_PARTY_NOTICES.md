@@ -17,6 +17,7 @@ license text.
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | libc | 0.2.192 | MIT OR Apache-2.0 |
+| lzxd | 0.2.7（`vendor/lzxd` にローカルパッチ版） | MIT OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
 | nix | 0.32.0 | MIT |
 | objc2 | 0.6.5 | MIT |
@@ -62,3 +63,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## lzxd
+
+CAB LZX folder decoding uses `lzxd` 0.2.7, licensed under MIT OR
+Apache-2.0. The source is vendored under `vendor/lzxd`; the local patch fixes
+E8 translation for an absolute offset of zero (matching CAB LZX / libmspack
+behavior). The upstream license texts are included as `vendor/lzxd/LICENSE-MIT`
+and `vendor/lzxd/LICENSE-APACHE`.

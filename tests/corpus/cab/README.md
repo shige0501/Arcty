@@ -1,0 +1,31 @@
+# CAB test fixtures
+
+The `plain.cab`, `mszip*.cab`, and `multi_folder*.cab` fixtures are synthetic
+cabinets used by the existing Arcty CAB tests.
+
+## LZX fixtures from libarchive
+
+`lzx.cab` and `lzx_e8.cab` are the unmodified decoded files corresponding to
+libarchive's test fixtures `test_read_format_cab_3.cab.uu` and
+`test_read_format_cab_lzx_e8.cab.uu`, downloaded from
+<https://github.com/libarchive/libarchive/tree/master/libarchive/test> on
+2026-12-22. They are used only as test data; no libarchive code is linked or
+shipped. libarchive is distributed under the BSD-2-Clause license, and its
+test fixtures are covered by the same notice.
+
+- `lzx.cab` (289 bytes): LZX window bits 18 (256 KiB), two CFDATA blocks,
+  entries `empty` (0 bytes), `dir1/file1` (60 bytes), `dir2/file2` (78 bytes),
+  and `zero` (33,000 zero bytes).
+- `lzx_e8.cab` (125 bytes): LZX window bits 15 (32 KiB), one CFDATA block,
+  entry `e8.bin` (30 bytes) exercising E8 CALL translation including the
+  absolute offset zero case.
+
+Both archives were independently extracted with 7-Zip 25.01 during fixture
+preparation and the expected bytes are reconstructed in the Arcty facade test.
+
+SHA-256:
+
+```text
+e0e679fc38b64ee633dd9d162518f498f70252a10b7670ec7932dfe750cbcea8  lzx.cab
+94e940b88b42e83f62847e728c47e4fa86bebed7f34913d8822279f618f248f8  lzx_e8.cab
+```

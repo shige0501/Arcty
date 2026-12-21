@@ -2443,3 +2443,50 @@ fn supports_7z_bcj2_four_input_folder() {
         .unwrap();
     assert_eq!(completed.workspace.files["code.bin"], expected);
 }
+
+#[test]
+fn supports_cab_lzx_folders_with_e8_and_multiple_blocks() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let lzx_path = base.join("lzx.cab");
+    let probe = Archive::probe_file(&lzx_path).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Cab);
+    assert_eq!(probe.entry_count, 4);
+    let archive = Archive::open_file(&lzx_path).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert!(completed.workspace.files["empty"].is_empty());
+    assert_eq!(
+        completed.workspace.files["dir1/file1"],
+        b"                          file 1 contents\nhello\nhello\nhello\n"
+    );
+    assert_eq!(
+        completed.workspace.files["dir2/file2"],
+        b"                          file 2 contents\nhello\nhello\nhello\nhello\nhello\nhello\n"
+    );
+    assert_eq!(completed.workspace.files["zero"], vec![0u8; 33_000]);
+
+    let e8_path = base.join("lzx_e8.cab");
+    let archive = Archive::open_file(&e8_path).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["e8.bin"],
+        [
+            0xe8, 0x00, 0x00, 0x00, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x80, 0xe8, 0xff, 0xff, 0xff,
+            0x7f, 0xe8, 0xff, 0x00, 0x00, 0x00, 0xe8, 0x12, 0x34, 0x56, 0x78, 0xe8, 0x87, 0x65,
+            0x43, 0x21,
+        ]
+    );
+}

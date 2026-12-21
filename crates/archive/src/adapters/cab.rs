@@ -104,13 +104,22 @@ pub(crate) fn open_cab_spooled(
         let compression = u16_at(&bytes, entry_pos + 6)
             .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?;
         let method = compression & 0x000F;
-        if method > 1 {
+        if method == 2 {
+            return Err(format_data(
+                stage,
+                "unsupported CAB compression method 2 (Quantum)".to_owned(),
+            ));
+        }
+        if method > 3 {
             return Err(format_data(
                 stage,
                 format!("unsupported CAB compression method {method}"),
             ));
         }
-        folder_descriptors.push((coff_cab_start, c_cf_data, method));
+        if method == 3 {
+            lzx_window_size((compression >> 8) & 0x1F, stage)?;
+        }
+        folder_descriptors.push((coff_cab_start, c_cf_data, compression));
     }
     let folders: Vec<Vec<u8>> = if folder_descriptors.len() > 1 {
         let workers = std::thread::available_parallelism()
@@ -130,12 +139,12 @@ pub(crate) fn open_cab_spooled(
                         if index >= folder_descriptors.len() {
                             break;
                         }
-                        let (coff_cab_start, c_cf_data, method) = folder_descriptors[index];
+                        let (coff_cab_start, c_cf_data, compression) = folder_descriptors[index];
                         let result = decode_cab_folder(
                             &bytes,
                             coff_cab_start,
                             c_cf_data,
-                            method,
+                            compression,
                             cf_data_reserve,
                             stage,
                         );
@@ -156,12 +165,12 @@ pub(crate) fn open_cab_spooled(
             decoded
         } else {
             let mut decoded = Vec::with_capacity(folder_descriptors.len());
-            for &(coff_cab_start, c_cf_data, method) in &folder_descriptors {
+            for &(coff_cab_start, c_cf_data, compression) in &folder_descriptors {
                 decoded.push(decode_cab_folder(
                     &bytes,
                     coff_cab_start,
                     c_cf_data,
-                    method,
+                    compression,
                     cf_data_reserve,
                     stage,
                 )?);
@@ -169,14 +178,14 @@ pub(crate) fn open_cab_spooled(
             decoded
         }
     } else {
-        let &(coff_cab_start, c_cf_data, method) = folder_descriptors
+        let &(coff_cab_start, c_cf_data, compression) = folder_descriptors
             .first()
             .ok_or_else(|| format_data(stage, "CAB folder count is invalid".to_owned()))?;
         vec![decode_cab_folder(
             &bytes,
             coff_cab_start,
             c_cf_data,
-            method,
+            compression,
             cf_data_reserve,
             stage,
         )?]
@@ -272,16 +281,47 @@ pub(crate) fn open_cab_spooled(
     ))
 }
 
+fn lzx_window_size(bits: u16, stage: ErrorStage) -> Result<lzxd::WindowSize, ArchiveError> {
+    Ok(match bits {
+        15 => lzxd::WindowSize::KB32,
+        16 => lzxd::WindowSize::KB64,
+        17 => lzxd::WindowSize::KB128,
+        18 => lzxd::WindowSize::KB256,
+        19 => lzxd::WindowSize::KB512,
+        20 => lzxd::WindowSize::MB1,
+        21 => lzxd::WindowSize::MB2,
+        22 => lzxd::WindowSize::MB4,
+        23 => lzxd::WindowSize::MB8,
+        24 => lzxd::WindowSize::MB16,
+        25 => lzxd::WindowSize::MB32,
+        other => {
+            return Err(format_data(
+                stage,
+                format!("unsupported CAB LZX window size bits {other}"),
+            ))
+        }
+    })
+}
+
 fn decode_cab_folder(
     bytes: &[u8],
     coff_cab_start: usize,
     c_cf_data: usize,
-    method: u16,
+    compression: u16,
     cf_data_reserve: usize,
     stage: ErrorStage,
 ) -> Result<Vec<u8>, ArchiveError> {
     let mut pos = coff_cab_start;
     let mut folder = Vec::new();
+    let method = compression & 0x000F;
+    let mut lzx = if method == 3 {
+        Some(lzxd::Lzxd::new(lzx_window_size(
+            (compression >> 8) & 0x1F,
+            stage,
+        )?))
+    } else {
+        None
+    };
     #[cfg(feature = "deflate")]
     let mut previous_block: Vec<u8> = Vec::new();
     for _ in 0..c_cf_data {
@@ -318,7 +358,7 @@ fn decode_cab_folder(
                 ));
             }
             folder.extend_from_slice(block);
-        } else {
+        } else if method == 1 {
             #[cfg(feature = "deflate")]
             {
                 if block.len() < 2 || &block[..2] != b"CK" {
@@ -350,6 +390,20 @@ fn decode_cab_folder(
                     "MSZIP CAB folders require the deflate feature".to_owned(),
                 ));
             }
+        } else {
+            let decoder = lzx.as_mut().ok_or_else(|| {
+                format_data(stage, "CAB LZX decoder is not initialized".to_owned())
+            })?;
+            let decoded = decoder
+                .decompress_next(block, cb_uncomp)
+                .map_err(|error| format_data(stage, format!("invalid CAB LZX block: {error}")))?;
+            if decoded.len() != cb_uncomp {
+                return Err(format_data(
+                    stage,
+                    "LZX block decoded to an unexpected size".to_owned(),
+                ));
+            }
+            folder.extend_from_slice(decoded);
         }
         pos = data_end;
     }

@@ -237,7 +237,7 @@ fn verify_check(check_type: u8, expected_bytes: &[u8], decoded: &[u8]) -> Result
 
 /// Decode a single XZ stream into a caller-provided sink. Each LZMA2 block is
 /// decoded to one bounded vector, checked, then written to the sink.
-pub fn decompress_xz_to_sink(
+fn decompress_xz_single_to_sink(
     input: &[u8],
     max_output: u64,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
@@ -465,6 +465,43 @@ pub fn decompress_xz_to_sink(
         return Err(XzError::InvalidData("blocks do not end at the index"));
     }
     Ok(produced_total)
+}
+
+/// Decode one or more concatenated XZ streams into a sink.
+///
+/// Single-stream input takes the direct path. For concatenated input, the
+/// suffix starting at the last valid stream header is validated without
+/// output, the prefix is decoded recursively, and the suffix is decoded once
+/// more into the real sink. A stream magic inside compressed bytes is ignored
+/// unless the suffix actually validates as a complete XZ stream.
+pub fn decompress_xz_to_sink(
+    input: &[u8],
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, XzError> {
+    let mut candidates = Vec::new();
+    if input.len() > 6 {
+        for position in 1..=input.len() - 6 {
+            if input[position..position + 6] == XZ_MAGIC {
+                candidates.push(position);
+            }
+        }
+    }
+    for &start in candidates.iter().rev() {
+        let mut discarded = |_: &[u8]| -> Result<(), String> { Ok(()) };
+        if decompress_xz_single_to_sink(&input[start..], u64::MAX, &mut discarded).is_ok() {
+            let mut produced = decompress_xz_to_sink(&input[..start], max_output, sink)?;
+            let remaining = max_output.saturating_sub(produced);
+            let mut write = |chunk: &[u8]| sink(chunk);
+            produced = produced.saturating_add(decompress_xz_single_to_sink(
+                &input[start..],
+                remaining,
+                &mut write,
+            )?);
+            return Ok(produced);
+        }
+    }
+    decompress_xz_single_to_sink(input, max_output, sink)
 }
 
 /// Decode a single XZ stream into memory (convenience wrapper for tests and

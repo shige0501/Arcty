@@ -78,3 +78,16 @@ fn decodes_delta_lzma2_filter_chains() {
     assert_eq!(decompress_xz(&delta1, 1024).unwrap(), PAYLOAD);
     assert_eq!(decompress_xz(&delta4, 1024).unwrap(), PAYLOAD);
 }
+
+#[test]
+fn decodes_concatenated_xz_streams_with_mixed_checks() {
+    let bytes = decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 00 21 01 16 00 00 00 74 2f e5 a3 01 00 0f 66 69 72 73 74 20 78 7a 20 73 74 72 65 61 6d 0a 00 b7 be 77 8e f0 be 55 1c 00 01 28 10 e5 0b 6c 60 1f b6 f3 7d 01 00 00 00 00 04 59 5a fd 37 7a 58 5a 00 00 01 69 22 de 36 02 00 21 01 16 00 00 00 74 2f e5 a3 01 00 10 73 65 63 6f 6e 64 20 78 7a 20 73 74 72 65 61 6d 0a 00 00 00 00 bd ac 21 af 00 01 25 11 3e 45 c5 a2 90 42 99 0d 01 00 00 00 00 01 59 5a");
+    assert_eq!(
+        decompress_xz(&bytes, 1024).unwrap(),
+        b"first xz stream\nsecond xz stream\n"
+    );
+    assert!(matches!(
+        decompress_xz(&bytes, 10),
+        Err(XzError::OutputLimitExceeded { .. })
+    ));
+}

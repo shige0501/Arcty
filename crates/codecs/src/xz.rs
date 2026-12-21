@@ -723,13 +723,63 @@ impl StreamingX86 {
     }
 }
 
-enum StreamFilter {
-    None,
-    Delta(usize),
+struct StreamingDelta {
+    history: Vec<u8>,
+    position: usize,
+}
+
+impl StreamingDelta {
+    fn new(distance: usize) -> Self {
+        Self {
+            history: vec![0u8; distance],
+            position: 0,
+        }
+    }
+
+    fn process(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let distance = self.history.len();
+        let mut transformed = Vec::with_capacity(chunk.len());
+        for &byte in chunk {
+            let value = byte.wrapping_add(self.history[self.position]);
+            self.history[self.position] = value;
+            self.position += 1;
+            if self.position == distance {
+                self.position = 0;
+            }
+            transformed.push(value);
+        }
+        transformed
+    }
+}
+
+enum StreamFilterStep {
+    Delta(StreamingDelta),
     Words(StreamingWordFilter),
     ArmThumb(StreamingArmThumb),
     RiscV(StreamingRiscV),
     X86(StreamingX86),
+}
+
+impl StreamFilterStep {
+    fn process(&mut self, chunk: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Delta(filter) => filter.process(chunk),
+            Self::Words(filter) => filter.process(chunk),
+            Self::ArmThumb(filter) => filter.process(chunk),
+            Self::RiscV(filter) => filter.process(chunk),
+            Self::X86(filter) => filter.process(chunk),
+        }
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        match self {
+            Self::Delta(_) => Vec::new(),
+            Self::Words(filter) => filter.finish(),
+            Self::ArmThumb(filter) => filter.finish(),
+            Self::RiscV(filter) => filter.finish(),
+            Self::X86(filter) => filter.finish(),
+        }
+    }
 }
 
 fn check_size(check_type: u8) -> Result<usize, XzError> {
@@ -1098,83 +1148,82 @@ fn decompress_xz_single_to_sink(
     if block_start != index_start {
         return Err(XzError::InvalidData("blocks do not end at the index"));
     }
-    // Single-block streams with only LZMA2, LZMA2+Delta, or LZMA2 plus one
-    // branch converter can forward decoded chunks directly to the caller's
-    // sink while updating the integrity check incrementally. Multi-filter
-    // chains keep the bounded vector path.
-    let stream_filter = if jobs.len() == 1
+    // Single-block streams with LZMA2 and any chain of supported Delta/BCJ
+    // filters can forward decoded chunks directly to the caller's sink while
+    // updating the integrity check incrementally. Multiple blocks keep the
+    // parallel/vector block path.
+    let stream_filters = if jobs.len() == 1
         && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A)
+        && jobs[0]
+            .filters
+            .last()
+            .is_some_and(|(id, _)| *id == FILTER_LZMA2)
     {
-        match jobs[0].filters.as_slice() {
-            [(id, _)] if *id == FILTER_LZMA2 => Some(StreamFilter::None),
-            [(FILTER_DELTA, props), (FILTER_LZMA2, _)] if props.len() == 1 => {
-                Some(StreamFilter::Delta(usize::from(props[0]) + 1))
-            }
-            [(FILTER_ARMTHUMB, props), (FILTER_LZMA2, _)]
-                if props.is_empty() || props.len() == 4 =>
-            {
-                let now_pos = if props.len() == 4 {
-                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                } else {
-                    0
-                };
-                Some(StreamFilter::ArmThumb(StreamingArmThumb::new(now_pos)))
-            }
-            [(FILTER_RISCV, props), (FILTER_LZMA2, _)] if props.is_empty() || props.len() == 4 => {
-                let now_pos = if props.len() == 4 {
-                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                } else {
-                    0
-                };
-                Some(StreamFilter::RiscV(StreamingRiscV::new(now_pos)))
-            }
-            [(FILTER_X86, props), (FILTER_LZMA2, _)] if props.is_empty() || props.len() == 4 => {
-                let now_pos = if props.len() == 4 {
-                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                } else {
-                    0
-                };
-                Some(StreamFilter::X86(StreamingX86::new(now_pos)))
-            }
-            [(id, props), (FILTER_LZMA2, _)] => {
-                let kind = match *id {
-                    FILTER_ARM => Some(WordFilterKind::Arm),
-                    FILTER_ARM64 => Some(WordFilterKind::Arm64),
-                    FILTER_POWERPC => Some(WordFilterKind::PowerPc),
-                    FILTER_SPARC => Some(WordFilterKind::Sparc),
-                    FILTER_IA64 => Some(WordFilterKind::Ia64),
-                    _ => None,
-                };
-                match kind {
-                    Some(kind) if props.is_empty() || props.len() == 4 => {
-                        let now_pos = if props.len() == 4 {
-                            u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                        } else {
-                            0
-                        };
-                        Some(StreamFilter::Words(StreamingWordFilter::new(kind, now_pos)))
-                    }
-                    _ => None,
+        let mut steps = Vec::new();
+        let mut supported = true;
+        for (id, props) in jobs[0].filters[..jobs[0].filters.len() - 1].iter().rev() {
+            match *id {
+                FILTER_DELTA if props.len() == 1 => {
+                    steps.push(StreamFilterStep::Delta(StreamingDelta::new(
+                        usize::from(props[0]) + 1,
+                    )));
+                }
+                FILTER_ARMTHUMB if props.is_empty() || props.len() == 4 => {
+                    let now_pos = if props.len() == 4 {
+                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                    } else {
+                        0
+                    };
+                    steps.push(StreamFilterStep::ArmThumb(StreamingArmThumb::new(now_pos)));
+                }
+                FILTER_RISCV if props.is_empty() || props.len() == 4 => {
+                    let now_pos = if props.len() == 4 {
+                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                    } else {
+                        0
+                    };
+                    steps.push(StreamFilterStep::RiscV(StreamingRiscV::new(now_pos)));
+                }
+                FILTER_X86 if props.is_empty() || props.len() == 4 => {
+                    let now_pos = if props.len() == 4 {
+                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                    } else {
+                        0
+                    };
+                    steps.push(StreamFilterStep::X86(StreamingX86::new(now_pos)));
+                }
+                FILTER_ARM | FILTER_ARM64 | FILTER_POWERPC | FILTER_SPARC | FILTER_IA64
+                    if props.is_empty() || props.len() == 4 =>
+                {
+                    let kind = match *id {
+                        FILTER_ARM => WordFilterKind::Arm,
+                        FILTER_ARM64 => WordFilterKind::Arm64,
+                        FILTER_POWERPC => WordFilterKind::PowerPc,
+                        FILTER_SPARC => WordFilterKind::Sparc,
+                        FILTER_IA64 => WordFilterKind::Ia64,
+                        _ => unreachable!(),
+                    };
+                    let now_pos = if props.len() == 4 {
+                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                    } else {
+                        0
+                    };
+                    steps.push(StreamFilterStep::Words(StreamingWordFilter::new(
+                        kind, now_pos,
+                    )));
+                }
+                _ => {
+                    supported = false;
+                    break;
                 }
             }
-            _ => None,
         }
+        supported.then_some(steps)
     } else {
         None
     };
-    if let Some(filter) = stream_filter {
+    if let Some(mut filters) = stream_filters {
         let job = &jobs[0];
-        let (delta_distance, mut word_filter, mut thumb_filter, mut riscv_filter, mut x86_filter) =
-            match filter {
-                StreamFilter::None => (None, None, None, None, None),
-                StreamFilter::Delta(distance) => (Some(distance), None, None, None, None),
-                StreamFilter::Words(filter) => (None, Some(filter), None, None, None),
-                StreamFilter::ArmThumb(filter) => (None, None, Some(filter), None, None),
-                StreamFilter::RiscV(filter) => (None, None, None, Some(filter), None),
-                StreamFilter::X86(filter) => (None, None, None, None, Some(filter)),
-            };
-        let mut delta_history = delta_distance.map(|distance| vec![0u8; distance]);
-        let mut delta_position = 0usize;
         let limits = LzmaLimits {
             max_output_size: job.max_output,
             ..LzmaLimits::default()
@@ -1203,34 +1252,15 @@ fn decompress_xz_single_to_sink(
         let mut sink_error: Option<String> = None;
         let mut forwarding = |chunk: &[u8]| -> Result<(), String> {
             let filtered_storage;
-            let filtered: &[u8] = if let Some(history) = delta_history.as_mut() {
-                let distance = history.len();
-                let mut transformed = Vec::with_capacity(chunk.len());
-                for &byte in chunk {
-                    let value = byte.wrapping_add(history[delta_position]);
-                    history[delta_position] = value;
-                    delta_position += 1;
-                    if delta_position == distance {
-                        delta_position = 0;
-                    }
-                    transformed.push(value);
-                }
-                filtered_storage = transformed;
-                &filtered_storage
-            } else if let Some(word_filter) = word_filter.as_mut() {
-                filtered_storage = word_filter.process(chunk);
-                &filtered_storage
-            } else if let Some(thumb_filter) = thumb_filter.as_mut() {
-                filtered_storage = thumb_filter.process(chunk);
-                &filtered_storage
-            } else if let Some(riscv_filter) = riscv_filter.as_mut() {
-                filtered_storage = riscv_filter.process(chunk);
-                &filtered_storage
-            } else if let Some(x86_filter) = x86_filter.as_mut() {
-                filtered_storage = x86_filter.process(chunk);
-                &filtered_storage
-            } else {
+            let filtered: &[u8] = if filters.is_empty() {
                 chunk
+            } else {
+                let mut current = filters[0].process(chunk);
+                for step in &mut filters[1..] {
+                    current = step.process(&current);
+                }
+                filtered_storage = current;
+                &filtered_storage
             };
             update_checks(filtered);
             match sink(filtered) {
@@ -1252,20 +1282,21 @@ fn decompress_xz_single_to_sink(
             return Err(XzError::Sink(error));
         }
         result.map_err(XzError::Lzma)?;
-        let tail = if let Some(word_filter) = word_filter.as_mut() {
-            word_filter.finish()
-        } else if let Some(thumb_filter) = thumb_filter.as_mut() {
-            thumb_filter.finish()
-        } else if let Some(riscv_filter) = riscv_filter.as_mut() {
-            riscv_filter.finish()
-        } else if let Some(x86_filter) = x86_filter.as_mut() {
-            x86_filter.finish()
-        } else {
-            Vec::new()
-        };
-        if !tail.is_empty() {
-            update_checks(&tail);
-            if let Err(error) = sink(&tail) {
+        let mut pending = Vec::new();
+        for index in 0..filters.len() {
+            let tail = filters[index].finish();
+            if tail.is_empty() {
+                continue;
+            }
+            let mut current = tail;
+            for step in &mut filters[index + 1..] {
+                current = step.process(&current);
+            }
+            pending.extend_from_slice(&current);
+        }
+        if !pending.is_empty() {
+            update_checks(&pending);
+            if let Err(error) = sink(&pending) {
                 return Err(XzError::Sink(error));
             }
         }

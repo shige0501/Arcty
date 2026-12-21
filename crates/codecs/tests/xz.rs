@@ -274,3 +274,18 @@ fn single_block_lzma2_streaming_propagates_sink_failure() {
         "{result:?}"
     );
 }
+
+#[test]
+fn decodes_multi_filter_delta_and_x86_chain() {
+    let bytes = decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 05 c2 33 b0 04 03 01 03 04 00 21 01 16 00 00 00 00 00 00 00 06 f4 50 76 e0 02 2f 00 2b 5d 00 34 19 49 ee 1c 4b 24 59 09 6a d5 2c 21 84 32 1d ed 74 25 3a 6c b9 f8 19 5f 08 8a 71 9a 49 bb c5 e4 a3 70 2f e4 a2 e8 de 13 00 00 00 00 eb e5 12 1c 5b 4d 5a a2 00 01 53 b0 04 00 00 00 c7 31 ea d6 b1 c4 67 fb 02 00 00 00 00 04 59 5a");
+    let expected = b"hello xz multi filter chain\n".repeat(20);
+    assert_eq!(decompress_xz(&bytes, 4096).unwrap(), expected);
+    let mut streamed = Vec::new();
+    let written = decompress_xz_to_sink(&bytes, 4096, &mut |chunk| {
+        streamed.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(written as usize, expected.len());
+    assert_eq!(streamed, expected);
+}

@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（123 件）
+### codecs（124 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **367 件**（codecs 123、formats 112、extract 41、archive 63、CLI 28）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **368 件**（codecs 124、formats 112、extract 41、archive 63、CLI 28）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -160,7 +160,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 367 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 368 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 367 件成功（2026-12-21、`.deb` の `.lz4` / `.Z` メンバー対応後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
@@ -237,6 +237,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **辞書付き Zstd / legacy LZ4 の破損入力耐性テスト（タスク12）**: 辞書付き `dict_payload.zst` の全切り詰め・全ビット反転、legacy 複数ブロック LZ4 の97バイト刻み切り詰めと先頭16バイトの全ビット反転で panic せず出力上限内であることを確認。
 - **Read ベース bzip2 / Unix compress の破損入力耐性テスト（タスク12）**: 参照ストリームの全切り詰めと先頭16バイトの全ビット反転を `decompress_bzip2_reader_to_sink` / `decompress_compress_reader_to_sink` に与え、panic しないことを確認。
 - **Read ベース legacy LZMA1 / Zstandard の破損入力耐性テスト（タスク12）**: legacy LZMA の全切り詰めと先頭16バイトの全ビット反転（既知サイズ・未知サイズ両経路）、Zstd 辞書付き参照ストリームの全切り詰め・全ビット反転を reader 系 API に与え、panic しないことを確認。
+- **不正 Zstandard 辞書の拒否テスト（タスク12）**: 空・不正マジック・8バイトゼロの辞書をスライス版／Read 版の辞書付き Zstd API に与え、panic せず `Err` を返すことを確認。
 - **複数フォルダー CAB の破損入力耐性テスト（タスク12）**: `malformed_and_truncated_cab_inputs_never_panic` を `plain.cab` / `multi_folder.cab` / `multi_folder_mszip.cab` の全先頭切り詰めと全バイトの単一ビット反転へ拡張。
 - **CAB パーサーの破損入力耐性テスト（タスク12）**: plain.cab の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。
 - **7z / LHA パーサーの破損入力耐性テスト（タスク12）**: `lzma2_encoded.7z` と `level2_lh5.lzh` の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。

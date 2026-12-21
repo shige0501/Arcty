@@ -162,3 +162,19 @@ fn malformed_reader_zstd_inputs_never_panic() {
         }
     }
 }
+
+#[test]
+fn invalid_zstd_dictionaries_fail_without_panicking() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let good = std::fs::read(base.join("dict_payload.zst")).unwrap();
+    for bad in [&b""[..], &b"not a dictionary"[..], &[0u8; 8][..]] {
+        assert!(arcty_codecs::zstd::decompress_zstd_with_dictionary(&good, 4096, bad).is_err());
+        assert!(arcty_codecs::zstd::decompress_zstd_reader_to_sink(
+            &good[..],
+            4096,
+            Some(bad),
+            &mut |_| Ok(())
+        )
+        .is_err());
+    }
+}

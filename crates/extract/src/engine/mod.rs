@@ -401,22 +401,6 @@ where
     Ok(())
 }
 
-fn read_entry_bytes(
-    input: &dyn ArchiveInput,
-    entry: &PlannedEntry,
-) -> Result<Vec<u8>, DecodeFailure> {
-    let length = usize::try_from(entry.data_range.len())
-        .map_err(|_| DecodeFailure::Data("compressed range is not addressable".to_owned()))?;
-    let mut compressed = vec![0u8; length];
-    input
-        .read_exact_at(entry.data_range.offset(), &mut compressed)
-        .map_err(|error| DecodeFailure::Input {
-            offset: error.offset,
-            message: error.message,
-        })?;
-    Ok(compressed)
-}
-
 fn emit_decoded<F>(
     output: &[u8],
     cancel: &CancelToken,
@@ -531,10 +515,65 @@ fn stream_xz<F>(
 where
     F: FnMut(&[u8]) -> Result<(), ExtractError>,
 {
-    let compressed = read_entry_bytes(input, entry)?;
-    let output = arcty_codecs::xz::decompress_xz(&compressed, entry.uncompressed_size)
-        .map_err(|error| DecodeFailure::Data(format!("xz: {error}")))?;
-    emit_decoded(&output, cancel, on_output)
+    struct RangeXzInput<'a> {
+        input: &'a dyn ArchiveInput,
+        base: u64,
+        len: usize,
+    }
+    impl arcty_codecs::xz::XzInput for RangeXzInput<'_> {
+        fn len(&self) -> usize {
+            self.len
+        }
+        fn read_range(
+            &self,
+            start: usize,
+            len: usize,
+        ) -> Result<Vec<u8>, arcty_codecs::xz::XzError> {
+            let end = start
+                .checked_add(len)
+                .filter(|&end| end <= self.len)
+                .ok_or(arcty_codecs::xz::XzError::Truncated)?;
+            let _ = end;
+            let mut buffer = vec![0u8; len];
+            self.input
+                .read_exact_at(self.base + start as u64, &mut buffer)
+                .map_err(|error| arcty_codecs::xz::XzError::Io(error.message))?;
+            Ok(buffer)
+        }
+    }
+    let range_input = RangeXzInput {
+        input,
+        base: entry.data_range.offset(),
+        len: usize::try_from(entry.data_range.len()).unwrap_or(usize::MAX),
+    };
+    let mut sink_failure: Option<ExtractError> = None;
+    let mut cancelled = false;
+    let mut sink = |chunk: &[u8]| -> Result<(), String> {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            return Err("cancelled".to_owned());
+        }
+        match on_output(chunk) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                sink_failure = Some(error);
+                Err("sink failed".to_owned())
+            }
+        }
+    };
+    let result = arcty_codecs::xz::decompress_xz_input_streams_to_sink(
+        &range_input,
+        entry.uncompressed_size,
+        &mut sink,
+    );
+    if cancelled {
+        return Err(DecodeFailure::Cancelled);
+    }
+    if let Some(error) = sink_failure {
+        return Err(DecodeFailure::Sink(error));
+    }
+    result.map_err(|error| DecodeFailure::Data(format!("xz: {error}")))?;
+    Ok(())
 }
 
 struct RangeReader<'a> {

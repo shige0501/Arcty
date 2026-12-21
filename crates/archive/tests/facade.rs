@@ -2072,6 +2072,9 @@ fn supports_cab_multiple_folders_in_order() {
                 .join(fixture),
         )
         .unwrap();
+        let probe = Archive::probe_bytes(&bytes).unwrap();
+        assert_eq!(probe.format, ArchiveFormat::Cab, "{fixture}");
+        assert_eq!(probe.entry_count, 2, "{fixture}");
         let archive = Archive::open_bytes(bytes).unwrap();
         assert_eq!(archive.format(), ArchiveFormat::Cab, "{fixture}");
         let plan = archive

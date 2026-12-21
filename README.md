@@ -33,11 +33,11 @@
 | `.deb` | Debian ar コンテナ | `debian-binary` メンバーを持つ ar を Deb と構造分類。`control.tar.*` / `data.tar.*` はメンバーとして一覧・選択展開。`--deb-data` / `--deb-control` 指定時は `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を展開して TAR 項目を遅延索引化 | ar の未対応構造、自動ネスト展開、署名検証 |
 | `.cpio` / `.newc` / `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` | SVR4 newc / crc / POSIX odc / old binary | 通常ファイル・ディレクトリ・シンボリックリンク、4 バイト／2 バイト整列、`TRAILER!!!`。crc 形式はバイトサムを検証。各種圧縮 initramfs の自動複合展開 | 暗号化、特殊ノードの復元、CPIO 内のネスト展開 |
 | `.lz4` / `.tar.lz4` / `.tlz4` | LZ4 frame（legacy 含む） | 独立・連鎖ブロック、Store/圧縮ブロック、ヘッダー・ブロック・コンテンツの xxHash32、複数フレーム・スキップ可能フレーム、独立ブロックの並列復号、legacy 形式（複数ブロックの linked 履歴）。圧縮入力は `Read` から逐次読み。tar を含めば TAR.LZ4 として項目展開 | プリセット辞書 ID、壊れた checksum、`.lz4` 内の非 tar 複合形式 |
-| `.xz` / `.tar.xz` / `.txz` | XZ single/concatenated stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、ヘッダー・index・footer 検証、複数ブロック並列復号、連結ストリーム。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター（legacy `.lzma` は別形式として対応） |
+| `.xz` / `.tar.xz` / `.txz` | XZ single/concatenated stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、ヘッダー・index・footer 検証、複数ブロック並列復号、連結ストリーム、単一・連結ともレンジ読み。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター（legacy `.lzma` は別形式として対応） |
 | `.bz2` / `.tar.bz2` / `.tbz2` | bzip2 | Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック／結合 CRC32、連結ストリーム。`.tar.bz2` はスプールから遅延 TAR 索引化 | ランダム化ブロック。圧縮入力は `Read` から逐次読み |
 | `.Z` / `.tar.Z` | Unix compress LZW | LZW 9..16bit 可変幅コード、block mode CLEAR、`.tar.Z` は遅延 TAR 索引化 | 旧 compress の一部非標準変種、並列復号。圧縮入力は `Read` から逐次読み |
 | `.zst` / `.zstd` / `.tar.zst` / `.cpio.zst` | Zstandard | pure Rust `ruzstd` 0.9.1（MIT）で復号。64MiB ウィンドウ上限、連結フレーム、圧縮入力は `Read` から逐次読み、単一ファイル／遅延 TAR／遅延 CPIO | Zstandard の並列ブロック復号（辞書は `--zstd-dict <FILE>` で対応（単一・バッチ・ZIP 方法93/20・`.deb` の `.zst` メンバー）） |
-| `.cab` | Microsoft Cabinet | 単一キャビネット、複数フォルダー、非圧縮フォルダー、MSZIP（`CK` + raw Deflate、前ブロック辞書含む）、CFDATA チェックサム検証、ディレクトリ属性分類、バックスラッシュを `/` に正規化 | 複数キャビネット、LZX / Quantum |
+| `.cab` | Microsoft Cabinet | 単一キャビネット、複数フォルダー（2以上は並列復号）、非圧縮フォルダー、MSZIP（`CK` + raw Deflate、前ブロック辞書含む）、CFDATA チェックサム検証、ディレクトリ属性分類、バックスラッシュを `/` に正規化 | 複数キャビネット、LZX / Quantum |
 | `.lzma` / `.tlzma` | legacy LZMA1-alone | 5 バイト LZMA プロパティ + 8 バイト unpacked size（未知は EOS マーカー）、圧縮入力は `Read` から逐次読み、単一ファイル／TAR をスプール遅延参照 | `.xz` との自動判別なし（拡張子で選択）、既知サイズヘッダーの一部特殊形、暗号化 |
 
 基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` はこの版で対応しました（CAB は非圧縮・MSZIP・単一キャビネットのみ）。`.iso`、`.wim`、`.dmg`、CAB の LZX、Zstandard の並列ブロック復号などは今後の候補です。

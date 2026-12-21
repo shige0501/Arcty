@@ -10,9 +10,22 @@ pub(crate) use query::{list, probe, verify};
 
 use crate::args::Options;
 use arcty_archive::{
-    ArchiveError, CompressionMethod, ErrorKind, ExtractionPlan, IndexLimits, LegacyNameEncoding,
-    Limits, PlanOptions, Selection,
+    Archive, ArchiveError, CompressionMethod, ErrorKind, ExtractionPlan, IndexLimits,
+    LegacyNameEncoding, Limits, PlanOptions, Selection,
 };
+
+pub(super) fn open_archive(
+    path: &std::path::Path,
+    options: &Options,
+) -> Result<Archive, ArchiveError> {
+    let limits = index_limits(options);
+    let archive = Archive::open_file_with_index_limits(path, &limits)?;
+    if options.deb_data {
+        archive.open_deb_data(&limits)
+    } else {
+        Ok(archive)
+    }
+}
 
 pub(super) fn index_limits(options: &Options) -> IndexLimits {
     IndexLimits {

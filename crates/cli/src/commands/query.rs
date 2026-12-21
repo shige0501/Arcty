@@ -3,7 +3,8 @@
 use arcty_archive::{Archive, CancelToken, LegacyNameEncoding, VerificationOutcome};
 
 use super::{
-    auto_jobs_for_plan, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
+    auto_jobs_for_plan, index_limits, install_cancel_handler, is_cancelled, open_archive,
+    plan_options, selection,
 };
 use crate::args::Options;
 use crate::progress::ProgressDisplay;
@@ -26,7 +27,7 @@ pub(crate) fn probe(archive_path: &std::path::Path, options: &Options) -> u8 {
 }
 
 pub(crate) fn list(archive_path: &std::path::Path, options: &Options) -> u8 {
-    let archive = match Archive::open_file_with_index_limits(archive_path, &index_limits(options)) {
+    let archive = match open_archive(archive_path, options) {
         Ok(archive) => archive,
         Err(error) => {
             eprintln!("open failed: {error}");
@@ -82,7 +83,7 @@ pub(crate) fn list(archive_path: &std::path::Path, options: &Options) -> u8 {
 }
 
 pub(crate) fn verify(archive_path: &std::path::Path, options: &Options) -> u8 {
-    let archive = match Archive::open_file_with_index_limits(archive_path, &index_limits(options)) {
+    let archive = match open_archive(archive_path, options) {
         Ok(archive) => archive,
         Err(error) => {
             eprintln!("open failed: {error}");

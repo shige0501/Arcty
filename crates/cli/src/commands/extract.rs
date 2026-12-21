@@ -1,11 +1,9 @@
 //! Transactional extraction and export finalization.
 
-use arcty_archive::{
-    Archive, CancelToken, ExportReport, ExportStatus, ExtractionControl, ExtractionResult,
-};
+use arcty_archive::{CancelToken, ExportReport, ExportStatus, ExtractionControl, ExtractionResult};
 
 use super::{
-    auto_jobs_for_plan, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
+    auto_jobs_for_plan, install_cancel_handler, is_cancelled, open_archive, plan_options, selection,
 };
 use crate::args::Options;
 use crate::manifest::write_manifest;
@@ -16,7 +14,7 @@ pub(crate) fn extract(
     output: &std::path::Path,
     options: &Options,
 ) -> u8 {
-    let archive = match Archive::open_file_with_index_limits(archive_path, &index_limits(options)) {
+    let archive = match open_archive(archive_path, options) {
         Ok(archive) => archive,
         Err(error) => {
             eprintln!("open failed: {error}");

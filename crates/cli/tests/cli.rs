@@ -1141,3 +1141,32 @@ fn batch_extract_rejects_concurrent_process_lock_and_releases_it() {
         "lock file must be released after batch extraction"
     );
 }
+
+#[test]
+fn extract_deb_data_option_expands_nested_tar() {
+    let temp = TestDir::new("deb-data");
+    let deb_path = temp.path().join("sample.deb");
+    let data_tar = build_tar(&[("usr/bin/hello", b"hello deb data\n")]);
+    let data_gz = build_gzip(&data_tar, Some("data.tar"));
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.gz", &data_gz),
+        ]),
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--deb-data", "-o"])
+        .arg(&out)
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("usr/bin/hello")).unwrap(),
+        b"hello deb data\n"
+    );
+}

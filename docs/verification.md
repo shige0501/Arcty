@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（75 件。archive 55、CLI 20）
+### archive / CLI（76 件。archive 55、CLI 21）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **321 件**（codecs 94、formats 111、extract 41、archive 55、CLI 20）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **322 件**（codecs 94、formats 111、extract 41、archive 55、CLI 21）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 321 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 322 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -203,6 +203,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **バイナリ CPIO（タスク10）**: 26 バイトの旧 binary CPIO ヘッダーをリトル／ビッグエンディアンで解析し、2 バイト境界の名前・データパディングを扱う。`CpioFormat::Binary` と facade 抽出テストを追加。
 - **ZIP 方法 12 (bzip2) / 14 (LZMA)（タスク10）**: `CompressionMethod::Bzip2` / `Lzma` を追加し、計画で許可、展開エンジンで bzip2 / ZIP LZMA ヘッダー（version + props size 5 + props + raw LZMA1）を復号する。Python zipfile 生成の参照 ZIP で verify / extract 一致を確認。ZIP LZMA の辞書上限は 64MiB。
 - **ZIP 方法 95 (XZ)（タスク10）**: `CompressionMethod::Xz` を追加し、ZIP エントリーの圧縮範囲を既存の XZ デコーダーで復号する。手組みの方法95参照 ZIP で verify / extract 一致を確認。
+- **`.deb` の opt-in ネスト展開 `--deb-data`（タスク10）**: 既存の `.deb` 一覧は維持し、`--deb-data` 指定時のみ `data.tar` / `data.tar.gz` / `.xz` / `.bz2` / `.lzma` を復号して TAR 項目を遅延索引化する（`ArchiveFormat::DebData`）。CLI テストで data.tar.gz 内の `usr/bin/hello` 抽出を確認。バッチ入力との併用は明示エラー。
 - **7z BCJ x86 コーダー（タスク10）**: 7z コーダー ID `03 03 01 03` を `SevenZMethod::BcjX86` として解析し、LZMA2 復号後のフォルダー出力へ x86 BCJ 変換を適用する。既存の `bcj.7z` 実フィクスチャで alpha/beta/gamma の展開一致を確認。
 - **7z 追加フィルター（タスク10）**: 7z コーダー ID `03 03 05 01` (ARM)、`03 03 07 01` (ARMThumb)、`03 03 02 05` (PowerPC)、`03 03 08 05` (SPARC)、`03` (Delta) を解析・適用する。py7zr 1.1.4 生成の `arm.7z` / `armthumb.7z` / `powerpc.7z` / `sparc.7z` / `delta.7z` 参照フィクスチャで展開一致を確認（formats テスト）。
 - **7z bzip2 / Deflate コーダー（タスク10）**: 7z コーダー ID `04 02 02` (bzip2) と `04 01 08` (Deflate) を解析・復号する。py7zr 1.1.4 生成の `bzip2.7z` / `deflate.7z` 参照フィクスチャで展開一致を確認。

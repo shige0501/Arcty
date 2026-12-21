@@ -46,6 +46,7 @@ pub enum ArchiveFormat {
     Compress,
     TarCompress,
     CompressCpio,
+    DebData,
     GzipCpio,
     XzCpio,
     Bz2Cpio,
@@ -80,6 +81,7 @@ impl std::fmt::Display for ArchiveFormat {
             Self::Compress => "Z",
             Self::TarCompress => "tar.Z",
             Self::CompressCpio => "cpio.Z",
+            Self::DebData => "deb-data",
             Self::GzipCpio => "cpio.gz",
             Self::XzCpio => "cpio.xz",
             Self::Bz2Cpio => "cpio.bz2",
@@ -146,6 +148,126 @@ impl std::fmt::Debug for Archive {
 }
 
 impl Archive {
+    /// Opt-in expansion of a `.deb` package's `data.tar` (or compressed
+    /// `data.tar.{gz,xz,bz2,lzma}`) member into a lazily indexed TAR archive.
+    pub fn open_deb_data(&self, limits: &IndexLimits) -> Result<Self, ArchiveError> {
+        if self.format != ArchiveFormat::Deb {
+            return Err(adapters::format_data(
+                ErrorStage::Open,
+                "--deb-data requires a .deb (ar with debian-binary) input".to_owned(),
+            ));
+        }
+        let entry = self
+            .index
+            .entries()
+            .iter()
+            .find(|entry| {
+                entry.raw_name.starts_with(b"data.tar")
+                    && matches!(
+                        entry.raw_name.as_slice(),
+                        b"data.tar"
+                            | b"data.tar.gz"
+                            | b"data.tar.xz"
+                            | b"data.tar.bz2"
+                            | b"data.tar.lzma"
+                    )
+            })
+            .ok_or_else(|| {
+                adapters::format_data(
+                    ErrorStage::Open,
+                    "deb archive has no supported data.tar member".to_owned(),
+                )
+            })?;
+        let length = usize::try_from(entry.data_range.len()).map_err(|_| {
+            adapters::format_data(ErrorStage::Open, "deb data member is too large".to_owned())
+        })?;
+        let mut compressed = vec![0u8; length];
+        self.input
+            .read_exact_at(entry.data_range.offset(), &mut compressed)
+            .map_err(|error| {
+                ArchiveError::io(
+                    ErrorStage::Open,
+                    format!("could not read deb data member: {}", error.message),
+                )
+            })?;
+        let decoded = match entry.raw_name.as_slice() {
+            b"data.tar" => compressed,
+            b"data.tar.xz" => {
+                arcty_codecs::xz::decompress_xz(&compressed, u64::MAX).map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb data xz: {error}"))
+                })?
+            }
+            b"data.tar.bz2" => arcty_codecs::bzip2::decompress_bzip2(&compressed, u64::MAX)
+                .map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb data bzip2: {error}"))
+                })?,
+            b"data.tar.lzma" => {
+                if compressed.len() < 13 {
+                    return Err(adapters::format_data(
+                        ErrorStage::Open,
+                        "deb data lzma header is truncated".to_owned(),
+                    ));
+                }
+                let declared = u64::from_le_bytes(compressed[5..13].try_into().unwrap());
+                let body = &compressed[13..];
+                let limits = arcty_codecs::lzma::LzmaLimits {
+                    max_output_size: u64::MAX,
+                    ..arcty_codecs::lzma::LzmaLimits::default()
+                };
+                if declared == u64::MAX {
+                    arcty_codecs::lzma::decompress_lzma_unknown_size(body, &compressed[..5], limits)
+                } else {
+                    arcty_codecs::lzma::decompress_lzma(body, &compressed[..5], declared, limits)
+                }
+                .map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb data lzma: {error}"))
+                })?
+            }
+            b"data.tar.gz" => {
+                #[cfg(feature = "deflate")]
+                {
+                    arcty_codecs::gzip::gunzip(&compressed, u64::MAX).map_err(|error| {
+                        adapters::format_data(ErrorStage::Open, format!("deb data gzip: {error}"))
+                    })?
+                }
+                #[cfg(not(feature = "deflate"))]
+                {
+                    return Err(adapters::format_data(
+                        ErrorStage::Open,
+                        "deb data.tar.gz requires the deflate feature".to_owned(),
+                    ));
+                }
+            }
+            _ => unreachable!(),
+        };
+        let (mut spool_file, spool_path) = crate::spool::create_spool().map_err(|error| {
+            adapters::format_data(
+                ErrorStage::Open,
+                format!("could not create deb data spool: {error}"),
+            )
+        })?;
+        use std::io::Write;
+        if let Err(error) = spool_file.write_all(&decoded) {
+            crate::spool::discard_spool(spool_file, &spool_path);
+            return Err(ArchiveError::io(
+                ErrorStage::Open,
+                format!("could not write deb data spool: {error}"),
+            ));
+        }
+        let spool_input = match crate::spool::finish_spool(spool_file, spool_path.clone()) {
+            Ok(input) => input,
+            Err(error) => {
+                crate::spool::remove_spool_path(&spool_path);
+                return Err(ArchiveError::io(
+                    ErrorStage::Open,
+                    format!("could not seal deb data spool: {error}"),
+                ));
+            }
+        };
+        let parts = adapters::tar::open_tar_direct(spool_input, limits, ErrorStage::Open)?;
+        Ok(Self::from_parts(ArchiveFormat::DebData, parts))
+    }
+
     /// Validate that `input` is a supported archive. The full index is checked.
     pub fn probe(
         input: &dyn ArchiveInput,

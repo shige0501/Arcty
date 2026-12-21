@@ -22,6 +22,10 @@ for count, name in [(10_000, "small10k.zip"), (100_000, "small100k.zip")]:
     with zipfile.ZipFile(base / name, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
         for i in range(count):
             zf.writestr(f"d{i % 100:02d}/f{i:06d}.txt", b"x")
+with zipfile.ZipFile(base / "deflate10k.zip", "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+    for i in range(10_000):
+        payload = (f"deflate-entry-{i:06d}:" + "abcdefghij" * 100).encode()
+        zf.writestr(f"d{i % 100:02d}/f{i:06d}.txt", payload)
 PY
 
 cargo build --release -p arcty-cli >/dev/null
@@ -48,6 +52,8 @@ if os.environ.get("ARCTY_BENCH_CHECK") == "1":
         "verify-10k-jobs0": 10.0, "verify-100k-jobs0": 30.0,
         "verify-10k-jobs1": 10.0, "verify-100k-jobs1": 30.0,
         "extract-10k-jobs0": 90.0,
+        "verify-deflate10k-jobs0": 30.0, "verify-deflate10k-jobs1": 30.0,
+        "extract-deflate10k-jobs0": 120.0,
     }
     limit = limits.get(label)
     if limit is not None and elapsed > limit:
@@ -75,3 +81,15 @@ for spec in "10000:small10k.zip:10k" "100000:small100k.zip:100k"; do
         echo "extract-$label-files=$files"
     fi
 done
+deflate="$BENCH_DIR/deflate10k.zip"
+bytes=$(stat -f%z "$deflate" 2>/dev/null || stat -c%s "$deflate")
+echo "== deflate10k entries=10000 bytes=$bytes (ZIP_DEFLATED) =="
+run_timed "verify-deflate10k-jobs0" "$BIN" verify --max-entries 200000 --max-total-output 2G --jobs 0 "$deflate"
+run_timed "verify-deflate10k-jobs1" "$BIN" verify --max-entries 200000 --max-total-output 2G --jobs 1 "$deflate"
+out="$BENCH_DIR/out-deflate10k"
+work="$BENCH_DIR/work-deflate10k"
+mkdir -p "$out" "$work"
+run_timed "extract-deflate10k-jobs0" "$BIN" extract --max-entries 200000 --max-total-output 2G --jobs 0 --work-dir "$work" --output "$out" "$deflate"
+files=$(find "$out" -type f | wc -l | tr -d ' ')
+echo "extract-deflate10k-files=$files"
+

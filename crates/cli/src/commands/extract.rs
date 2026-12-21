@@ -5,7 +5,7 @@ use arcty_archive::{
 };
 
 use super::{
-    effective_jobs, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
+    auto_jobs_for_plan, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
 };
 use crate::args::Options;
 use crate::manifest::write_manifest;
@@ -40,7 +40,7 @@ pub(crate) fn extract(
     });
     let workspace_base = options.work_dir.clone().unwrap_or_else(std::env::temp_dir);
     let mut progress = ProgressDisplay::new();
-    let jobs = effective_jobs(options);
+    let jobs = auto_jobs_for_plan(options, &plan);
     let result = if jobs > 1 {
         archive.extract_with_control_and_progress_parallel(
             &plan,

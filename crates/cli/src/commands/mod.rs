@@ -10,7 +10,8 @@ pub(crate) use query::{list, probe, verify};
 
 use crate::args::Options;
 use arcty_archive::{
-    ArchiveError, ErrorKind, IndexLimits, LegacyNameEncoding, Limits, PlanOptions, Selection,
+    ArchiveError, CompressionMethod, ErrorKind, ExtractionPlan, IndexLimits, LegacyNameEncoding,
+    Limits, PlanOptions, Selection,
 };
 
 pub(super) fn index_limits(options: &Options) -> IndexLimits {
@@ -30,6 +31,28 @@ pub(crate) fn effective_jobs(options: &Options) -> usize {
     } else {
         options.jobs
     }
+}
+
+/// Choose the per-archive worker count after the plan is known.
+///
+/// Tiny stored entries are dominated by per-item scheduling and filesystem
+/// overhead, where spawning workers was measured to be slower than one thread.
+/// Deflated or larger entries keep the bounded automatic worker count.
+pub(super) fn auto_jobs_for_plan(options: &Options, plan: &ExtractionPlan) -> usize {
+    if options.jobs != 0 {
+        return options.jobs;
+    }
+    let entries = plan.entries();
+    if entries.len() <= 1 {
+        return 1;
+    }
+    let tiny_stored = entries
+        .iter()
+        .all(|entry| entry.method == CompressionMethod::Store && entry.uncompressed_size < 4096);
+    if tiny_stored && plan.total_output() < 4 * 1024 * 1024 {
+        return 1;
+    }
+    effective_jobs(options)
 }
 
 pub(super) fn plan_options(options: &Options) -> PlanOptions {

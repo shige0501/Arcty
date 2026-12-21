@@ -3,7 +3,7 @@
 use arcty_archive::{Archive, CancelToken, LegacyNameEncoding, VerificationOutcome};
 
 use super::{
-    effective_jobs, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
+    auto_jobs_for_plan, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
 };
 use crate::args::Options;
 use crate::progress::ProgressDisplay;
@@ -100,7 +100,7 @@ pub(crate) fn verify(archive_path: &std::path::Path, options: &Options) -> u8 {
     let handler_token = token.clone();
     install_cancel_handler(move || handler_token.cancel());
     let mut progress = ProgressDisplay::new();
-    let jobs = effective_jobs(options);
+    let jobs = auto_jobs_for_plan(options, &plan);
     let result = if jobs > 1 {
         archive.verify_parallel(&plan, &token, jobs)
     } else {

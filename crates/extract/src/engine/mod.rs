@@ -499,6 +499,29 @@ where
     emit_decoded(&output, cancel, on_output)
 }
 
+struct RangeReader<'a> {
+    input: &'a dyn ArchiveInput,
+    offset: u64,
+    remaining: u64,
+}
+
+impl std::io::Read for RangeReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let count = usize::try_from(self.remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        self.input
+            .read_exact_at(self.offset, &mut buf[..count])
+            .map_err(|error| std::io::Error::other(error.message))?;
+        self.offset += count as u64;
+        self.remaining -= count as u64;
+        Ok(count)
+    }
+}
+
 fn stream_zstd<F>(
     input: &dyn ArchiveInput,
     entry: &PlannedEntry,
@@ -509,17 +532,40 @@ fn stream_zstd<F>(
 where
     F: FnMut(&[u8]) -> Result<(), ExtractError>,
 {
-    let compressed = read_entry_bytes(input, entry)?;
-    let result = match dictionary {
-        Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary(
-            &compressed,
-            entry.uncompressed_size,
-            dict,
-        ),
-        None => arcty_codecs::zstd::decompress_zstd(&compressed, entry.uncompressed_size),
+    let reader = RangeReader {
+        input,
+        offset: entry.data_range.offset(),
+        remaining: entry.data_range.len(),
     };
-    let output = result.map_err(|error| DecodeFailure::Data(format!("zstd: {error}")))?;
-    emit_decoded(&output, cancel, on_output)
+    let mut sink_failure: Option<ExtractError> = None;
+    let mut cancelled = false;
+    let mut sink = |chunk: &[u8]| -> Result<(), String> {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            return Err("cancelled".to_owned());
+        }
+        match on_output(chunk) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                sink_failure = Some(error);
+                Err("sink failed".to_owned())
+            }
+        }
+    };
+    let result = arcty_codecs::zstd::decompress_zstd_reader_to_sink(
+        reader,
+        entry.uncompressed_size,
+        dictionary,
+        &mut sink,
+    );
+    if cancelled {
+        return Err(DecodeFailure::Cancelled);
+    }
+    if let Some(error) = sink_failure {
+        return Err(DecodeFailure::Sink(error));
+    }
+    result.map_err(|error| DecodeFailure::Data(format!("zstd: {error}")))?;
+    Ok(())
 }
 
 fn stream_store<F>(

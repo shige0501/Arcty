@@ -1761,3 +1761,52 @@ fn extract_multi_cabinet_set_with_cab_part_option() {
         .unwrap();
     assert_eq!(reversed.status.code(), Some(1));
 }
+
+#[test]
+fn cab_part_option_lists_set_and_rejects_invalid_combinations() {
+    let temp = TestDir::new("cab-multi-cli");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let p1 = base.join("multi_volume.p1.cab");
+    let p2 = base.join("multi_volume.p2.cab");
+    let list = Command::new(binary())
+        .args(["list", "--cab-part"])
+        .arg(&p2)
+        .arg(&p1)
+        .output()
+        .unwrap();
+    assert!(list.status.success(), "{}", stderr(&list));
+    assert!(stdout(&list).contains("ones"), "{}", stdout(&list));
+    for args in [
+        vec![
+            "probe".to_owned(),
+            "--cab-part".to_owned(),
+            p2.display().to_string(),
+            "--deb-data".to_owned(),
+            p1.display().to_string(),
+        ],
+        vec![
+            "probe".to_owned(),
+            "--cab-part".to_owned(),
+            p2.display().to_string(),
+            p1.display().to_string(),
+            p2.display().to_string(),
+        ],
+        vec![
+            "export".to_owned(),
+            "--workspace".to_owned(),
+            temp.path().join("work").display().to_string(),
+            "--output".to_owned(),
+            temp.path().join("out").display().to_string(),
+            "--cab-part".to_owned(),
+            p2.display().to_string(),
+        ],
+    ] {
+        let output = Command::new(binary()).args(&args).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}

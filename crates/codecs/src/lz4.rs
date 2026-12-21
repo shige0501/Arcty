@@ -608,14 +608,55 @@ impl<'a> StreamOutput<'a> {
         Ok(())
     }
 
-    fn byte_at_distance(&self, distance: usize) -> Result<u8, Lz4Error> {
+    fn copy_match(&mut self, distance: usize, length: usize) -> Result<(), Lz4Error> {
         if distance == 0 || distance > self.window_len {
             return Err(Lz4Error::InvalidBlock(
                 "match offset is outside the available history",
             ));
         }
-        let index = (self.window_pos + self.window.len() - distance) % self.window.len();
-        Ok(self.window[index])
+        let next_total = self
+            .total
+            .checked_add(length as u64)
+            .filter(|&value| value <= self.max_output)
+            .ok_or(Lz4Error::OutputLimitExceeded {
+                limit: self.max_output,
+                produced: self.total,
+            })?;
+        let pattern_len = distance.min(length);
+        let start = (self.window_pos + self.window.len() - distance) % self.window.len();
+        let first = pattern_len.min(self.window.len() - start);
+        let pending_start = self.pending.len();
+        self.pending
+            .extend_from_slice(&self.window[start..start + first]);
+        if first < pattern_len {
+            self.pending
+                .extend_from_slice(&self.window[..pattern_len - first]);
+        }
+        let mut filled = pattern_len;
+        while filled < length {
+            let chunk = (length - filled).min(distance);
+            let pattern_start = pending_start;
+            self.pending
+                .extend_from_within(pattern_start..pattern_start + chunk);
+            filled += chunk;
+        }
+        // Append the newly produced bytes to the 64 KiB history ring.
+        let mut appended = pending_start;
+        while appended < self.pending.len() {
+            let space = self.window.len() - self.window_pos;
+            let chunk = space.min(self.pending.len() - appended);
+            self.window[self.window_pos..self.window_pos + chunk]
+                .copy_from_slice(&self.pending[appended..appended + chunk]);
+            self.window_pos = (self.window_pos + chunk) % self.window.len();
+            appended += chunk;
+        }
+        self.window_len = (self.window_len + length).min(self.window.len());
+        self.total = next_total;
+        self.frame_len += length as u64;
+        if self.pending.len() >= 65_536 {
+            self.flush()?;
+        }
+        Ok(())
     }
 }
 
@@ -701,10 +742,7 @@ fn decode_block_stream(
                 "decoded block exceeds maximum block size",
             ));
         }
-        for _ in 0..match_len {
-            let byte = output.byte_at_distance(offset)?;
-            output.push_byte(byte)?;
-        }
+        output.copy_match(offset, match_len)?;
         output.block_produced += match_len as u64;
     }
     Ok(())

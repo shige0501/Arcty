@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arcty_extract::{
-    CancelToken, ExtractionControl, ExtractionPlan, PlanOptions, Selection, VerificationReport,
-    Workspace,
+    resolve_entry_name, CancelToken, ExtractionControl, ExtractionPlan, LegacyNameEncoding,
+    PlanOptions, Selection, VerificationReport, Workspace,
 };
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, BytesInput, CompressionMethod, EntryId, EntryKind,
@@ -147,12 +147,25 @@ impl Archive {
     /// Return one page of entries. IDs are dense positions in central-directory
     /// order and are valid only for this session.
     pub fn list(&self, offset: usize, limit: usize) -> EntryPage {
+        self.list_with_legacy(offset, limit, None)
+    }
+
+    /// List entries while optionally applying an explicit legacy-name policy
+    /// to the display name. Without a policy, ambiguous raw bytes are escaped;
+    /// with `Windows31J`, valid CP932 names can be shown decoded. This only
+    /// affects the returned display names, never the stored raw metadata.
+    pub fn list_with_legacy(
+        &self,
+        offset: usize,
+        limit: usize,
+        legacy: Option<LegacyNameEncoding>,
+    ) -> EntryPage {
         let total = self.index.len();
         let start = offset.min(total);
         let end = start.saturating_add(limit).min(total);
         let entries = self.index.entries()[start..end]
             .iter()
-            .map(entry_info)
+            .map(|entry| entry_info(entry, legacy))
             .collect();
         let next_offset = if end < total { Some(end) } else { None };
         EntryPage {
@@ -232,13 +245,15 @@ impl Archive {
     }
 }
 
-fn entry_info(entry: &ArchiveEntry) -> EntryInfo {
+fn entry_info(entry: &ArchiveEntry, legacy: Option<LegacyNameEncoding>) -> EntryInfo {
     let raw_name = display_name(&entry.raw_name);
     let unicode_path = match &entry.unicode_path {
         UnicodePathState::Valid(bytes) => Some(display_name(bytes)),
         UnicodePathState::Absent | UnicodePathState::Invalid(_) => None,
     };
-    let name = unicode_path.clone().unwrap_or_else(|| raw_name.clone());
+    let name = resolve_entry_name(entry, legacy)
+        .map(|text| escape_text(&text))
+        .unwrap_or_else(|_| raw_name.clone());
     EntryInfo {
         id: entry.id,
         name,
@@ -256,16 +271,7 @@ fn entry_info(entry: &ArchiveEntry) -> EntryInfo {
 
 fn display_name(raw: &[u8]) -> String {
     match std::str::from_utf8(raw) {
-        Ok(text) => text
-            .chars()
-            .map(|ch| {
-                if is_display_hazard(ch) {
-                    ch.escape_default().collect::<String>()
-                } else {
-                    ch.to_string()
-                }
-            })
-            .collect(),
+        Ok(text) => escape_text(text),
         Err(_) => raw
             .iter()
             .map(|&byte| {
@@ -277,6 +283,18 @@ fn display_name(raw: &[u8]) -> String {
             })
             .collect(),
     }
+}
+
+fn escape_text(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if is_display_hazard(ch) {
+                ch.escape_default().collect::<String>()
+            } else {
+                ch.to_string()
+            }
+        })
+        .collect()
 }
 
 fn is_display_hazard(ch: char) -> bool {
@@ -317,10 +335,39 @@ mod tests {
             external_attributes: 0,
             version_made_by: 0,
         };
-        let info = entry_info(&entry);
+        let info = entry_info(&entry, None);
         assert_eq!(info.name, "日本語.txt");
         assert_eq!(info.unicode_path.as_deref(), Some("日本語.txt"));
         assert_eq!(info.raw_name, r"\x97\x5C\x92\xE8\x95\x5C.csv");
+    }
+
+    #[test]
+    fn list_entry_info_can_show_explicitly_decoded_legacy_name() {
+        let entry = ArchiveEntry {
+            id: EntryId(0),
+            raw_name: vec![0x97, 0x5C, 0x92, 0xE8, 0x95, 0x5C, b'.', b'c', b's', b'v'],
+            name_encoding: NameEncoding::Unknown,
+            unicode_path: UnicodePathState::Absent,
+            method: CompressionMethod::Store,
+            flags: 0,
+            crc32: 0,
+            compressed_size: 0,
+            uncompressed_size: 0,
+            local_header_offset: 0,
+            data_range: ByteRange::new(0, 0).unwrap(),
+            descriptor_kind: DescriptorKind::None,
+            kind: EntryKind::File,
+            external_attributes: 0,
+            version_made_by: 0,
+        };
+        assert_eq!(
+            entry_info(&entry, None).name,
+            r"\x97\x5C\x92\xE8\x95\x5C.csv"
+        );
+        assert_eq!(
+            entry_info(&entry, Some(LegacyNameEncoding::Windows31J)).name,
+            "予定表.csv"
+        );
     }
 
     #[test]

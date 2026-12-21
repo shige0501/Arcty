@@ -105,6 +105,20 @@ fn probe_list_help_and_usage_exit_codes() {
         .unwrap();
     assert_eq!(bad_page.status.code(), Some(2));
     assert!(stderr(&bad_page).contains("--page-size"));
+
+    let export_missing_workspace = Command::new(binary())
+        .args(["export", "--output", "somewhere"])
+        .output()
+        .unwrap();
+    assert_eq!(export_missing_workspace.status.code(), Some(2));
+    assert!(stderr(&export_missing_workspace).contains("--workspace"));
+
+    let export_missing_output = Command::new(binary())
+        .args(["export", "--workspace", "somewhere"])
+        .output()
+        .unwrap();
+    assert_eq!(export_missing_output.status.code(), Some(2));
+    assert!(stderr(&export_missing_output).contains("--output"));
 }
 
 #[test]
@@ -215,12 +229,46 @@ fn extract_selected_all_and_refuses_to_overwrite_existing_output() {
         .unwrap();
     assert_eq!(conflict.status.code(), Some(1));
     assert!(stderr(&conflict).contains("[not saved] #0"));
+    assert!(stderr(&conflict).contains("workspace retained at"));
+    assert!(stderr(&conflict).contains("retry: arcty export --workspace"));
     assert_eq!(
         fs::read(existing_dir.join("README.md")).unwrap(),
         b"keep me"
     );
     assert!(existing_dir.join("overlap.zip").is_file());
-    assert!(fs::read_dir(&work).unwrap().next().is_none());
+    let retained: Vec<PathBuf> = fs::read_dir(&work)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(
+        retained.len(),
+        1,
+        "incomplete export must retain its workspace"
+    );
+    let retained_workspace = &retained[0];
+    assert!(retained_workspace.is_dir());
+
+    // Resolve the conflict in a new process and resume export without
+    // re-extracting. Already-exported identical files are adopted read-only.
+    fs::remove_file(existing_dir.join("README.md")).unwrap();
+    let resumed = Command::new(binary())
+        .arg("export")
+        .arg("--workspace")
+        .arg(retained_workspace)
+        .arg("--output")
+        .arg(&conflict_out)
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{}", stderr(&resumed));
+    assert!(stdout(&resumed).contains("exported 5/5 files"));
+    assert!(
+        !retained_workspace.exists(),
+        "successful resume must release workspace"
+    );
+    assert!(fs::read_to_string(existing_dir.join("README.md"))
+        .unwrap()
+        .starts_with("# 解凍ライブラリ設計の検証例"));
+    assert!(existing_dir.join("overlap.zip").is_file());
 }
 
 const CP932_NAME: &[u8] = &[0x97, 0x5C, 0x92, 0xE8, 0x95, 0x5C, b'.', b'c', b's', b'v'];
@@ -230,6 +278,24 @@ fn legacy_cp932_names_require_explicit_cli_opt_in_and_extract_after_decoding() {
     let temp = TestDir::new("legacy");
     let zip_path = temp.path().join("legacy.zip");
     fs::write(&zip_path, build_store_zip(CP932_NAME, b"hello")).unwrap();
+    let listed_plain = Command::new(binary())
+        .arg("list")
+        .arg(&zip_path)
+        .output()
+        .unwrap();
+    assert!(listed_plain.status.success(), "{}", stderr(&listed_plain));
+    assert!(stdout(&listed_plain).contains(r"\x97\x5C\x92\xE8\x95\x5C.csv"));
+    assert!(!stdout(&listed_plain).contains("予定表.csv"));
+
+    let listed_legacy = Command::new(binary())
+        .arg("list")
+        .arg(&zip_path)
+        .args(["--legacy", "windows-31j"])
+        .output()
+        .unwrap();
+    assert!(listed_legacy.status.success(), "{}", stderr(&listed_legacy));
+    assert!(stdout(&listed_legacy).contains("予定表.csv"));
+
     let denied = Command::new(binary())
         .arg("verify")
         .arg(&zip_path)

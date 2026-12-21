@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arcty_archive::{
-    Archive, ArchiveError, EntryId, ErrorKind, ErrorStage, ExportStatus, FileInput, PathError,
-    PlanErrorKind, PlanOptions, Selection,
+    Archive, ArchiveError, CancelToken, EntryId, ErrorKind, ErrorStage, ExportStatus, FileInput,
+    PathError, PlanErrorKind, PlanOptions, Selection,
 };
 #[cfg(feature = "deflate")]
 use arcty_archive::{
@@ -268,6 +268,36 @@ fn export_rejects_symlinked_destination_root_and_internal_parents() {
         .all(|item| matches!(item.status, ExportStatus::NotSaved { .. })));
     assert!(!outside.join("a.txt").exists());
     assert!(!outside.join("sub/escaped.txt").exists());
+}
+
+#[test]
+fn export_with_cancelled_token_writes_nothing_and_can_be_retried_with_a_fresh_token() {
+    let bytes = build_store_zip(&[("a.txt", b"alpha", None), ("dir/b.txt", b"beta", None)]);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let temp = TestDir::new("export-cancel");
+    let result = archive.extract(&plan, temp.path().join("work")).unwrap();
+    let destination = temp.path().join("dest");
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    let report = result.export_to_with_cancel(&destination, &cancelled);
+    assert!(!report.is_complete());
+    assert_eq!(report.saved_count(), 0);
+    assert_eq!(report.cancelled_count(), 2);
+    assert!(report
+        .items
+        .iter()
+        .all(|item| matches!(item.status, ExportStatus::Cancelled)));
+    assert!(!destination.join("a.txt").exists());
+    assert!(!destination.join("dir/b.txt").exists());
+
+    let retry = result.export_to(&destination);
+    assert!(retry.is_complete());
+    assert_eq!(retry.saved_count(), 2);
+    assert_eq!(fs::read(destination.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(destination.join("dir/b.txt")).unwrap(), b"beta");
 }
 
 #[test]

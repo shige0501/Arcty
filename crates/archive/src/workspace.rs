@@ -146,6 +146,24 @@ impl FinishedDirectory {
         &self.root
     }
 
+    /// Relinquish automatic cleanup and return the private workspace path.
+    /// The caller becomes responsible for deleting it after a later export.
+    pub fn keep(self) -> PathBuf {
+        let kept = std::mem::ManuallyDrop::new(self);
+        kept.root.clone()
+    }
+
+    pub(crate) fn adopt(root: PathBuf) -> std::io::Result<Self> {
+        let metadata = fs::symlink_metadata(&root)?;
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "workspace path is not a plain directory",
+            ));
+        }
+        Ok(Self { root })
+    }
+
     pub(crate) fn resolve(&self, path: &SafeRelativePath) -> PathBuf {
         let mut full = self.root.clone();
         for component in path.components() {

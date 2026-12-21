@@ -1,10 +1,10 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use arcty_extract::{CompletedExtraction, CompletedFile, SafeRelativePath};
+use arcty_extract::{CancelToken, CompletedExtraction, CompletedFile, SafeRelativePath};
 use arcty_formats::EntryId;
 
 use crate::workspace::FinishedDirectory;
@@ -15,6 +15,7 @@ pub enum ExportStatus {
     Saved,
     NotSaved { reason: String },
     Unknown { reason: String },
+    Cancelled,
 }
 
 /// Export result for one completed file.
@@ -43,6 +44,13 @@ impl ExportReport {
         self.items
             .iter()
             .filter(|item| matches!(item.status, ExportStatus::Saved))
+            .count()
+    }
+
+    pub fn cancelled_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.status, ExportStatus::Cancelled))
             .count()
     }
 }
@@ -88,6 +96,32 @@ impl ExtractionResult {
 
     pub fn workspace(&self) -> &FinishedDirectory {
         &self.completed.workspace
+    }
+
+    /// Consume the result while keeping its private workspace on disk. The
+    /// returned path and file metadata can be passed to
+    /// [`ExtractionResult::from_existing_workspace`] in another process to
+    /// retry an incomplete export without re-extracting.
+    pub fn preserve(self) -> (PathBuf, Vec<CompletedFile>) {
+        let Self {
+            completed,
+            saved_copies: _,
+        } = self;
+        let CompletedExtraction { workspace, files } = completed;
+        (workspace.keep(), files)
+    }
+
+    /// Adopt an existing private workspace directory and completed-file
+    /// metadata, for example when resuming an incomplete export in a new
+    /// process. The directory must be a real, non-symlink directory. Dropping
+    /// the returned result deletes it, so call [`ExtractionResult::preserve`]
+    /// again if a retry is still incomplete.
+    pub fn from_existing_workspace(
+        root: impl Into<PathBuf>,
+        files: Vec<CompletedFile>,
+    ) -> io::Result<Self> {
+        let workspace = FinishedDirectory::adopt(root.into())?;
+        Ok(Self::new(CompletedExtraction { workspace, files }))
     }
 
     fn saved(&self) -> MutexGuard<'_, Vec<Vec<SavedCopy>>> {
@@ -155,6 +189,17 @@ impl ExtractionResult {
     /// only if that regular file still exists with the same metadata, so a
     /// deleted or replaced export is retried instead of falsely reported saved.
     pub fn export_to(&self, destination: impl AsRef<Path>) -> ExportReport {
+        self.export_to_with_cancel(destination, &CancelToken::new())
+    }
+
+    /// Export with cooperative cancellation checked before each item and at
+    /// each copy chunk boundary. A cancelled copy removes its partial target;
+    /// if cleanup fails, the item is `Unknown` rather than `Cancelled`.
+    pub fn export_to_with_cancel(
+        &self,
+        destination: impl AsRef<Path>,
+        cancel: &CancelToken,
+    ) -> ExportReport {
         let requested = destination.as_ref().to_path_buf();
         let destination_ready = ensure_destination_root(&requested);
         let destination_key = if destination_ready.is_ok() {
@@ -164,14 +209,16 @@ impl ExtractionResult {
         };
         let mut items = Vec::with_capacity(self.completed.files.len());
         for (index, file) in self.completed.files.iter().enumerate() {
-            let status = if let Err(error) = &destination_ready {
+            let status = if cancel.is_cancelled() {
+                ExportStatus::Cancelled
+            } else if let Err(error) = &destination_ready {
                 ExportStatus::NotSaved {
                     reason: format!("destination directory is unavailable: {error}"),
                 }
             } else if self.already_saved(index, file, &destination_key) {
                 ExportStatus::Saved
             } else {
-                let status = self.export_one(file, &destination_key);
+                let status = self.export_one(file, &destination_key, cancel);
                 if matches!(status, ExportStatus::Saved) {
                     self.mark_saved(index, file, &destination_key);
                 }
@@ -186,7 +233,12 @@ impl ExtractionResult {
         ExportReport { items }
     }
 
-    fn export_one(&self, file: &CompletedFile, destination: &Path) -> ExportStatus {
+    fn export_one(
+        &self,
+        file: &CompletedFile,
+        destination: &Path,
+        cancel: &CancelToken,
+    ) -> ExportStatus {
         let source = self.completed.workspace.resolve(&file.path);
         let components = file.path.components();
         let Some((file_name, parent_components)) = components.split_last() else {
@@ -228,8 +280,13 @@ impl ExtractionResult {
         }
         let target = parent.join(file_name);
         if fs::symlink_metadata(&target).is_ok() {
-            return ExportStatus::NotSaved {
-                reason: "destination entry already exists; refusing to overwrite".to_owned(),
+            return if existing_matches_source(&source, &target) {
+                ExportStatus::Saved
+            } else {
+                ExportStatus::NotSaved {
+                    reason: "destination entry already exists with different content; refusing to overwrite"
+                        .to_owned(),
+                }
             };
         }
         let mut options = OpenOptions::new();
@@ -242,8 +299,13 @@ impl ExtractionResult {
         let mut target_file = match options.open(&target) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return ExportStatus::NotSaved {
-                    reason: "destination entry already exists; refusing to overwrite".to_owned(),
+                return if existing_matches_source(&source, &target) {
+                    ExportStatus::Saved
+                } else {
+                    ExportStatus::NotSaved {
+                        reason: "destination entry already exists with different content; refusing to overwrite"
+                            .to_owned(),
+                    }
                 };
             }
             Err(error) => {
@@ -262,17 +324,55 @@ impl ExtractionResult {
                 );
             }
         };
-        let result = io::copy(&mut source_file, &mut target_file)
-            .and_then(|_| target_file.flush())
-            .and_then(|_| target_file.sync_all());
+        let result = copy_with_cancel(&mut source_file, &mut target_file, cancel);
         match result {
-            Ok(_) => ExportStatus::Saved,
+            Ok(true) => ExportStatus::Saved,
+            Ok(false) => {
+                drop(target_file);
+                match fs::remove_file(&target) {
+                    Ok(()) => ExportStatus::Cancelled,
+                    Err(cleanup) => ExportStatus::Unknown {
+                        reason: format!(
+                            "export was cancelled but partial target cleanup failed: {cleanup}"
+                        ),
+                    },
+                }
+            }
             Err(error) => {
                 drop(target_file);
                 cleanup_failed_target(&target, format!("copy failed: {error}"))
             }
         }
     }
+}
+
+/// Copy in bounded chunks so cancellation can be observed during large files.
+/// Returns `Ok(false)` when cancellation was accepted before completion.
+fn copy_with_cancel(
+    source: &mut File,
+    target: &mut File,
+    cancel: &CancelToken,
+) -> io::Result<bool> {
+    let mut buffer = [0u8; 65_536];
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        target.write_all(&buffer[..read])?;
+    }
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+    target.flush()?;
+    target.sync_all()?;
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn target_path(destination: &Path, path: &SafeRelativePath) -> PathBuf {
@@ -313,6 +413,53 @@ fn ensure_destination_root(destination: &Path) -> io::Result<()> {
             Ok(())
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Read-only comparison used when a retry (possibly in a new process) finds a
+/// destination entry. Only an existing regular, non-symlink file byte-for-byte
+/// equal to the completed workspace file is adopted as already saved; nothing
+/// is overwritten or truncated.
+fn existing_matches_source(source: &Path, target: &Path) -> bool {
+    let Ok(source_meta) = fs::symlink_metadata(source) else {
+        return false;
+    };
+    let Ok(target_meta) = fs::symlink_metadata(target) else {
+        return false;
+    };
+    let source_type = source_meta.file_type();
+    let target_type = target_meta.file_type();
+    if source_type.is_symlink()
+        || target_type.is_symlink()
+        || !source_type.is_file()
+        || !target_type.is_file()
+        || source_meta.len() != target_meta.len()
+    {
+        return false;
+    }
+    let (Ok(mut source_file), Ok(mut target_file)) = (File::open(source), File::open(target))
+    else {
+        return false;
+    };
+    let mut source_buffer = [0u8; 65_536];
+    let mut target_buffer = [0u8; 65_536];
+    loop {
+        let source_read = match source_file.read(&mut source_buffer) {
+            Ok(0) => {
+                return target_file
+                    .read(&mut target_buffer)
+                    .is_ok_and(|read| read == 0)
+            }
+            Ok(read) => read,
+            Err(_) => return false,
+        };
+        if target_file
+            .read_exact(&mut target_buffer[..source_read])
+            .is_err()
+            || source_buffer[..source_read] != target_buffer[..source_read]
+        {
+            return false;
+        }
     }
 }
 

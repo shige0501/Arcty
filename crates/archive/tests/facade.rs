@@ -781,12 +781,23 @@ fn supports_7z_large_lzma2_and_lzma_variants() {
 #[test]
 fn unsupported_7z_filters_encryption_and_split_volumes_fail_explicitly() {
     let bcj = sevenz_fixture("bcj.7z");
-    let error = Archive::open_bytes(bcj).unwrap_err();
-    assert_eq!(error.stage, ErrorStage::Open);
-    assert!(matches!(
-        error.kind,
-        ErrorKind::Format(FormatErrorKind::UnsupportedMethod(_))
-    ));
+    let archive = Archive::open_bytes(bcj).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["alpha.txt"],
+        b"hello, 7z! Copy method stores these bytes verbatim.\n"
+    );
+    assert_eq!(
+        completed.workspace.files["beta.txt"],
+        b"The quick brown fox jumps over the lazy dog.\nThe quick brown fox jumps over the lazy dog.\n0123456789 0123456789 0123456789\n"
+    );
+    assert_eq!(completed.workspace.files["gamma.bin"].len(), 7493);
 
     for fixture in [
         "encrypted_data.7z",

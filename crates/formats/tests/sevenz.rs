@@ -513,12 +513,13 @@ fn empty_archive_opens_without_entries() {
 
 #[test]
 fn unsupported_filters_encryption_and_volumes_fail_explicitly() {
-    let bcj = open_with(fixture("bcj.7z"), &SevenZLimits::default()).unwrap_err();
-    assert_eq!(
-        bcj.kind,
-        FormatErrorKind::UnsupportedMethod(vec![0x03, 0x03, 0x01, 0x03])
-    );
-    assert!(bcj.to_string().contains("unsupported method 03030103"));
+    let bcj_bytes = fixture("bcj.7z");
+    let bcj_input = BytesInput::new(bcj_bytes.clone());
+    let bcj = open(bcj_bytes);
+    assert_eq!(bcj.len(), 3);
+    assert_eq!(bcj.read_entry(&bcj_input, EntryId(0)).unwrap(), alpha());
+    assert_eq!(bcj.read_entry(&bcj_input, EntryId(1)).unwrap(), beta());
+    assert_eq!(bcj.read_entry(&bcj_input, EntryId(2)).unwrap(), gamma());
 
     for name in ["encrypted_data.7z", "encrypted_header.7z"] {
         let error = open_with(fixture(name), &SevenZLimits::default()).unwrap_err();

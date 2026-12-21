@@ -66,6 +66,16 @@ pub(super) fn decode_folder(
                 lzma::decompress_lzma(&current, &step.props, expected, lzma_limits)
                     .map_err(|error| map_codec_error(error, None))?
             }
+            SevenZMethod::BcjX86 => {
+                let now_pos = if step.props.len() == 4 {
+                    u32::from_le_bytes(step.props.as_slice().try_into().unwrap())
+                } else {
+                    0
+                };
+                let mut data = current;
+                arcty_codecs::xz::x86_bcj_decode(&mut data, now_pos);
+                data
+            }
             SevenZMethod::Lzma2 => {
                 let property = *step
                     .props

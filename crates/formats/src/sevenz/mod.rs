@@ -118,6 +118,8 @@ pub enum SevenZMethod {
     Lzma,
     /// Method ID `21`: LZMA2 with a one-byte dictionary property.
     Lzma2,
+    /// Method ID `03 03 01 03`: x86 BCJ branch filter.
+    BcjX86,
 }
 
 impl SevenZMethod {
@@ -126,6 +128,7 @@ impl SevenZMethod {
             Self::Copy => "copy",
             Self::Lzma => "lzma",
             Self::Lzma2 => "lzma2",
+            Self::BcjX86 => "bcj-x86",
         }
     }
 }

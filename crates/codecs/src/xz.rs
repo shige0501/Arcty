@@ -234,7 +234,7 @@ fn armthumb_bcj_decode(data: &mut [u8], now_pos: u32) {
     }
 }
 
-fn x86_bcj_decode(data: &mut [u8], now_pos: u32) {
+pub fn x86_bcj_decode(data: &mut [u8], now_pos: u32) {
     if data.len() <= 4 {
         return;
     }

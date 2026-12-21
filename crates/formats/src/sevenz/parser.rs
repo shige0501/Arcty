@@ -220,6 +220,16 @@ pub(super) fn validate_coder_props(
             }
             Ok(())
         }
+        SevenZMethod::BcjX86 => {
+            if props.is_empty() || props.len() == 4 {
+                Ok(())
+            } else {
+                Err(invalid(
+                    "7z BCJ x86 properties must be empty or four bytes",
+                    offset,
+                ))
+            }
+        }
         SevenZMethod::Lzma2 => {
             if props.len() != 1 {
                 return Err(invalid(

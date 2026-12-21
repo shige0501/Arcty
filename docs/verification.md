@@ -100,7 +100,7 @@
 - **JAR / APK**: ZIP32 の Store コンテナで分類・一覧・検査・展開を確認。APK はローカル記録と中央ディレクトリ間に模擬署名ブロックを置いたレイアウトを受理。実機 APK の署名検証やバイナリ XML 解析は行わない。
 - **TAR / GZIP**: テスト内で生成した ustar、GNU longname、pax path/size、複数メンバー GZIP、tar.gz を検証。TAR は `NoIntegrityInformation` を返し、GZIP の CRC/ISIZE 不一致は開く前に拒否。`crates/formats/tests/tar.rs` と `crates/codecs/tests/gzip.rs` が仕様別の境界を網羅する。bsdtar 3.5.3 と gzip/Python による外部照合もサブエージェントが実施した（テストは外部ツール非依存）。
 - **LHA/LZH**: 実フィクスチャ 12 本（LHa for Unix 生成）でレベル 0/1/2、lh0/lh5/lh6/lh7、拡張ヘッダー、64-bit サイズ、メタデータ、lh1 未対応を検証。全フィクスチャは独立に Lhasa 0.6.0 の `lha t` で合格し、Python `lhafile` でも lh5/lh6/lh7 の内容一致を確認。開発時の追加差分で約 4.2 MB の復号一致と 20,000 件の変異入力無 panic を確認した（未コミットの一時検証）。出典とライセンスは `crates/formats/tests/fixtures/lha/README.md` に記録。
-- **7z**: 7-Zip 23.01 生成の実フィクスチャ 16 本＋分割第 1 ボリュームで、Copy/LZMA/LZMA2、平文・圧縮ヘッダー、ソリッド、ランダム LZMA2 チャンク、4.5 MiB 出力、BCJ 拒否、暗号化拒否、分割拒否、CRC 破損を検証。コーデックの raw ベクターは Python 3.15 の liblzma で独立生成。フィクスチャ生成コマンドと SHA-256 は `tests/corpus/sevenz/README.md` に記録。
+- **7z**: 7-Zip 23.01 生成の実フィクスチャ 16 本＋分割第 1 ボリュームで、Copy/LZMA/LZMA2、平文・圧縮ヘッダー、ソリッド、ランダム LZMA2 チャンク、4.5 MiB 出力、BCJ x86 展開成功、暗号化拒否、分割拒否、CRC 破損を検証。コーデックの raw ベクターは Python 3.15 の liblzma で独立生成。フィクスチャ生成コマンドと SHA-256 は `tests/corpus/sevenz/README.md` に記録。
 - **追加ニッチ形式**: `crates/formats/tests/ar_cpio.rs` で Unix ar の GNU/BSD 長名・記号表スキップ・壊れたヘッダー、CPIO newc/crc のファイル/ディレクトリ/シンボリックリンク・CRC サム・旧形式拒否を検証。`crates/codecs/tests/lz4.rs` で LZ4 frame の Store/圧縮ブロック・checksum・連結/スキップフレーム・上限・辞書拒否を検証。`crates/archive/tests/facade.rs` と CLI テストで `.ar` / `.deb` / `.cpio` / `.lz4` / `.tar.lz4` の probe・verify・選択展開を確認した。さらに macOS の `ar rcs` が生成した実静的ライブラリ（`__.SYMDEF SORTED` スキップと Mach-O オブジェクト取得）、`cpio -o -H newc` 生成物、`lz4` コマンド生成 frame の probe / extract スモークテストも通過した。
 - **RAR5**: RAR 7.12 生成の実フィクスチャ（Store、方法 1〜5、混在、ソリッド、quick-open、暗号化、サービス、リンク、複数ボリューム）と RAR 6.24 の RAR4 フィクスチャを検証。Store のみ展開し、圧縮・暗号化・ソリッド・分割は列挙と展開拒否を区別。全 RAR5 フィクスチャは独立に `unrar t` 7.12 で合格し、`7zz t` 25.01 と `bsdtar` でも単一ボリュームを確認（リンクは 7-Zip 側の既知の扱いの差あり）。生成元とライセンスは `tests/corpus/rar/README.md` に記録。
 
@@ -166,7 +166,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 ## 7. 既知の制約・未実施
 
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、他方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
-- RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）のみ。RAR5 圧縮方式 1〜5、暗号化、ソリッド、複数ボリュームの結合は未実装で、RAR4 は識別のみ。7z は Copy/LZMA/LZMA2・単一ボリューム・単純な多段コーダーまでで、BCJ/Delta/BCJ2 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
+- RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）のみ。RAR5 圧縮方式 1〜5、暗号化、ソリッド、複数ボリュームの結合は未実装で、RAR4 は識別のみ。7z は Copy/LZMA/LZMA2・BCJ x86・単一ボリューム・単純な多段コーダーまでで、Delta/BCJ2/ARM 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
 - 非 ZIP 形式は初期実装として、アダプターが復号済みペイロードを上限付きメモリバッファ（`max_normalized_bytes`、既定 512 MiB）へ正規化する。`tar.gz`・LHA・7z・RAR5 は開く段階で復号が走るため、ZIP のようなチャンク単位の逐次展開、開く段階の Ctrl-C、進捗通知、巨大書庫の低メモリ処理はまだ保証しない。7z ソリッドの複数項目は項目ごとにフォルダーを復号する。
 - 基本設計の候補形式 `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は未実装。`.xz` / `.bz2` / `.zst` 単体、`.Z`、`.iso`、`.wim`、`.dmg` も未実装。
 - `.deb` は ar メンバーを一覧・選択展開するもので、`control.tar.*` / `data.tar.*` のネストを自動展開しない。`.cpio` は newc/crc のみで旧 binary/odc と gzip 圧縮 initramfs の自動複合展開は未対応。LZ4 はプリセット辞書 ID と legacy 形式を拒否する。
@@ -199,6 +199,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **旧 POSIX `odc` CPIO（タスク10）**: `070707` の 76 バイト ASCII octal ヘッダーを解析し、`CpioFormat::Odc` としてファイル/ディレクトリ/リンクを遅延索引化。バイナリ CPIO は引き続き明示エラー。odc の参照テストを追加。
 - **バイナリ CPIO（タスク10）**: 26 バイトの旧 binary CPIO ヘッダーをリトル／ビッグエンディアンで解析し、2 バイト境界の名前・データパディングを扱う。`CpioFormat::Binary` と facade 抽出テストを追加。
 - **ZIP 方法 12 (bzip2) / 14 (LZMA)（タスク10）**: `CompressionMethod::Bzip2` / `Lzma` を追加し、計画で許可、展開エンジンで bzip2 / ZIP LZMA ヘッダー（version + props size 5 + props + raw LZMA1）を復号する。Python zipfile 生成の参照 ZIP で verify / extract 一致を確認。ZIP LZMA の辞書上限は 64MiB。
+- **7z BCJ x86 コーダー（タスク10）**: 7z コーダー ID `03 03 01 03` を `SevenZMethod::BcjX86` として解析し、LZMA2 復号後のフォルダー出力へ x86 BCJ 変換を適用する。既存の `bcj.7z` 実フィクスチャで alpha/beta/gamma の展開一致を確認。
 - **DEFLATE 動的 Huffman 表の再利用（タスク4）**: `HuffmanTable::rebuild_from_lengths` / `clear_reusable` を追加し、シンボル配列と 9bit 高速ルックアップ表のバッファを動的ブロック・項目間で再利用する（固定表キャッシュと共有中の場合は新しいバッファへフォールバック）。不正なヘッダーでは既存表を変更しない。ポインタ再利用の単体テストを追加。SIMD 化は未実施。
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5 の圧縮項目は未対応のまま。GZIP/LZ4 の圧縮入力自体は `read_all_bounded` でメモリへ読むため、入力側を含む完全な逐次読みは未完了。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

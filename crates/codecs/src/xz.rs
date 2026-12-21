@@ -886,14 +886,26 @@ fn decompress_xz_single_to_sink(
     if block_start != index_start {
         return Err(XzError::InvalidData("blocks do not end at the index"));
     }
-    // Single-block, filter-free streams can forward decoded chunks directly
-    // to the caller's sink while updating the integrity check incrementally.
-    // Filter chains keep the bounded per-block vector path.
-    if jobs.len() == 1
-        && jobs[0].filters.len() == 1
-        && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A)
-    {
+    // Single-block streams with only LZMA2, or LZMA2 plus the Delta filter,
+    // can forward decoded chunks directly to the caller's sink while updating
+    // the integrity check incrementally. Branch-converter filter chains keep
+    // the bounded per-block vector path.
+    let stream_filter =
+        if jobs.len() == 1 && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A) {
+            match jobs[0].filters.as_slice() {
+                [(id, _)] if *id == FILTER_LZMA2 => Some(None),
+                [(FILTER_DELTA, props), (FILTER_LZMA2, _)] if props.len() == 1 => {
+                    Some(Some(usize::from(props[0]) + 1))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+    if let Some(delta_distance) = stream_filter {
         let job = &jobs[0];
+        let mut delta_history = delta_distance.map(|distance| vec![0u8; distance]);
+        let mut delta_position = 0usize;
         let limits = LzmaLimits {
             max_output_size: job.max_output,
             ..LzmaLimits::default()
@@ -904,10 +916,28 @@ fn decompress_xz_single_to_sink(
         let check_type = job.check_type;
         let mut sink_error: Option<String> = None;
         let mut forwarding = |chunk: &[u8]| -> Result<(), String> {
+            let filtered_storage;
+            let filtered: &[u8] = if let Some(history) = delta_history.as_mut() {
+                let distance = history.len();
+                let mut transformed = Vec::with_capacity(chunk.len());
+                for &byte in chunk {
+                    let value = byte.wrapping_add(history[delta_position]);
+                    history[delta_position] = value;
+                    delta_position += 1;
+                    if delta_position == distance {
+                        delta_position = 0;
+                    }
+                    transformed.push(value);
+                }
+                filtered_storage = transformed;
+                &filtered_storage
+            } else {
+                chunk
+            };
             match check_type {
-                0x01 => crc32_state.update(chunk),
+                0x01 => crc32_state.update(filtered),
                 0x04 => {
-                    for &byte in chunk {
+                    for &byte in filtered {
                         crc64_state ^= u64::from(byte);
                         for _ in 0..8 {
                             crc64_state = if crc64_state & 1 != 0 {
@@ -918,10 +948,10 @@ fn decompress_xz_single_to_sink(
                         }
                     }
                 }
-                0x0A => sha256_state.update(chunk),
+                0x0A => sha256_state.update(filtered),
                 _ => {}
             }
-            match sink(chunk) {
+            match sink(filtered) {
                 Ok(()) => Ok(()),
                 Err(error) => {
                     sink_error = Some(error);

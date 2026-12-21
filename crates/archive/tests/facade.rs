@@ -2643,3 +2643,37 @@ fn malformed_multi_volume_rar_parts_never_panic() {
         }
     }
 }
+
+#[cfg(feature = "deflate")]
+#[test]
+fn supports_cab_quantum_with_mszip_and_lzx_folders() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab/quantum_mixed.cab");
+    let archive =
+        Archive::open_file_with_index_limits(&path, &arcty_formats::IndexLimits::default())
+            .unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries.len(), 3);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["mszip.txt"],
+        b"If you can read this, the MSZIP decompressor is working!\n"
+    );
+    assert_eq!(
+        completed.workspace.files["qtm.txt"],
+        b"If you can read this, the Quantum decompressor is working!\n"
+    );
+    let lzx = &completed.workspace.files["lzx.txt"];
+    assert_eq!(lzx.len(), 187);
+    assert!(std::str::from_utf8(lzx)
+        .unwrap()
+        .contains("LZX decompressor is working!"));
+}

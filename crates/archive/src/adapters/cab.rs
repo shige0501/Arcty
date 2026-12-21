@@ -105,10 +105,7 @@ pub(crate) fn open_cab_spooled(
             .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?;
         let method = compression & 0x000F;
         if method == 2 {
-            return Err(format_data(
-                stage,
-                "unsupported CAB compression method 2 (Quantum)".to_owned(),
-            ));
+            quantum_window_bits(compression, stage)?;
         }
         if method > 3 {
             return Err(format_data(
@@ -281,6 +278,53 @@ pub(crate) fn open_cab_spooled(
     ))
 }
 
+fn quantum_window_bits(compression: u16, stage: ErrorStage) -> Result<u32, ArchiveError> {
+    let bits = u32::from((compression >> 8) & 0x1F);
+    if !(10..=21).contains(&bits) {
+        return Err(format_data(
+            stage,
+            format!("unsupported CAB Quantum window bits {bits}"),
+        ));
+    }
+    Ok(bits)
+}
+
+fn decode_quantum_block(
+    decoder: &mut compcol::quantum::Decoder,
+    block: &[u8],
+    output_size: usize,
+    stage: ErrorStage,
+) -> Result<Vec<u8>, ArchiveError> {
+    use compcol::Decoder as _;
+    let mut output = vec![0u8; output_size];
+    let mut written = 0usize;
+    let mut consumed = 0usize;
+    let passes = output_size.saturating_add(block.len()).saturating_add(8);
+    for _ in 0..passes {
+        if written == output_size {
+            return Ok(output);
+        }
+        let input = block.get(consumed..).unwrap_or(&[]);
+        let target = output.get_mut(written..).unwrap_or(&mut []);
+        let (progress, _status) = decoder
+            .decode(input, target)
+            .map_err(|_| format_data(stage, "invalid CAB Quantum block".to_owned()))?;
+        consumed = consumed.saturating_add(progress.consumed);
+        written = written.saturating_add(progress.written);
+        if progress.consumed == 0 && progress.written == 0 {
+            break;
+        }
+    }
+    if written == output_size {
+        Ok(output)
+    } else {
+        Err(format_data(
+            stage,
+            "CAB Quantum block decoded to an unexpected size".to_owned(),
+        ))
+    }
+}
+
 fn lzx_window_size(bits: u16, stage: ErrorStage) -> Result<lzxd::WindowSize, ArchiveError> {
     Ok(match bits {
         15 => lzxd::WindowSize::KB32,
@@ -319,6 +363,14 @@ fn decode_cab_folder(
             (compression >> 8) & 0x1F,
             stage,
         )?))
+    } else {
+        None
+    };
+    let mut quantum = if method == 2 {
+        Some(
+            compcol::quantum::Decoder::with_window_bits(quantum_window_bits(compression, stage)?)
+                .map_err(|_| format_data(stage, "invalid CAB Quantum window".to_owned()))?,
+        )
     } else {
         None
     };
@@ -390,6 +442,12 @@ fn decode_cab_folder(
                     "MSZIP CAB folders require the deflate feature".to_owned(),
                 ));
             }
+        } else if method == 2 {
+            let decoder = quantum.as_mut().ok_or_else(|| {
+                format_data(stage, "CAB Quantum decoder is not initialized".to_owned())
+            })?;
+            let decoded = decode_quantum_block(decoder, block, cb_uncomp, stage)?;
+            folder.extend_from_slice(&decoded);
         } else {
             let decoder = lzx.as_mut().ok_or_else(|| {
                 format_data(stage, "CAB LZX decoder is not initialized".to_owned())
@@ -524,10 +582,7 @@ fn parse_multi_cabinet<'a>(
             .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?;
         let method = compression & 0x000F;
         if method == 2 {
-            return Err(format_data(
-                stage,
-                "unsupported CAB compression method 2 (Quantum)".to_owned(),
-            ));
+            quantum_window_bits(compression, stage)?;
         }
         if method > 3 {
             return Err(format_data(
@@ -562,6 +617,14 @@ fn decode_multi_cab_folder(
             (compression >> 8) & 0x1F,
             stage,
         )?))
+    } else {
+        None
+    };
+    let mut quantum = if method == 2 {
+        Some(
+            compcol::quantum::Decoder::with_window_bits(quantum_window_bits(compression, stage)?)
+                .map_err(|_| format_data(stage, "invalid CAB Quantum window".to_owned()))?,
+        )
     } else {
         None
     };
@@ -637,6 +700,12 @@ fn decode_multi_cab_folder(
                         "MSZIP CAB folders require the deflate feature".to_owned(),
                     ));
                 }
+            } else if method == 2 {
+                let decoder = quantum.as_mut().ok_or_else(|| {
+                    format_data(stage, "CAB Quantum decoder is not initialized".to_owned())
+                })?;
+                let decoded = decode_quantum_block(decoder, block, cb_uncomp, stage)?;
+                folder.extend_from_slice(&decoded);
             } else {
                 let decoder = lzx.as_mut().ok_or_else(|| {
                     format_data(stage, "CAB LZX decoder is not initialized".to_owned())

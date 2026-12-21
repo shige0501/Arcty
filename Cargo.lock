@@ -20,6 +20,7 @@ dependencies = [
  "arcty-codecs",
  "arcty-extract",
  "arcty-formats",
+ "compcol",
  "lzxd",
  "rar-reader",
 ]
@@ -123,6 +124,12 @@ dependencies = [
  "crypto-common",
  "inout",
 ]
+
+[[package]]
+name = "compcol"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "893ed6ee4996d0f7877eeebfb6867d5a5a171bb66a9661c1feaeb1f30cdfb7b5"
 
 [[package]]
 name = "core_detect"

@@ -16,6 +16,7 @@ license text.
 | cbc | 0.1.2 | MIT OR Apache-2.0 |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
+| compcol | 0.7.0 | MIT |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
@@ -122,3 +123,15 @@ DAMAGES ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE.
 `#![forbid(unsafe_code)]`, MSRV 1.82). It is a port of the public-domain PPMd
 code by Igor Pavlov / Dmitry Shkarin and is licensed under CC0-1.0 or MIT-0,
 at the user's option.
+
+
+## compcol
+
+CAB Quantum folders are decoded with `compcol` 0.7.0 (no_std, MIT, MSRV
+1.88; only the `alloc` and `quantum` features are enabled). The crate is used
+at runtime and is not vendored.
+
+The CAB Quantum regression fixture `tests/corpus/cab/quantum_mixed.cab` is the
+unmodified `libmspack/test/test_files/cabd/mszip_lzx_qtm.cab` file from
+libmspack's test data (LGPL-2.1; used only as a test fixture, not linked into
+Arcty).

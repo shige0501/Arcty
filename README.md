@@ -6,8 +6,8 @@
 
 | 領域 | 状態 |
 | --- | --- |
-| コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5/RAR4（平文ヘッダー、Store、LZSS/PPMd 圧縮）、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc/odc/binary、LZ4 / TAR.LZ4、XZ / TAR.XZ、bzip2 / TAR.BZ2、Unix compress `.Z` / TAR.Z、Zstandard `.zst` / TAR.ZST、legacy LZMA1、CAB（非圧縮・MSZIP） |
-| 方式 | Store / raw DEFLATE / Deflate64、GZIP、LZMA/LZMA2、bzip2、XZ（LZMA2/Delta/BCJ）、LZ4、Unix compress LZW、LHA `-lh0-` / `-lh1-` / `-lh4-` / `-lh5-` / `-lh6-` / `-lh7-` / `-lz5-` / `-lzs-`、7z Copy/LZMA/LZMA2/PPMd/bzip2/Deflate/Zstd/BCJ/BCJ2/Delta、ZIP 方法 9/12/14/93/95、RAR5/RAR4 Store を自前実装し、RAR の圧縮・ソリッド・フィルター・BLAKE2sp は pure Rust `rar-reader`、Zstandard は pure Rust `ruzstd` を利用 |
+| コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5/RAR4（平文ヘッダー、Store、LZSS/PPMd 圧縮）、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc/odc/binary、LZ4 / TAR.LZ4、XZ / TAR.XZ、bzip2 / TAR.BZ2、Unix compress `.Z` / TAR.Z、Zstandard `.zst` / TAR.ZST、legacy LZMA1、CAB（非圧縮・MSZIP・LZX・Quantum） |
+| 方式 | Store / raw DEFLATE / Deflate64、GZIP、LZMA/LZMA2、bzip2、XZ（LZMA2/Delta/BCJ）、LZ4、Unix compress LZW、LHA `-lh0-` / `-lh1-` / `-lh4-` / `-lh5-` / `-lh6-` / `-lh7-` / `-lz5-` / `-lzs-`、7z Copy/LZMA/LZMA2/PPMd/bzip2/Deflate/Zstd/BCJ/BCJ2/Delta、ZIP 方法 9/12/14/93/95、RAR5/RAR4 Store を自前実装し、RAR の圧縮・ソリッド・フィルター・BLAKE2sp は pure Rust `rar-reader`、Zstandard は pure Rust `ruzstd`、CAB の LZX は `lzxd`、Quantum は `compcol` を利用 |
 | ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
 | 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
@@ -37,10 +37,10 @@
 | `.bz2` / `.tar.bz2` / `.tbz2` | bzip2 | Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック／結合 CRC32、連結ストリーム。`.tar.bz2` はスプールから遅延 TAR 索引化 | ランダム化ブロック。圧縮入力は `Read` から逐次読み |
 | `.Z` / `.tar.Z` | Unix compress LZW | LZW 9..16bit 可変幅コード、block mode CLEAR、`.tar.Z` は遅延 TAR 索引化 | 旧 compress の一部非標準変種、並列復号。圧縮入力は `Read` から逐次読み |
 | `.zst` / `.zstd` / `.tar.zst` / `.cpio.zst` | Zstandard | pure Rust `ruzstd` 0.9.1（MIT、ローカルパッチ版を `vendor/ruzstd` に格納）で復号。64MiB ウィンドウ上限、連結フレーム、圧縮入力は `Read` から逐次読み、単一ファイル／遅延 TAR／遅延 CPIO。`--zstd-dict <FILE>` は標準辞書形式（magic `0xEC30A437`）と raw content dictionary（magic なしの履歴バイト列）の両方に対応 | Zstandard の並列ブロック復号（辞書は単一・バッチ・ZIP 方法93/20・`.deb` の `.zst` メンバーへ伝播） |
-| `.cab` | Microsoft Cabinet | 単一キャビネット、複数フォルダー（2以上は並列復号）、非圧縮フォルダー、MSZIP（`CK` + raw Deflate、前ブロック辞書含む）、LZX（15〜25 bit ウィンドウ、E8 翻訳付き。`vendor/lzxd` のローカルパッチ版を使用）、CFDATA チェックサム検証、ディレクトリ属性分類、バックスラッシュを `/` に正規化。複数キャビネットは `Archive::open_cab_files(&paths, &limits)` / `Archive::open_cab_parts(&parts, &limits)` または CLI `--cab-part <FILE>`（主パートの後に順次指定）で開き、パートをまたぐファイルを1項目へ結合（非圧縮・MSZIP・LZX の CFDATA ブロック連結） | Quantum、対応外の LZX ウィンドウ設定、CFDATA ブロック自体が分割されたキャビネット |
+| `.cab` | Microsoft Cabinet | 単一キャビネット、複数フォルダー（2以上は並列復号）、非圧縮フォルダー、MSZIP（`CK` + raw Deflate、前ブロック辞書含む）、LZX（15〜25 bit ウィンドウ、E8 翻訳付き。`vendor/lzxd` のローカルパッチ版を使用）、Quantum（ウィンドウ bits 10〜21、`compcol` 0.7.0）、CFDATA チェックサム検証、ディレクトリ属性分類、バックスラッシュを `/` に正規化。複数キャビネットは `Archive::open_cab_files(&paths, &limits)` / `Archive::open_cab_parts(&parts, &limits)` または CLI `--cab-part <FILE>`（主パートの後に順次指定）で開き、パートをまたぐファイルを1項目へ結合（非圧縮・MSZIP・LZX・Quantum の CFDATA ブロック連結） | 対応外の LZX/Quantum ウィンドウ設定、CFDATA ブロック自体が分割されたキャビネット |
 | `.lzma` / `.tlzma` | legacy LZMA1-alone | 5 バイト LZMA プロパティ + 8 バイト unpacked size（未知は EOS マーカー）、圧縮入力は `Read` から逐次読み、出力は辞書サイズ以下の履歴リングからスプールへ逐次書き込み（既知・未知サイズとも）、単一ファイル／TAR をスプール遅延参照 | `.xz` との自動判別なし（拡張子で選択）、既知サイズヘッダーの一部特殊形、暗号化 |
 
-基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` はこの版で対応しました（CAB は非圧縮・MSZIP・単一キャビネットのみ）。`.iso`、`.wim`、`.dmg`、CAB の Quantum、Zstandard の並列ブロック復号などは今後の候補です。
+基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` はこの版で対応しました（CAB は非圧縮・MSZIP・LZX・Quantum・複数キャビネット対応）。`.iso`、`.wim`、`.dmg`、Zstandard の並列ブロック復号などは今後の候補です。
 
 ## クイックスタート
 
@@ -206,7 +206,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 426 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01/25.01 生成物、RAR5 は RAR 7.12 生成物、RAR4 は RAR 6.24 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 427 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01/25.01 生成物、RAR5 は RAR 7.12 生成物、RAR4 は RAR 6.24 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 

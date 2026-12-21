@@ -22,5 +22,6 @@ workspace = true
 arcty-codecs = { path = "../codecs", default-features = false }
 arcty-extract = { path = "../extract", default-features = false }
 arcty-formats = { path = "../formats", default-features = false }
+compcol = { version = "=0.7.0", default-features = false, features = ["alloc", "quantum"] }
 lzxd = "0.2.7"
 rar-reader = "0.1.0"

@@ -3,6 +3,15 @@
 The `plain.cab`, `mszip*.cab`, and `multi_folder*.cab` fixtures are synthetic
 cabinets used by the existing Arcty CAB tests.
 
+`quantum_mixed.cab` (379 bytes) is the unmodified
+`libmspack/test/test_files/cabd/mszip_lzx_qtm.cab` fixture from libmspack
+(used only as test data, LGPL-2.1). It contains three single-block folders:
+MSZIP `mszip.txt` (57 bytes), LZX `lzx.txt` (187 bytes), and Quantum
+`qtm.txt` (59 bytes). Expected contents were checked with 7-Zip 25.01
+(`Method = MSZip Quantum:18 LZX:18`).
+
+SHA-256: `0ce0b55fe705b744d41bb361170c0467db30da0c7f9bdd386d5dade71a78e171`.
+
 ## LZX fixtures from libarchive
 
 `lzx.cab` and `lzx_e8.cab` are the unmodified decoded files corresponding to

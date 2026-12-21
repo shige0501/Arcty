@@ -15,6 +15,7 @@ const XZ_MAGIC: [u8; 6] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 const FILTER_LZMA2: u64 = 0x21;
 const FILTER_DELTA: u64 = 0x03;
+const FILTER_ARM: u64 = 0x07;
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +185,26 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// Decode ARM BL (0xEB) branch targets. XZ simple filters apply the same
+/// arithmetic to every aligned 4-byte word whose top byte is 0xEB.
+fn arm_bcj_decode(data: &mut [u8], now_pos: u32) {
+    let mut index = 0usize;
+    while index + 4 <= data.len() {
+        if data[index + 3] == 0xEB {
+            let src = (u32::from(data[index + 2]) << 16
+                | u32::from(data[index + 1]) << 8
+                | u32::from(data[index]))
+                << 2;
+            let offset = now_pos.wrapping_add(index as u32).wrapping_add(8);
+            let dest = (src.wrapping_sub(offset)) >> 2;
+            data[index + 2] = (dest >> 16) as u8;
+            data[index + 1] = (dest >> 8) as u8;
+            data[index] = dest as u8;
+        }
+        index += 4;
+    }
+}
+
 fn check_size(check_type: u8) -> Result<usize, XzError> {
     match check_type {
         0x00 => Ok(0),
@@ -349,26 +370,34 @@ fn decompress_xz_single_to_sink(
         } else {
             None
         };
-        let mut filters: Vec<(u64, u8)> = Vec::with_capacity(filter_count);
+        let mut filters: Vec<(u64, Vec<u8>)> = Vec::with_capacity(filter_count);
         for _ in 0..filter_count {
             let filter_id = read_vint(header, &mut pos)?;
             let props_len = read_vint(header, &mut pos)?;
-            if props_len != 1 {
-                return Err(XzError::InvalidData("filter must have one property byte"));
-            }
-            let property = *header.get(pos).ok_or(XzError::Truncated)?;
-            pos += 1;
-            filters.push((filter_id, property));
+            let props_len = usize::try_from(props_len)
+                .map_err(|_| XzError::InvalidData("filter properties are too large"))?;
+            let end = pos.checked_add(props_len).ok_or(XzError::Truncated)?;
+            let props = header.get(pos..end).ok_or(XzError::Truncated)?;
+            pos = end;
+            filters.push((filter_id, props.to_vec()));
         }
-        let Some(&(last_id, property)) = filters.last() else {
+        let Some((last_id, last_props)) = filters.last() else {
             return Err(XzError::InvalidData("block has no filters"));
         };
-        if last_id != FILTER_LZMA2 {
-            return Err(XzError::UnsupportedFilter(last_id));
+        if *last_id != FILTER_LZMA2 {
+            return Err(XzError::UnsupportedFilter(*last_id));
         }
-        for &(filter_id, _) in &filters[..filters.len() - 1] {
-            if filter_id != FILTER_DELTA {
-                return Err(XzError::UnsupportedFilter(filter_id));
+        if last_props.len() != 1 {
+            return Err(XzError::InvalidData(
+                "LZMA2 filter must have one property byte",
+            ));
+        }
+        let property = last_props[0];
+        for (filter_id, props) in &filters[..filters.len() - 1] {
+            match *filter_id {
+                FILTER_DELTA if props.len() == 1 => {}
+                FILTER_ARM if props.is_empty() || props.len() == 4 => {}
+                other => return Err(XzError::UnsupportedFilter(other)),
             }
         }
         while pos < header.len() - 4 {
@@ -445,13 +474,21 @@ fn decompress_xz_single_to_sink(
             decompress_lzma2(compressed, property, uncompressed, limits).map_err(XzError::Lzma)?;
         // Filters are listed outermost-first; undo them in reverse order after
         // the final LZMA2 filter has produced the bytes.
-        for &(filter_id, property) in filters[..filters.len() - 1].iter().rev() {
-            match filter_id {
+        for (filter_id, props) in filters[..filters.len() - 1].iter().rev() {
+            match *filter_id {
                 FILTER_DELTA => {
-                    let distance = usize::from(property) + 1;
+                    let distance = usize::from(props[0]) + 1;
                     for index in distance..decoded.len() {
                         decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
                     }
+                }
+                FILTER_ARM => {
+                    let now_pos = if props.len() == 4 {
+                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                    } else {
+                        0
+                    };
+                    arm_bcj_decode(&mut decoded, now_pos);
                 }
                 other => return Err(XzError::UnsupportedFilter(other)),
             }

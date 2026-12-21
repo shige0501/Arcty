@@ -91,3 +91,13 @@ fn decodes_concatenated_xz_streams_with_mixed_checks() {
         Err(XzError::OutputLimitExceeded { .. })
     ));
 }
+
+#[test]
+fn decodes_arm_bcj_filter() {
+    let bytes = decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 01 07 00 21 01 16 00 a3 f4 a1 99 01 01 3f 02 00 00 eb 0a 03 05 eb 12 06 0a eb 1a 09 0f eb 22 0c 14 eb 2a 0f 19 eb 32 12 1e eb 3a 15 23 eb 42 18 28 eb 4a 1b 2d eb 52 1e 32 eb 5a 21 37 eb 62 24 3c eb 6a 27 41 eb 72 2a 46 eb 7a 2d 4b eb 82 30 50 eb 8a 33 55 eb 92 36 5a eb 9a 39 5f eb a2 3c 64 eb aa 3f 69 eb b2 42 6e eb ba 45 73 eb c2 48 78 eb ca 4b 7d eb d2 4e 82 eb da 51 87 eb e2 54 8c eb ea 57 91 eb f2 5a 96 eb fa 5d 9b eb 02 61 a0 eb 0a 64 a5 eb 12 67 aa eb 1a 6a af eb 22 6d b4 eb 2a 6f b9 eb 32 72 be eb 3a 75 c3 eb 42 78 c8 eb 4a 7b cd eb 52 7e d2 eb 5a 81 d7 eb 62 84 dc eb 6a 87 e1 eb 72 8a e6 eb 7a 8d eb eb 82 90 f0 eb 8a 93 f5 eb 92 96 fa eb 9a 99 ff eb a2 9c 04 eb aa 9f 09 eb b2 a2 0e eb ba a5 13 eb c2 a8 18 eb ca ab 1d eb d2 ae 22 eb da b1 27 eb e2 b4 2c eb ea b7 31 eb f2 ba 36 eb fa bd 3b eb 02 c1 40 eb 0a c4 45 eb 12 c7 4a eb 1a ca 4f eb 22 cd 54 eb 2a d0 59 eb 32 d3 5e eb 3a d6 63 eb 42 d9 68 eb 4a dc 6d eb 52 de 72 eb 5a e1 77 eb 62 e4 7c eb 6a e7 81 eb 72 ea 86 eb 7a ed 8b eb 00 af 68 e3 0d d2 b4 61 b4 00 01 d8 02 c0 02 00 00 97 23 31 32 b1 c4 67 fb 02 00 00 00 00 04 59 5a");
+    let mut expected = Vec::new();
+    for i in 0..80u32 {
+        expected.extend_from_slice(&[(i * 7) as u8, (i * 3) as u8, (i * 5) as u8, 0xEB]);
+    }
+    assert_eq!(decompress_xz(&bytes, 4096).unwrap(), expected);
+}

@@ -135,4 +135,4 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - 作業領域の削除失敗は `Drop` で無視される。次回起動時の回収台帳・ログは未実装。
 - `scripts/verify.sh` は Quint／Lean が未導入の場合に明示エラーで終了する（`ARCTY_ALLOW_MISSING_FORMAL=1` を明示した場合のみスキップ）。WASM ターゲット未導入時のコンパイル確認はスキップする。CI は Rust 1.88.0／stable の Linux・macOS・Windows、fmt、clippy、feature 分離、WASM コンパイル、Quint、Lean を実行する設定だが、GitHub 上の実走は本環境では未確認。
 - 大量のランダム入力による長時間ファジング、Miri、ベンチマーク、モバイル実機検証、外部実装との体系的な差分テストは未実施。ランダム生成テストは決定的な小規模ものに限る。
-- ライセンスは未決。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）の配布条件確認は未実施。
+- ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

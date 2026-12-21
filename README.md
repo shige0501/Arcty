@@ -127,4 +127,10 @@ quint run spec/quint/job.qnt --backend=typescript --seed=42 \
 
 ## ライセンス
 
-未決（基本設計では MIT OR Apache-2.0 を候補としている）。
+**MIT OR Apache-2.0 のデュアルライセンス**を採用する。利用者はどちらかを選択できる。
+
+- [LICENSE-MIT](LICENSE-MIT): 簡潔で、MIT を好む利用者・プロジェクトに合わせやすい。
+- [LICENSE-APACHE](LICENSE-APACHE): 特許許諾と変更表示の条件を明示する Apache-2.0。企業の法務確認を通しやすい。
+- Rust エコシステムで広く使われる組み合わせであり、片方だけを選ぶより採用時の摩擦が小さい。コントリビューションも同じデュアルライセンスで受け入れる想定。
+
+依存クレートのライセンス一覧と配布条件の最終確認は、公開前に `cargo license` 等で別途行う。

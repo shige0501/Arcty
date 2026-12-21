@@ -153,3 +153,17 @@ fn decodes_multiple_independent_lz4_blocks_in_order() {
     .unwrap();
     assert_eq!(streamed, expected);
 }
+
+#[test]
+fn decodes_legacy_lz4_frame() {
+    let bytes: Vec<u8> = "02 21 4c 18 2a 00 00 00 ff 08 68 65 6c 6c 6f 20 6c 7a 34 20 6c 65 67 61 63 79 20 66 72 61 6d 65 0a 17 00 ff ff ff ff ff ff ff ff d5 50 72 61 6d 65 0a".split_whitespace().map(|b| u8::from_str_radix(b,16).unwrap()).collect();
+    let expected = b"hello lz4 legacy frame\n".repeat(100);
+    assert_eq!(decompress_lz4(&bytes, 10000).unwrap(), expected);
+    let mut streamed = Vec::new();
+    arcty_codecs::lz4::decompress_lz4_to_sink(&bytes, 10000, &mut |chunk| {
+        streamed.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(streamed, expected);
+}

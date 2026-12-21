@@ -7,6 +7,8 @@
 use std::fmt;
 
 const FRAME_MAGIC: u32 = 0x184D_2204;
+const LEGACY_MAGIC: u32 = 0x184C_2102;
+const LEGACY_MAX_BLOCK: usize = 8 * 1024 * 1024;
 const SKIPPABLE_MIN: u32 = 0x184D_2A50;
 const SKIPPABLE_MAX: u32 = 0x184D_2A5F;
 const PRIME1: u32 = 0x9E37_79B1;
@@ -284,6 +286,23 @@ pub fn decompress_lz4(input: &[u8], max_output: u64) -> Result<Vec<u8>, Lz4Error
             let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
             input.get(pos..end).ok_or(Lz4Error::Truncated)?;
             pos = end;
+            continue;
+        }
+        if magic == LEGACY_MAGIC {
+            frames += 1;
+            loop {
+                if pos == input.len() {
+                    break;
+                }
+                let size = read_u32(input, &mut pos)? as usize;
+                if size == 0 {
+                    break;
+                }
+                let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
+                let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
+                pos = end;
+                decode_block(block, &mut output, 0, 0, LEGACY_MAX_BLOCK, max_output)?;
+            }
             continue;
         }
         if magic != FRAME_MAGIC {
@@ -697,6 +716,26 @@ pub fn decompress_lz4_to_sink(
             let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
             input.get(pos..end).ok_or(Lz4Error::Truncated)?;
             pos = end;
+            continue;
+        }
+        if magic == LEGACY_MAGIC {
+            frames += 1;
+            loop {
+                if pos == input.len() {
+                    break;
+                }
+                let size = read_u32(input, &mut pos)? as usize;
+                if size == 0 {
+                    break;
+                }
+                let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
+                let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
+                pos = end;
+                let mut decoded = Vec::new();
+                decode_block(block, &mut decoded, 0, 0, LEGACY_MAX_BLOCK, max_output)?;
+                output.push_bytes(&decoded)?;
+            }
+            output.flush()?;
             continue;
         }
         if magic != FRAME_MAGIC {

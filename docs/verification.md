@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（100 件）
+### codecs（101 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **330 件**（codecs 100、formats 111、extract 41、archive 55、CLI 23）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **331 件**（codecs 101、formats 111、extract 41、archive 55、CLI 23）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 330 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 331 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 326 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 再確認） |
@@ -221,6 +221,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **XZ RISC-V BCJ フィルター（タスク9）**: `xz --riscv` 生成の参照ベクター（JAL と AUIPC+inst2 ペア）で、RISC-V の 32bit 命令復元を検証。フィルター ID `0x0B`、開始オフセット 0 または 4 バイトに対応。
 - **破損入力の決定的耐性テスト（タスク12）**: bzip2 / Unix compress / XZ の参照ベクターについて、全先頭切り詰めと全単一ビット反転を実行し、panic せず出力上限内に収まることを確認するテストを追加。
 - **LZ4 独立ブロックの並列復号（タスク3/9）**: フレームの block independence フラグが立っている場合、複数ブロックを `available_parallelism` に応じて並列デコードし、元の順序で出力・コンテンツハッシュを更新する。lz4 CLI 生成の 64KiB ブロック複数フレーム（`tests/corpus/lz4/multiblock.lz4`）で一括・sink 両経路の一致を確認。
+- **LZ4 legacy フレーム（タスク9）**: 旧 `lz4 -l` 形式のマジック `0x184C2102` と 4 バイト長ブロック列を `decompress_lz4` / `decompress_lz4_to_sink` で復号できるようにした。参照ベクターで一括・sink の一致を確認。
 - **バッチロックの stale 回収（タスク1/12）**: ロックファイルの `pid=` を読み、Unix で `kill -0` が明示的に No such process を返した場合のみ古いロックを除去して再取得する。生存 PID では拒否、死んだ PID では回収して成功する CLI テストを追加。
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5 の圧縮項目は未対応のまま。GZIP/LZ4 の圧縮入力自体は `read_all_bounded` でメモリへ読むため、入力側を含む完全な逐次読みは未完了。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

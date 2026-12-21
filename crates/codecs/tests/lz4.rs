@@ -135,3 +135,21 @@ fn streaming_sink_matches_buffered_decoder_and_bounds_output() {
     .unwrap();
     assert_eq!(collected, b"stored stream");
 }
+
+#[test]
+fn decodes_multiple_independent_lz4_blocks_in_order() {
+    let frame = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/lz4/multiblock.lz4"),
+    )
+    .unwrap();
+    let expected = b"multiblock-lz4-payload-".repeat(20000);
+    assert_eq!(decompress_lz4(&frame, 1_000_000).unwrap(), expected);
+    let mut streamed = Vec::new();
+    arcty_codecs::lz4::decompress_lz4_to_sink(&frame, 1_000_000, &mut |chunk| {
+        streamed.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(streamed, expected);
+}

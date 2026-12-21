@@ -740,41 +740,138 @@ pub fn decompress_lz4_to_sink(
             });
         }
         output.start_frame();
-        loop {
-            let raw_size = read_u32(input, &mut pos)?;
-            if raw_size == 0 {
-                break;
+        if independent {
+            let mut jobs: Vec<(bool, &[u8])> = Vec::new();
+            loop {
+                let raw_size = read_u32(input, &mut pos)?;
+                if raw_size == 0 {
+                    break;
+                }
+                let uncompressed = raw_size & 0x8000_0000 != 0;
+                let size = (raw_size & 0x7FFF_FFFF) as usize;
+                if size > max_block {
+                    return Err(Lz4Error::InvalidBlock("block exceeds maximum block size"));
+                }
+                let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
+                let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
+                pos = end;
+                if block_checksum {
+                    let expected = read_u32(input, &mut pos)?;
+                    let actual = xxhash32(block, 0);
+                    if expected != actual {
+                        return Err(Lz4Error::ChecksumMismatch {
+                            kind: "block",
+                            expected,
+                            actual,
+                        });
+                    }
+                }
+                jobs.push((uncompressed, block));
             }
-            let uncompressed = raw_size & 0x8000_0000 != 0;
-            let size = (raw_size & 0x7FFF_FFFF) as usize;
-            if size > max_block {
-                return Err(Lz4Error::InvalidBlock("block exceeds maximum block size"));
-            }
-            let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
-            let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
-            pos = end;
-            if block_checksum {
-                let expected = read_u32(input, &mut pos)?;
-                let actual = xxhash32(block, 0);
-                if expected != actual {
-                    return Err(Lz4Error::ChecksumMismatch {
-                        kind: "block",
-                        expected,
-                        actual,
+            let decode_one = |job: &(bool, &[u8])| -> Result<Vec<u8>, Lz4Error> {
+                let (uncompressed, block) = *job;
+                if uncompressed {
+                    if block.len() > max_block {
+                        return Err(Lz4Error::InvalidBlock(
+                            "stored block exceeds maximum block size",
+                        ));
+                    }
+                    Ok(block.to_vec())
+                } else {
+                    let mut decoded = Vec::new();
+                    decode_block(block, &mut decoded, 0, 0, max_block, max_block as u64)?;
+                    Ok(decoded)
+                }
+            };
+            let decoded_blocks: Vec<Vec<u8>> = if jobs.len() > 1 {
+                let workers = std::thread::available_parallelism()
+                    .map(|count| count.get())
+                    .unwrap_or(1)
+                    .min(jobs.len());
+                if workers > 1 {
+                    type Slot = std::sync::Mutex<Option<Result<Vec<u8>, Lz4Error>>>;
+                    let results: Vec<Slot> = (0..jobs.len())
+                        .map(|_| std::sync::Mutex::new(None))
+                        .collect();
+                    let next = std::sync::atomic::AtomicUsize::new(0);
+                    std::thread::scope(|scope| {
+                        for _ in 0..workers {
+                            scope.spawn(|| loop {
+                                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if index >= jobs.len() {
+                                    break;
+                                }
+                                let result = decode_one(&jobs[index]);
+                                *results[index].lock().unwrap() = Some(result);
+                            });
+                        }
                     });
+                    let mut decoded = Vec::with_capacity(jobs.len());
+                    for slot in results {
+                        let result = slot
+                            .into_inner()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .ok_or(Lz4Error::InvalidBlock(
+                                "LZ4 block worker produced no result",
+                            ))?;
+                        decoded.push(result?);
+                    }
+                    decoded
+                } else {
+                    let mut decoded = Vec::with_capacity(jobs.len());
+                    for job in &jobs {
+                        decoded.push(decode_one(job)?);
+                    }
+                    decoded
                 }
-            }
-            output.block_produced = 0;
-            if uncompressed {
-                if block.len() > max_block {
-                    return Err(Lz4Error::InvalidBlock(
-                        "stored block exceeds maximum block size",
-                    ));
-                }
-                output.push_bytes(block)?;
-                output.block_produced = block.len() as u64;
             } else {
-                decode_block_stream(block, &mut output, independent, max_block)?;
+                let mut decoded = Vec::with_capacity(jobs.len());
+                for job in &jobs {
+                    decoded.push(decode_one(job)?);
+                }
+                decoded
+            };
+            for block in decoded_blocks {
+                output.block_produced = block.len() as u64;
+                output.push_bytes(&block)?;
+            }
+        } else {
+            loop {
+                let raw_size = read_u32(input, &mut pos)?;
+                if raw_size == 0 {
+                    break;
+                }
+                let uncompressed = raw_size & 0x8000_0000 != 0;
+                let size = (raw_size & 0x7FFF_FFFF) as usize;
+                if size > max_block {
+                    return Err(Lz4Error::InvalidBlock("block exceeds maximum block size"));
+                }
+                let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
+                let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
+                pos = end;
+                if block_checksum {
+                    let expected = read_u32(input, &mut pos)?;
+                    let actual = xxhash32(block, 0);
+                    if expected != actual {
+                        return Err(Lz4Error::ChecksumMismatch {
+                            kind: "block",
+                            expected,
+                            actual,
+                        });
+                    }
+                }
+                output.block_produced = 0;
+                if uncompressed {
+                    if block.len() > max_block {
+                        return Err(Lz4Error::InvalidBlock(
+                            "stored block exceeds maximum block size",
+                        ));
+                    }
+                    output.push_bytes(block)?;
+                    output.block_produced = block.len() as u64;
+                } else {
+                    decode_block_stream(block, &mut output, independent, max_block)?;
+                }
             }
         }
         output.flush()?;

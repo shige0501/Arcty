@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（88 件。archive 62、CLI 26）
+### archive / CLI（89 件。archive 63、CLI 26）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **364 件**（codecs 123、formats 112、extract 41、archive 62、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **365 件**（codecs 123、formats 112、extract 41、archive 63、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -160,7 +160,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 364 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 365 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 364 件成功（2026-12-21、Read ベース入力ストリーミング・XZ レンジ読み・連結 XZ レンジ読み・ZIP XZ 出力ストリーミング後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 XZ レンジ読み・ZIP XZ ストリーミング追加後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 XZ レンジ読み・ZIP XZ ストリーミング追加後再確認） |
@@ -256,7 +256,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **ZIP 方法 20（旧 Zstd）エイリアス（タスク10）**: `CompressionMethod::from_u16(20)` を `Zstd` にマップし、ZIP のローカルヘッダー検証で中央ディレクトリの正準 method 93 と旧 method 20 の一致を許可。同一参照 ZIP の method を 93/20 に差し替えて verify / extract を確認。
 - **LZ4 legacy 複数ブロックの linked 履歴（タスク9）**: legacy フレームのブロックを独立履歴ではなく同一フレームの履歴を共有して復号するよう修正（一括経路は `decode_block` に frame_start、sink 経路は `decode_block_stream(..., false, ...)`）。`lz4 -l -B4` 生成の複数ブロック legacy 参照フレームで一括・sink 両経路の一致を確認。
 - **CAB ディレクトリ属性（タスク9）**: CFFILE の attribs に 0x10 が立つ場合は `EntryKind::Directory` として分類し、通常ファイルと区別する。既存の plain.cab / mszip.cab テスト通過。
-- **CAB 複数フォルダーの並列復号（タスク3）**: フォルダー記述子を先に解析し、2 フォルダー以上では `available_parallelism` に応じて `decode_cab_folder` を並列実行して元のフォルダー順に結果を回収する経路を追加。単一フォルダーは従来どおり逐次。既存 CAB facade テスト通過（複数フォルダー実フィクスチャでの検証は未追加）。
+- **CAB 複数フォルダーの並列復号（タスク3）**: フォルダー記述子を先に解析し、2 フォルダー以上では `available_parallelism` に応じて `decode_cab_folder` を並列実行して元のフォルダー順に結果を回収する経路を追加。単一フォルダーは従来どおり逐次。2 フォルダーの非圧縮 CAB 参照フィクスチャ `multi_folder.cab` を追加し、並列復号・フォルダー順・verify / extract を確認。既存 CAB facade テストも通過。
 - **RAR4 Store 対応（タスク10）**: `open_rar4` で RAR4 の平文ヘッダー（CRC16 検証）を解析し、method 0x30 の Store 項目を入力の遅延範囲として公開する。圧縮項目は `CompressionMethod::Rar(method)` で計画時に拒否、暗号化・分割・ソリッド・複数ボリュームは明示エラー。既存の `rar4_store.rar` フィクスチャで probe / extract（hello.txt）を確認。
 - **RAR4 SFX プレフィックス（タスク10）**: `locate_rar4` が先頭1MiB以内の RAR4 署名と main header の CRC16 を検証し、見つかったオフセットから遅延 Store 範囲を構築する。`MZ` + 510バイトのダミープレフィックス付き rar4_store.rar で probe / extract を確認。
 - **RAR4 Store の CRC 検証テスト（タスク10/12）**: rar4_store.rar のデータバイト改変で `verify` が不一致を報告し、ヘッダー CRC 改変で `open_bytes` がエラーになることを facade テストに追加。

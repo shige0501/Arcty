@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（70 件。archive 51、CLI 19）
+### archive / CLI（71 件。archive 51、CLI 20）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **304 件**（codecs 87、formats 106、extract 41、archive 49、CLI 19）。`--no-default-features` の Store のみビルドでも archive の 43 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **311 件**（codecs 92、formats 107、extract 41、archive 51、CLI 20）。`--no-default-features` の Store のみビルドでも archive の 43 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 310 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 311 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -186,7 +186,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - 大量のランダム入力による長時間ファジング、Miri、モバイル実機検証、外部実装との体系的な差分テストは未実施。ベンチマークは `scripts/benchmark.sh` の合成10k/100k件スモーク（CIでは緩い上限のみ）で、大容量・実ストレージ別・複数回統計は未整備。ランダム生成テストは決定的な小規模ものに限る。
 - CLI バッチは現在、単一プロセス内の worker pool と決定的な出力名前空間を実装済み。複数プロセスが同じ保存先を同時に使う場合は、アーカイブごとの一意サブディレクトリと既存ファイル非上書き／同一内容スキップで安全側に倒れるが、プロセス間の排他ロックや進捗の集約表示・キャンセルの一括伝播は未実装。GUI からの利用を想定した API として `Archive` の単一実行は既存、バッチのライブラリ API は未公開（CLI 内モジュールのみ）。
 - **CLI バッチ入力**: 複数ファイル・ディレクトリ入力、`-o` エイリアス、アーカイブごとの一意出力サブディレクトリ、`--jobs` によるアーカイブ単位並列、失敗を隔離した集計を実装。単一ファイルの従来動作と非上書きを維持。Rust 結合テストで複数入力・ネストディレクトリ・出力先除外・破損を含むバッチの継続を確認。
-- **バッチの形式モデル**: `spec/quint/batch.qnt` は 3 スロット・2 worker の有限モデルで、worker 上限、実行中スロットの出力名前空間一意性、worker の単一実行、終了状態からの不変性を検査し、Apalache で安全不変条件を網羅検査（`scripts/verify.sh` に組み込み）。`spec/quint/batch_multiprocess.qnt` は 2 プロセス×2出力ルート×2スロットの有限モデルで、同一 `(root, slot)` への同時開始をガードが拒否し、実行中の出力名前空間が常に相異なることを検査する（3 単体テスト、seed 42 シミュレーション、Apalache 最大8ステップで違反なし）。これは複数プロセスが**異なる出力ルートを使うか、同一ルートでは同一スロットを同時使用しない**という契約のモデルであり、Rust CLI にクロスプロセスロックは未実装である。`proofs/lean/BatchScheduler.lean` は `Valid`（実行中ペアのスロット・worker 重複なし）が `startGuarded` と `finish` で保存され、容量上限 `active.length ≤ jobs` が開始で保存されることを証明し、`CheckAxioms.lean` の監査対象に追加。
+- **バッチの形式モデル**: `spec/quint/batch.qnt` は 3 スロット・2 worker の有限モデルで、worker 上限、実行中スロットの出力名前空間一意性、worker の単一実行、終了状態からの不変性を検査し、Apalache で安全不変条件を網羅検査（`scripts/verify.sh` に組み込み）。`spec/quint/batch_multiprocess.qnt` は 2 プロセス×2出力ルート×2スロットの有限モデルで、同一 `(root, slot)` への同時開始をガードが拒否し、実行中の出力名前空間が常に相異なることを検査する（3 単体テスト、seed 42 シミュレーション、Apalache 最大8ステップで違反なし）。これは複数プロセスが**異なる出力ルートを使うか、同一ルートでは同一スロットを同時使用しない**という契約のモデルである。Rust CLI のバッチ抽出は出力ルートに `.arcty-batch.lock` を `create_new` で原子的に作成し、別プロセスが保持中なら終了コード1で拒否し、正常終了時に Drop で削除する（CLI テスト `batch_extract_rejects_concurrent_process_lock_and_releases_it`）。SIGKILL 等で残ったロックファイルは自動回収せず、手動削除が必要。`proofs/lean/BatchScheduler.lean` は `Valid`（実行中ペアのスロット・worker 重複なし）が `startGuarded` と `finish` で保存され、容量上限 `active.length ≤ jobs` が開始で保存されることを証明し、`CheckAxioms.lean` の監査対象に追加。
 - 性能改善として CRC-32 をテーブル駆動化し、7z アダプターはソリッドフォルダーを 1 回だけ復号してキャッシュする。CLI は `verify` / `extract` の実行中に端末向け進捗（項目・バイト・割合）を stderr へ表示し、非 TTY では抑止する。上限は CLI の `--max-entries` / `--max-file-size` / `--max-total-output` / `--max-normalized-bytes` で変更できる。
 - 追加の性能改善: DEFLATE の固定 Huffman 表をプロセス内で 1 回だけ構築して共有し、`HistoryWindow` と入出力バッファを項目間で再利用する。さらに最大 9bit のコードを直接引く Huffman ルックアップ表を追加し、長いコードだけ従来の正準木探索へフォールバックする。`--jobs 0` の自動選択は、全項目が 4KiB 未満の Store かつ合計 4MiB 未満なら逐次へ寄せ、それ以外は上限付き並列を使う。`--jobs` により `verify` は全サイズで、`extract` は上限付きバッチ（CLI 既定 64MiB）で独立項目を並列復号してから順次トランザクション書き込みする。合計出力が上限を超えてもバッチを繰り返すため、多数の小ファイルは全体サイズにかかわらず並列化され、単一項目だけが上限を超える場合はその項目を逐次ストリーミングする。`FsWorkspace` と export は作成済み／検証済みディレクトリをキャッシュし、Unix ではコピー後に保存先ディレクトリごとに 1 回だけ fsync する。
 - 非ZIPの直接入力化: 平文 TAR、Unix ar/deb/a、CPIO newc/crc、RAR5 Store は、ペイロードを正規化バッファへコピーせず元 `ArchiveInput` の検査済み `ByteRange` を直接参照する。ar / CPIO / RAR5 は `probe` と `open` がヘッダーだけを読み、選択項目の展開時にその範囲だけを読む。TAR は索引作成時に一度ファイル全体を読むが、ペイロードのコピーは行わない。CPIO `crc` のバイトサムは索引作成時に検証するが、遅延 Store 項目の `verify` は CRC-32 を持たないため `NoIntegrityInformation` を返す。

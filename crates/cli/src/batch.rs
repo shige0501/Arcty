@@ -7,6 +7,8 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -435,6 +437,42 @@ fn run_one(command: Command, item: &BatchItem, options: &Options) -> BatchOutcom
     }
 }
 
+/// Cross-process lock for a batch extraction output root. The lock file is
+/// created atomically with `create_new`; it is removed on drop. A process that
+/// is killed cannot run Drop, so a stale lock must be removed manually.
+struct BatchOutputLock {
+    path: PathBuf,
+    _file: fs::File,
+}
+
+impl Drop for BatchOutputLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_output_lock(output: &Path) -> Result<BatchOutputLock, String> {
+    fs::create_dir_all(output).map_err(|error| {
+        format!(
+            "could not create output directory {}: {error}",
+            output.display()
+        )
+    })?;
+    let path = output.join(".arcty-batch.lock");
+    match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => {
+            let _ = writeln!(file, "pid={}", std::process::id());
+            Ok(BatchOutputLock { path, _file: file })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "output directory {} is already locked by another batch process (remove {} if the previous process crashed)",
+            output.display(),
+            path.display()
+        )),
+        Err(error) => Err(format!("could not create batch lock {}: {error}", path.display())),
+    }
+}
+
 pub(crate) fn run(command: Command, options: &Options) -> u8 {
     let items = match expand_inputs(options) {
         Ok(items) => items,
@@ -442,6 +480,21 @@ pub(crate) fn run(command: Command, options: &Options) -> u8 {
             eprintln!("batch input error: {error}");
             return 1;
         }
+    };
+    let _output_lock = if command == Command::Extract {
+        let Some(output) = options.output.as_deref() else {
+            eprintln!("batch extract requires --output <DIR>");
+            return 1;
+        };
+        match acquire_output_lock(output) {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                eprintln!("batch output lock error: {error}");
+                return 1;
+            }
+        }
+    } else {
+        None
     };
     let jobs = effective_jobs(options).min(items.len().max(1));
     let results: Vec<Mutex<Option<BatchOutcome>>> =

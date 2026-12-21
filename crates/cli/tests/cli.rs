@@ -1096,3 +1096,48 @@ fn build_cli_lz4_stored(data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&0u32.to_le_bytes());
     out
 }
+
+#[test]
+fn batch_extract_rejects_concurrent_process_lock_and_releases_it() {
+    let temp = TestDir::new("batch-lock");
+    let first = temp.path().join("first.zip");
+    let second = temp.path().join("second.zip");
+    fs::write(&first, build_multi_store_zip(&[(b"hello.txt", b"first")])).unwrap();
+    fs::write(&second, build_multi_store_zip(&[(b"hello.txt", b"second")])).unwrap();
+    let out = temp.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let lock = out.join(".arcty-batch.lock");
+    fs::write(&lock, "pid=999999\n").unwrap();
+    let blocked = Command::new(binary())
+        .args(["extract", "--jobs", "2", "--work-dir"])
+        .arg(temp.path().join("work"))
+        .arg("-o")
+        .arg(&out)
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(stderr(&blocked).contains("already locked by another batch process"));
+    assert!(!out.join("first").exists());
+    assert!(!out.join("second").exists());
+
+    fs::remove_file(&lock).unwrap();
+    let ok = Command::new(binary())
+        .args(["extract", "--jobs", "2", "--work-dir"])
+        .arg(temp.path().join("work"))
+        .arg("-o")
+        .arg(&out)
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{}", stderr(&ok));
+    assert!(stdout(&ok).contains("batch summary: 2 succeeded, 0 failed"));
+    assert_eq!(fs::read(out.join("first/hello.txt")).unwrap(), b"first");
+    assert_eq!(fs::read(out.join("second/hello.txt")).unwrap(), b"second");
+    assert!(
+        !lock.exists(),
+        "lock file must be released after batch extraction"
+    );
+}

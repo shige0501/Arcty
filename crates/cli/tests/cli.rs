@@ -1646,3 +1646,47 @@ fn extracts_7z_bcj2_fixture_through_cli() {
     }
     assert_eq!(fs::read(out.join("code.bin")).unwrap(), expected);
 }
+
+#[test]
+fn extract_zstd_with_raw_content_dictionary_option() {
+    let temp = TestDir::new("zstd-raw-dict");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dict = temp.path().join("raw_dict");
+    let archive = temp.path().join("raw_dict_payload.zst");
+    fs::copy(base.join("raw_dict"), &dict).unwrap();
+    fs::copy(base.join("raw_dict_payload.zst"), &archive).unwrap();
+    let denied = Command::new(binary())
+        .arg("verify")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    let probe = Command::new(binary())
+        .args(["probe", "--zstd-dict"])
+        .arg(&dict)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: zst"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--zstd-dict"])
+        .arg(&dict)
+        .arg("-o")
+        .arg(&out)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    let dictionary =
+        b"raw content dictionary phrase: Arcty zstandard history window. 0123456789\n".repeat(70);
+    let mut expected = Vec::new();
+    for (index, chunk) in dictionary.chunks(128).enumerate() {
+        expected.extend_from_slice(chunk);
+        expected.extend_from_slice(format!("payload marker {:03}\n", index * 128).as_bytes());
+    }
+    expected.extend_from_slice(&dictionary[..1000]);
+    expected.extend_from_slice(b"end of raw dictionary payload\n");
+    assert_eq!(fs::read(out.join("raw_dict_payload")).unwrap(), expected);
+}

@@ -178,3 +178,71 @@ fn invalid_zstd_dictionaries_fail_without_panicking() {
         .is_err());
     }
 }
+
+fn raw_dictionary_fixture() -> (Vec<u8>, Vec<u8>) {
+    let dictionary =
+        b"raw content dictionary phrase: Arcty zstandard history window. 0123456789\n".repeat(70);
+    let mut payload = Vec::new();
+    for (index, chunk) in dictionary.chunks(128).enumerate() {
+        let offset = index * 128;
+        payload.extend_from_slice(chunk);
+        payload.extend_from_slice(format!("payload marker {offset:03}\n").as_bytes());
+    }
+    payload.extend_from_slice(&dictionary[..1000]);
+    payload.extend_from_slice(b"end of raw dictionary payload\n");
+    (dictionary, payload)
+}
+
+#[test]
+fn decodes_raw_content_dictionary_frames_slice_reader_and_concatenated() {
+    use arcty_codecs::zstd::decompress_zstd_reader_to_sink;
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dictionary = std::fs::read(base.join("raw_dict")).unwrap();
+    let compressed = std::fs::read(base.join("raw_dict_payload.zst")).unwrap();
+    let (generated_dictionary, expected) = raw_dictionary_fixture();
+    assert_eq!(dictionary, generated_dictionary);
+    assert!(!dictionary.starts_with(&[0x37, 0xA4, 0x30, 0xEC]));
+    assert_eq!(
+        arcty_codecs::zstd::decompress_zstd_with_dictionary(
+            &compressed,
+            expected.len() as u64,
+            &dictionary
+        )
+        .unwrap(),
+        expected
+    );
+    // The frame does not carry the raw dictionary, so omitting it fails.
+    assert!(decompress_zstd(&compressed, expected.len() as u64).is_err());
+    assert!(matches!(
+        arcty_codecs::zstd::decompress_zstd_with_dictionary(
+            &compressed,
+            expected.len() as u64 - 1,
+            &dictionary
+        ),
+        Err(arcty_codecs::zstd::ZstdError::OutputLimitExceeded { .. })
+    ));
+    let mut output = Vec::new();
+    decompress_zstd_reader_to_sink(
+        &compressed[..],
+        expected.len() as u64,
+        Some(&dictionary),
+        &mut |chunk| {
+            output.extend_from_slice(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(output, expected);
+    // Two concatenated raw-dictionary frames exercise the parallel frame path.
+    let mut concatenated = compressed.clone();
+    concatenated.extend_from_slice(&compressed);
+    let doubled = arcty_codecs::zstd::decompress_zstd_with_dictionary(
+        &concatenated,
+        expected.len() as u64 * 2,
+        &dictionary,
+    )
+    .unwrap();
+    let mut expected_double = expected.clone();
+    expected_double.extend_from_slice(&expected);
+    assert_eq!(doubled, expected_double);
+}

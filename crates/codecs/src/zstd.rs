@@ -143,8 +143,9 @@ pub fn decompress_zstd_to_sink(
     decompress_zstd_with_dictionary_to_sink(input, max_output, None, sink)
 }
 
-/// Decode Zstandard frames with an optional dictionary. Dictionaries must use
-/// the standard Zstandard dictionary format (magic 0xEC30A437).
+/// Decode Zstandard frames with an optional dictionary. Bytes beginning with
+/// the standard dictionary magic `0xEC30A437` are parsed as a formatted
+/// dictionary; any other bytes are used as a raw content dictionary.
 pub fn decompress_zstd_with_dictionary_to_sink(
     input: &[u8],
     max_output: u64,
@@ -215,8 +216,7 @@ pub fn decompress_zstd_with_dictionary_to_sink(
         let mut frame = ruzstd::decoding::FrameDecoder::new();
         frame.set_max_window_size(MAX_ZSTD_WINDOW);
         if let Some(raw) = dictionary {
-            let dict = ruzstd::decoding::Dictionary::decode_dict(raw)
-                .map_err(|error| ZstdError::Decode(format!("dictionary: {error}")))?;
+            let dict = build_dictionary(raw)?;
             frame
                 .add_dict(dict)
                 .map_err(|error| ZstdError::Decode(format!("dictionary: {error}")))?;
@@ -319,8 +319,7 @@ pub fn decompress_zstd_reader_to_sink<R: Read>(
         let mut frame = ruzstd::decoding::FrameDecoder::new();
         frame.set_max_window_size(MAX_ZSTD_WINDOW);
         if let Some(raw) = dictionary {
-            let dict = ruzstd::decoding::Dictionary::decode_dict(raw)
-                .map_err(|error| ZstdError::Decode(format!("dictionary: {error}")))?;
+            let dict = build_dictionary(raw)?;
             frame
                 .add_dict(dict)
                 .map_err(|error| ZstdError::Decode(format!("dictionary: {error}")))?;
@@ -347,6 +346,15 @@ pub fn decompress_zstd_reader_to_sink<R: Read>(
             total = next;
         }
         frames += 1;
+    }
+}
+
+fn build_dictionary(raw: &[u8]) -> Result<ruzstd::decoding::Dictionary, ZstdError> {
+    if raw.starts_with(&[0x37, 0xA4, 0x30, 0xEC]) {
+        ruzstd::decoding::Dictionary::decode_dict(raw)
+            .map_err(|error| ZstdError::Decode(format!("dictionary: {error}")))
+    } else {
+        Ok(ruzstd::decoding::Dictionary::from_raw_content(raw.to_vec()))
     }
 }
 

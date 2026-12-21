@@ -1,0 +1,27 @@
+[package]
+name = "ruzstd"
+version = "0.9.1"
+rust-version = "1.87"
+authors = ["Moritz Borcherding <moritz.borcherding@web.de>"]
+edition = "2018"
+license = "MIT"
+homepage = "https://github.com/KillingSpark/zstd-rs"
+repository = "https://github.com/KillingSpark/zstd-rs"
+description = "A decoder for the zstd compression format (vendored 0.9.1 with raw content dictionary support)"
+readme = "Readme.md"
+keywords = ["zstd", "zstandard", "decompression"]
+categories = ["compression"]
+
+[dependencies]
+twox-hash = { version = "2.0", default-features = false, features = ["xxhash64"], optional = true }
+fastrand = { version = "2.3.0", optional = true }
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+alloc = { version = "1.0.0", optional = true, package = "rustc-std-workspace-alloc" }
+
+[features]
+default = ["hash", "std"]
+dict_builder = ["std", "dep:fastrand"]
+hash = ["dep:twox-hash"]
+fuzz_exports = []
+std = []
+rustc-dep-of-std = ["dep:core", "dep:alloc"]

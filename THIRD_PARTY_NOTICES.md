@@ -22,7 +22,7 @@ license text.
 | objc2 | 0.6.5 | MIT |
 | objc2-encode | 4.1.0 | MIT |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
-| ruzstd | 0.9.1 | MIT |
+| ruzstd | 0.9.1（`vendor/ruzstd` にローカルパッチ版） | MIT |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
@@ -33,6 +33,11 @@ license text.
 ## ruzstd
 
 Zstandard decoding uses `ruzstd` 0.9.1, licensed under the MIT License:
+
+The source is vendored under `vendor/ruzstd` and carries a small local patch
+that adds `Dictionary::from_raw_content` and lets `FrameDecoder` use a
+registered raw content dictionary (ID 0) when a frame does not name a
+dictionary ID. The license text below is reproduced from the vendored crate.
 
 ```
 MIT License

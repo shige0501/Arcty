@@ -216,6 +216,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **LHA / 7z の probe スプール経路（タスク1）**: `probe_input` が LHA / 7z を `read_all_bounded` で全読みしていた経路を修正し、`open_lha_spooled` / `open_sevenz_spooled` を直接使うようにした。
 - **DEFLATE 動的 Huffman 表の再利用（タスク4）**: `HuffmanTable::rebuild_from_lengths` / `clear_reusable` を追加し、シンボル配列と 9bit 高速ルックアップ表のバッファを動的ブロック・項目間で再利用する（固定表キャッシュと共有中の場合は新しいバッファへフォールバック）。不正なヘッダーでは既存表を変更しない。ポインタ再利用の単体テストを追加。SIMD 化は未実施。
 - **DEFLATE マッチのチャンクコピー（タスク4/6）**: `HistoryWindow::copy_match_to` を追加し、DEFLATE の保留マッチをバイトごとの `byte_at_distance` + `push`（剰余演算付き）から、非重複はリングからの一括コピー、重複は `copy_within` による周期展開＋リングへのチャンク追加へ変更。既存の DEFLATE/GZIP/ZIP/7z 全 codecs テスト通過。SIMD 化は未実施。
+- **LZ4 マッチのチャンクコピー（タスク4/6）**: `decode_block` のバイトごとの `push` ループを、非重複は `copy_within` 一括コピー、重複は元パターンの繰り返しコピーへ変更。既存の LZ4 フレーム・並列独立ブロック・legacy テスト通過。SIMD 化は未実施。
 - **XZ 複数ブロックの並列復号（タスク3/9）**: 単一 XZ ストリーム内の独立した LZMA2 ブロックをメタデータ検証後に `available_parallelism` に応じて並列デコードし、元の順序でチェック・sink 出力する経路を追加。`xz --block-size=256` 生成の4ブロック参照ベクターで順序・内容・出力上限を検証。
 - **XZ ARM64 BCJ フィルター（タスク9）**: `xz` 5.8.5 の `--arm64` で生成した参照ベクター（BL 命令 40 個）で、ARM64 の BL/ADRP 分岐先復元を検証。フィルター ID `0x0A`、開始オフセット 0 または 4 バイトに対応。
 - **XZ RISC-V BCJ フィルター（タスク9）**: `xz --riscv` 生成の参照ベクター（JAL と AUIPC+inst2 ペア）で、RISC-V の 32bit 命令復元を検証。フィルター ID `0x0B`、開始オフセット 0 または 4 バイトに対応。

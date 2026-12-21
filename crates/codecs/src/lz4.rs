@@ -263,12 +263,24 @@ fn decode_block(
                 produced: output.len() as u64,
             });
         }
+        let old_len = output.len();
         output
             .try_reserve(match_len)
             .map_err(|_| Lz4Error::Allocation)?;
-        for _ in 0..match_len {
-            let byte = output[output.len() - offset];
-            output.push(byte);
+        output.resize(old_len + match_len, 0);
+        if offset >= match_len {
+            output.copy_within(old_len - offset..old_len - offset + match_len, old_len);
+        } else {
+            // Overlapping match: repeat the original `offset`-byte pattern.
+            // The pattern lies strictly before `old_len`, so it is not
+            // overwritten by the destination copies.
+            let pattern_start = old_len - offset;
+            let mut filled = 0usize;
+            while filled < match_len {
+                let chunk = (match_len - filled).min(offset);
+                output.copy_within(pattern_start..pattern_start + chunk, old_len + filled);
+                filled += chunk;
+            }
         }
     }
     Ok(())

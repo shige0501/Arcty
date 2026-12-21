@@ -4,13 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arcty_archive::{
-    Archive, ArchiveError, CancelToken, EntryId, ErrorKind, ErrorStage, ExportStatus, FileInput,
-    PathError, PlanErrorKind, PlanOptions, Selection,
+    Archive, ArchiveError, ArchiveFormat, CancelToken, EntryId, ErrorKind, ErrorStage,
+    ExportStatus, ExtractionControl, FileInput, MemoryWorkspace, PathError, PlanErrorKind,
+    PlanOptions, Selection,
 };
 #[cfg(feature = "deflate")]
-use arcty_archive::{
-    ArchiveFormat, CompressionMethod, EntryKind, ExtractionControl, MemoryWorkspace,
-};
+use arcty_archive::{CompressionMethod, EntryKind};
 use arcty_codecs::crc32::crc32;
 use arcty_formats::{ArchiveInput, FormatErrorKind};
 
@@ -382,6 +381,81 @@ fn archive_control_can_cancel_and_memory_workspace_is_supported_through_the_faca
 }
 
 #[test]
+fn classifies_and_extracts_jar_and_apk_zip_containers() {
+    let jar = build_store_zip(&[
+        (
+            "META-INF/MANIFEST.MF",
+            b"Manifest-Version: 1.0\r\n\r\n",
+            None,
+        ),
+        ("com/example/App.class", b"CAFEBABE", None),
+    ]);
+    let probe = Archive::probe_bytes(&jar).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Jar);
+    let archive = Archive::open_bytes(jar).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Jar);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    assert!(archive.verify(&plan).unwrap().is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.files.len(), 2);
+    assert_eq!(
+        completed.workspace.files["com/example/App.class"],
+        b"CAFEBABE"
+    );
+    assert_eq!(
+        completed.workspace.files["META-INF/MANIFEST.MF"],
+        b"Manifest-Version: 1.0\r\n\r\n"
+    );
+
+    // APK v2 signing blocks live between the last local record and the central
+    // directory. The ZIP index validates that the central directory starts at
+    // its declared offset, so a non-overlapping signing block is accepted.
+    let apk = build_store_zip_with_gap(
+        &[
+            ("AndroidManifest.xml", b"binary-android-manifest", None),
+            ("classes.dex", b"dex\n035\0", None),
+            ("resources.arsc", b"arsc-table", None),
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\r\n\r\n",
+                None,
+            ),
+            ("lib/arm64-v8a/libdemo.so", b"\x7fELFdemo", None),
+        ],
+        b"APK Sig Block 42 simulated signing block",
+    );
+    assert_eq!(
+        Archive::probe_bytes(&apk).unwrap().format,
+        ArchiveFormat::Apk
+    );
+    let archive = Archive::open_bytes(apk).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Apk);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.files.len(), 5);
+    assert_eq!(
+        completed.workspace.files["AndroidManifest.xml"],
+        b"binary-android-manifest"
+    );
+    assert_eq!(
+        completed.workspace.files["lib/arm64-v8a/libdemo.so"],
+        b"\x7fELFdemo"
+    );
+}
+
+#[test]
 fn file_input_is_read_only_range_addressed_and_reports_short_reads() {
     let temp = TestDir::new("file-input");
     let path = temp.path().join("bytes.bin");
@@ -396,6 +470,10 @@ fn file_input_is_read_only_range_addressed_and_reports_short_reads() {
 }
 
 fn build_store_zip(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {
+    build_store_zip_with_gap(entries, &[])
+}
+
+fn build_store_zip_with_gap(entries: &[(&str, &[u8], Option<u32>)], gap: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut central = Vec::new();
     for (name, data, crc_override) in entries {
@@ -435,6 +513,7 @@ fn build_store_zip(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {
         central.extend_from_slice(&local_offset.to_le_bytes());
         central.extend_from_slice(name);
     }
+    bytes.extend_from_slice(gap);
     let cd_offset = bytes.len() as u32;
     let cd_size = central.len() as u32;
     bytes.extend_from_slice(&central);

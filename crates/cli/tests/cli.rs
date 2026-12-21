@@ -337,50 +337,148 @@ fn legacy_cp932_names_require_explicit_cli_opt_in_and_extract_after_decoding() {
     assert!(stderr(&unsupported).contains("unsupported legacy encoding"));
 }
 
+#[test]
+fn recognizes_and_extracts_jar_and_apk_zip_containers() {
+    let temp = TestDir::new("jar-apk");
+    let jar = temp.path().join("sample.jar");
+    fs::write(
+        &jar,
+        build_multi_store_zip(&[
+            (b"META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\n\r\n"),
+            (b"com/example/App.class", b"CAFEBABE"),
+        ]),
+    )
+    .unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&jar)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: jar"));
+    assert!(stdout(&probe).contains("entries: 2"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&jar)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 2/2 entries"));
+    let jar_out = temp.path().join("jar-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&jar)
+        .arg("--output")
+        .arg(&jar_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(jar_out.join("com/example/App.class")).unwrap(),
+        b"CAFEBABE"
+    );
+    assert!(jar_out.join("META-INF/MANIFEST.MF").is_file());
+
+    let apk = temp.path().join("sample.apk");
+    fs::write(
+        &apk,
+        build_multi_store_zip(&[
+            (b"AndroidManifest.xml", b"binary-android-manifest"),
+            (b"classes.dex", b"dex\n035\0"),
+            (b"resources.arsc", b"arsc-table"),
+            (b"lib/arm64-v8a/libdemo.so", b"\x7fELFdemo"),
+        ]),
+    )
+    .unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&apk)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: apk"));
+    assert!(stdout(&probe).contains("entries: 4"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&apk)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 4/4 entries"));
+    let apk_out = temp.path().join("apk-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&apk)
+        .arg("--output")
+        .arg(&apk_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(apk_out.join("lib/arm64-v8a/libdemo.so")).unwrap(),
+        b"\x7fELFdemo"
+    );
+    assert_eq!(
+        fs::read(apk_out.join("classes.dex")).unwrap(),
+        b"dex\n035\0"
+    );
+}
+
 fn build_store_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
-    let crc = crc32(data);
+    build_multi_store_zip(&[(name, data)])
+}
+
+fn build_multi_store_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
-    bytes.extend_from_slice(&20u16.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&crc.to_le_bytes());
-    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
-    bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(name);
-    bytes.extend_from_slice(data);
-    let local_offset = 0u32;
     let mut central = Vec::new();
-    central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-    central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
-    central.extend_from_slice(&20u16.to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&crc.to_le_bytes());
-    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&0u16.to_le_bytes());
-    central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
-    central.extend_from_slice(&local_offset.to_le_bytes());
-    central.extend_from_slice(name);
+    for (name, data) in entries {
+        let crc = crc32(data);
+        let local_offset = bytes.len() as u32;
+        bytes.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        bytes.extend_from_slice(&20u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+        central.extend_from_slice(&local_offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
     let cd_offset = bytes.len() as u32;
     let cd_size = central.len() as u32;
     bytes.extend_from_slice(&central);
     bytes.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
     bytes.extend_from_slice(&cd_size.to_le_bytes());
     bytes.extend_from_slice(&cd_offset.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());

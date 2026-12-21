@@ -19,12 +19,16 @@ use crate::workspace::FsWorkspace;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
     Zip,
+    Jar,
+    Apk,
 }
 
 impl std::fmt::Display for ArchiveFormat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Zip => "zip",
+            Self::Jar => "jar",
+            Self::Apk => "apk",
         })
     }
 }
@@ -70,11 +74,13 @@ pub struct EntryPage {
 pub struct Archive {
     input: Arc<dyn ArchiveInput>,
     index: ArchiveIndex,
+    format: ArchiveFormat,
 }
 
 impl std::fmt::Debug for Archive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Archive")
+            .field("format", &self.format)
             .field("entries", &self.index.len())
             .field("input_len", &self.input.len())
             .finish()
@@ -89,8 +95,9 @@ impl Archive {
     ) -> Result<ProbeReport, ArchiveError> {
         let index = ArchiveIndex::parse_zip(input, limits)
             .map_err(|error| ArchiveError::from_format(ErrorStage::Probe, error))?;
+        let format = classify_zip_format(&index);
         Ok(ProbeReport {
-            format: ArchiveFormat::Zip,
+            format,
             entry_count: index.len(),
             warnings: Vec::new(),
         })
@@ -137,11 +144,23 @@ impl Archive {
     ) -> Result<Self, ArchiveError> {
         let index = ArchiveIndex::parse_zip(&*input, limits)
             .map_err(|error| ArchiveError::from_format(ErrorStage::Open, error))?;
-        Ok(Self { input, index })
+        let format = classify_zip_format(&index);
+        Ok(Self {
+            input,
+            index,
+            format,
+        })
     }
 
     pub fn entry_count(&self) -> usize {
         self.index.len()
+    }
+
+    /// Structurally classified container format. JAR and APK are ZIP
+    /// containers with distinguishing root metadata; extraction semantics are
+    /// the same validated ZIP32 Store/Deflate path.
+    pub const fn format(&self) -> ArchiveFormat {
+        self.format
     }
 
     /// Return one page of entries. IDs are dense positions in central-directory
@@ -266,6 +285,28 @@ fn entry_info(entry: &ArchiveEntry, legacy: Option<LegacyNameEncoding>) -> Entry
         uncompressed_size: Some(entry.uncompressed_size),
         crc32: Some(entry.crc32),
         flags: entry.flags,
+    }
+}
+
+fn classify_zip_format(index: &ArchiveIndex) -> ArchiveFormat {
+    let mut has_jar_manifest = false;
+    let mut has_android_manifest = false;
+    for entry in index.entries() {
+        if entry.kind != EntryKind::File {
+            continue;
+        }
+        match entry.raw_name.as_slice() {
+            b"AndroidManifest.xml" => has_android_manifest = true,
+            b"META-INF/MANIFEST.MF" => has_jar_manifest = true,
+            _ => {}
+        }
+    }
+    if has_android_manifest {
+        ArchiveFormat::Apk
+    } else if has_jar_manifest {
+        ArchiveFormat::Jar
+    } else {
+        ArchiveFormat::Zip
     }
 }
 

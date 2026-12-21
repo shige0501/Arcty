@@ -40,27 +40,39 @@ pub fn decompress_zstd_to_sink(
     if input.is_empty() {
         return Err(ZstdError::Decode("empty input".to_owned()));
     }
-    let mut decoder =
-        ruzstd::decoding::StreamingDecoder::new_with_max_window_size(input, MAX_ZSTD_WINDOW)
-            .map_err(|error| ZstdError::Decode(error.to_string()))?;
-    let mut buffer = [0u8; 65_536];
+    let mut remaining = input;
     let mut total = 0u64;
-    loop {
-        let read = decoder
-            .read(&mut buffer)
-            .map_err(|error| ZstdError::Decode(error.to_string()))?;
-        if read == 0 {
-            break;
+    while !remaining.is_empty() {
+        let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+            remaining,
+            MAX_ZSTD_WINDOW,
+        )
+        .map_err(|error| ZstdError::Decode(error.to_string()))?;
+        let mut buffer = [0u8; 65_536];
+        loop {
+            let read = decoder
+                .read(&mut buffer)
+                .map_err(|error| ZstdError::Decode(error.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            let next = total
+                .checked_add(read as u64)
+                .filter(|&end| end <= max_output)
+                .ok_or(ZstdError::OutputLimitExceeded {
+                    limit: max_output,
+                    produced: total,
+                })?;
+            sink(&buffer[..read]).map_err(ZstdError::Sink)?;
+            total = next;
         }
-        let next = total
-            .checked_add(read as u64)
-            .filter(|&end| end <= max_output)
-            .ok_or(ZstdError::OutputLimitExceeded {
-                limit: max_output,
-                produced: total,
-            })?;
-        sink(&buffer[..read]).map_err(ZstdError::Sink)?;
-        total = next;
+        let (rest, _decoder) = decoder.into_parts();
+        if rest.len() >= remaining.len() {
+            return Err(ZstdError::Decode(
+                "Zstandard decoder made no progress on concatenated frames".to_owned(),
+            ));
+        }
+        remaining = rest;
     }
     Ok(total)
 }

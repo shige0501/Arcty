@@ -51,3 +51,13 @@ fn malformed_and_truncated_zstd_inputs_never_panic() {
         }
     }
 }
+
+#[test]
+fn decodes_concatenated_zstd_frames() {
+    let hex = "28 b5 2f fd 04 58 89 00 00 66 69 72 73 74 20 7a 73 74 64 20 66 72 61 6d 65 0a 91 63 4d b1 28 b5 2f fd 04 58 91 00 00 73 65 63 6f 6e 64 20 7a 73 74 64 20 66 72 61 6d 65 0a f9 f6 f8 e7";
+    let bytes = decode(hex);
+    assert_eq!(
+        decompress_zstd(&bytes, 1024).unwrap(),
+        b"first zstd frame\nsecond zstd frame\n"
+    );
+}

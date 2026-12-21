@@ -49,7 +49,7 @@ FORMATS:
   .tar               ustar, GNU longname/longlink, pax path/size
   .gz .tar.gz .tgz   GZIP members; tar.gz/tgz are decoded as TAR inside GZIP;
                      cpio.gz initramfs is decoded as CPIO inside GZIP
-  .lzh .lha          LHA header levels 0-2, methods -lh0-, -lh5-, -lh6-, -lh7-
+  .lzh .lha          LHA header levels 0-3, methods -lh0-, -lh1-, -lh4- to -lh7-, -lz5-, -lzs-
   .7z                Copy, LZMA and LZMA2, plain/encoded headers, solid folders
   .rar .partNN.rar   RAR5 plaintext headers and Store entries only; compressed,
                      encrypted, solid or split extraction is refused explicitly

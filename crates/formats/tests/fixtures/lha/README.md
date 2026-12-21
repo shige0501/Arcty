@@ -153,8 +153,11 @@ incompressible stored members). Those temporary archives are not committed.
 
 ## Parser/decoder scope notes
 
-* Supported header levels: 0, 1, 2. Level 3 and split/multi-volume archives
-  are not supported.
+* Supported header levels: 0, 1, 2, 3. Split/multi-volume archives are not
+  supported. `level3_lh5.lzh` is a synthetic level-3 wrapper around the real
+  LH5 compressed bytes of `repeat.txt` from `level2_lh5.lzh`, with extended
+  type-1 filename `repeat.txt` and type-2 directory `dir` blocks (so the
+  resolved name is `dir/repeat.txt`); it has no common-CRC extended header.
 * Decodable methods: `-lh0-` (stored), `-lh1-` (4 KiB dictionary, legacy
   adaptive Huffman), `-lh4-` (same static-Huffman layout as `-lh5-`),
   `-lh5-` (8 KiB dictionary), `-lh6-`

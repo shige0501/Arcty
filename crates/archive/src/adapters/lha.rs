@@ -19,7 +19,7 @@ pub(crate) fn looks_like_lha(bytes: &[u8]) -> bool {
     bytes.len() >= 22
         && bytes[2] == b'-'
         && bytes[6] == b'-'
-        && matches!(bytes[20], 0..=2)
+        && matches!(bytes[20], 0..=3)
         && bytes[3..6].iter().all(|byte| byte.is_ascii_alphanumeric())
 }
 
@@ -234,7 +234,7 @@ mod tests {
         header[2..7].copy_from_slice(b"-lh5-");
         header[20] = 2;
         assert!(looks_like_lha(&header));
-        header[20] = 3;
+        header[20] = 4;
         assert!(!looks_like_lha(&header));
         assert!(is_lha_name(Path::new("archive.LZH")));
         assert!(is_lha_name(Path::new("archive.lha")));

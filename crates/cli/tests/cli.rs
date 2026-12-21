@@ -1972,3 +1972,30 @@ fn extract_multi_volume_rar_with_rar_part_option() {
         .unwrap();
     assert_eq!(combined.status.code(), Some(2));
 }
+
+#[test]
+fn extract_lha_level3_member() {
+    let temp = TestDir::new("lha-level3");
+    let base =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/formats/tests/fixtures/lha");
+    let archive = base.join("level3_lh5.lzh");
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: lha"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&out)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("dir/repeat.txt")).unwrap(),
+        fs::read(base.join("payload/repeat.txt")).unwrap()
+    );
+}

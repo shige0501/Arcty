@@ -1156,10 +1156,10 @@ fn synthetic_truncation_and_unsupported_levels_are_rejected() {
     assert!(matches!(error.kind, LhaErrorKind::InvalidDataRange(_)));
 
     // Unknown header level.
-    let mut level3 = archive0.clone();
-    level3[20] = 3;
-    let error = default_parse_err(&level3);
-    assert_eq!(error.kind, LhaErrorKind::UnsupportedHeaderLevel(3));
+    let mut level4 = archive0.clone();
+    level4[20] = 4;
+    let error = default_parse_err(&level4);
+    assert_eq!(error.kind, LhaErrorKind::UnsupportedHeaderLevel(4));
     assert_eq!(error.offset, Some(20));
     assert_eq!(error.entry.map(|id| id.0), Some(0));
 
@@ -1812,4 +1812,24 @@ fn corrupt_lh1_fixture_streams_never_panic() {
             }
         }
     }
+}
+
+#[test]
+fn level3_header_with_extended_filename_and_directory_decodes() {
+    let bytes = include_bytes!("fixtures/lha/level3_lh5.lzh");
+    let archive = parse(bytes);
+    assert_eq!(archive.len(), 1);
+    let entry = &archive.entries()[0];
+    assert_eq!(entry.header_level, 3);
+    assert_eq!(entry.method, LhaMethod::Lh5);
+    assert_eq!(entry.raw_name, b"dir/repeat.txt");
+    assert_eq!(entry.original_size, REPEAT.len() as u64);
+    assert_eq!(entry.compressed_size, 87);
+    assert_eq!(entry.file_crc16, 0xf6bf);
+    assert_eq!(entry.header_crc16, None);
+    assert_eq!(entry.extended_headers.len(), 2);
+    assert_eq!(entry.extended_headers[0].kind, 1);
+    assert_eq!(entry.extended_headers[1].kind, 2);
+    let compressed = slice(bytes, entry.data_range);
+    assert_eq!(entry.decode(compressed).unwrap(), REPEAT);
 }

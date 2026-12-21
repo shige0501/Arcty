@@ -1,4 +1,4 @@
-//! LHA/LZH archive header parser for header levels 0, 1 and 2.
+//! LHA/LZH archive header parser for header levels 0, 1, 2 and 3.
 //!
 //! The parser validates header sizes and checksums, walks extended headers
 //! with bounds checks, keeps entry names as raw bytes, and records checked
@@ -36,7 +36,7 @@ use crate::zip::{EntryId, EntryKind};
 /// Length of the method ID field in every supported header level.
 mod levels;
 mod parser;
-use levels::{parse_level0_or_1, parse_level2};
+use levels::{parse_level0_or_1, parse_level2, parse_level3};
 use parser::{read_exact, remaining_is_zero};
 
 pub const LHA_METHOD_ID_LEN: usize = 5;
@@ -48,6 +48,7 @@ pub const LHA_OS_UNIX: u8 = b'U';
 const LEVEL_0_MIN_FIXED: usize = 22;
 const LEVEL_1_MIN_FIXED: usize = 25;
 const LEVEL_2_FIXED: usize = 26;
+const LEVEL_3_FIXED: usize = 32;
 const COMMON_FIXED_READ: usize = 22;
 const MAX_HEADER_LEVEL_0_1: usize = 255 + 2;
 
@@ -179,7 +180,7 @@ pub struct LhaExtraHeader {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LhaEntry {
     pub id: EntryId,
-    /// Header level: 0, 1 or 2.
+    /// Header level: 0, 1, 2 or 3.
     pub header_level: u8,
     /// Classified method. Unknown methods retain their raw ID.
     pub method: LhaMethod,
@@ -362,7 +363,7 @@ pub enum LhaErrorKind {
     HeaderChecksumMismatch { stored: u8, computed: u8 },
     /// Level-2 (or extended) header CRC-16 does not match the stored value.
     HeaderCrcMismatch { stored: u16, computed: u16 },
-    /// The level byte is not 0, 1 or 2.
+    /// The level byte is not 0, 1, 2 or 3.
     UnsupportedHeaderLevel(u8),
     /// Compressed data does not lie wholly inside the input.
     InvalidDataRange(&'static str),
@@ -483,6 +484,7 @@ impl LhaArchive {
                     metadata_used,
                 )?,
                 2 => parse_level2(input, &fixed, cursor, file_len, id, limits, metadata_used)?,
+                3 => parse_level3(input, &fixed, cursor, file_len, id, limits, metadata_used)?,
                 other => {
                     return Err(LhaError::new(
                         LhaErrorKind::UnsupportedHeaderLevel(other),

@@ -518,3 +518,207 @@ pub(super) fn parse_level2(
     };
     Ok((entry, total_header))
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn parse_level3(
+    input: &dyn ArchiveInput,
+    fixed: &[u8; COMMON_FIXED_READ],
+    cursor: u64,
+    file_len: u64,
+    id: EntryId,
+    limits: &LhaLimits,
+    metadata_used: u64,
+) -> Result<(LhaEntry, usize), LhaError> {
+    if read_u16(fixed, 0) != 4 {
+        return Err(LhaError::invalid(
+            "level-3 header word size is not four bytes",
+            cursor,
+            Some(id),
+        ));
+    }
+    let mut prefix = [0u8; LEVEL_3_FIXED];
+    prefix[..COMMON_FIXED_READ].copy_from_slice(fixed);
+    read_exact(
+        input,
+        cursor + COMMON_FIXED_READ as u64,
+        &mut prefix[COMMON_FIXED_READ..],
+        Some(id),
+    )?;
+    let total_header = read_u32(&prefix, 24) as usize;
+    if total_header < LEVEL_3_FIXED {
+        return Err(LhaError::invalid(
+            "level-3 header size is smaller than 32 bytes",
+            cursor,
+            Some(id),
+        ));
+    }
+    if total_header > limits.max_header_bytes {
+        return Err(LhaError::limit(
+            "header",
+            limits.max_header_bytes as u64,
+            cursor,
+            Some(id),
+        ));
+    }
+    if metadata_used
+        .checked_add(total_header as u64)
+        .is_none_or(|used| used > limits.max_metadata_bytes)
+    {
+        return Err(LhaError::limit(
+            "metadata",
+            limits.max_metadata_bytes,
+            cursor,
+            Some(id),
+        ));
+    }
+    let header_end = cursor
+        .checked_add(total_header as u64)
+        .ok_or_else(|| LhaError::invalid("header offset overflows", cursor, Some(id)))?;
+    if header_end > file_len {
+        return Err(LhaError::truncated(
+            "level-3 header ends past the input",
+            cursor,
+            Some(id),
+        ));
+    }
+    let mut header = Vec::new();
+    header
+        .try_reserve_exact(total_header)
+        .map_err(|_| LhaError::allocation(cursor, Some(id)))?;
+    header.resize(total_header, 0);
+    header[..LEVEL_3_FIXED].copy_from_slice(&prefix);
+    if total_header > LEVEL_3_FIXED {
+        read_exact(
+            input,
+            cursor + LEVEL_3_FIXED as u64,
+            &mut header[LEVEL_3_FIXED..],
+            Some(id),
+        )?;
+    }
+
+    let method_id = method_id(&header);
+    let header_compressed_size = read_u32(&header, 7);
+    let header_original_size = read_u32(&header, 11);
+    let header_timestamp = read_u32(&header, 15);
+    let attribute = header[19];
+    let file_crc16 = read_u16(&header, 21);
+    let os_type = Some(header[23]);
+    let mut timestamp = LhaTimestamp::Unix(header_timestamp);
+    let mut extended_headers: Vec<LhaExtraHeader> = Vec::new();
+    let mut extra = ExtraState::new();
+
+    let mut next_ext = read_u32(&header, 28) as usize;
+    let mut ext_cursor = LEVEL_3_FIXED;
+    while next_ext != 0 {
+        if next_ext < 5 {
+            return Err(LhaError::invalid(
+                "level-3 extended header is shorter than five bytes",
+                cursor,
+                Some(id),
+            ));
+        }
+        let ext_end = ext_cursor.checked_add(next_ext).ok_or_else(|| {
+            LhaError::invalid("extended header offset overflows", cursor, Some(id))
+        })?;
+        if ext_end > total_header {
+            return Err(LhaError::invalid(
+                "extended header block exceeds the declared header size",
+                cursor,
+                Some(id),
+            ));
+        }
+        if extended_headers.len() >= limits.max_extra_headers {
+            return Err(LhaError::limit(
+                "extended headers",
+                limits.max_extra_headers as u64,
+                cursor,
+                Some(id),
+            ));
+        }
+        let kind = header[ext_cursor];
+        let payload_start = ext_cursor + 1;
+        let payload_end = ext_end - 4;
+        let data_range = ByteRange::new(
+            cursor + payload_start as u64,
+            (payload_end - payload_start) as u64,
+        )
+        .ok_or_else(|| LhaError::invalid("extended header range overflows", cursor, Some(id)))?;
+        apply_extra_header(
+            kind,
+            &header[payload_start..payload_end],
+            payload_start,
+            &mut extra,
+            limits,
+            cursor,
+            Some(id),
+        )?;
+        extended_headers
+            .try_reserve(1)
+            .map_err(|_| LhaError::allocation(cursor, Some(id)))?;
+        extended_headers.push(LhaExtraHeader { kind, data_range });
+        next_ext = read_u32(&header, ext_end - 4) as usize;
+        ext_cursor = ext_end;
+    }
+
+    let header_crc16 = validate_common_crc(&header, &extra, cursor, Some(id))?;
+    let raw_name = resolve_name(
+        2,
+        Vec::new(),
+        extra.filename,
+        extra.dirname,
+        limits,
+        cursor,
+        id,
+    )?;
+    if let Some(ts) = extra.timestamp {
+        timestamp = ts;
+    }
+    let unix_permissions = extra.unix_permissions;
+    let unix_uid = extra.unix_uid;
+    let unix_gid = extra.unix_gid;
+    let compressed_size = extra
+        .compressed_size_override
+        .unwrap_or(u64::from(header_compressed_size));
+    let original_size = extra
+        .original_size_override
+        .unwrap_or(u64::from(header_original_size));
+    let method = LhaMethod::from_id(method_id);
+    let kind = classify_entry(method, &raw_name, unix_permissions);
+    let header_range = ByteRange::new(cursor, total_header as u64)
+        .ok_or_else(|| LhaError::invalid("header range overflows", cursor, Some(id)))?;
+    let data_offset = header_range.end();
+    let data_range = ByteRange::new(data_offset, compressed_size)
+        .ok_or_else(|| LhaError::invalid("compressed data range overflows", cursor, Some(id)))?;
+    if data_range.end() > file_len {
+        return Err(LhaError::new(
+            LhaErrorKind::InvalidDataRange("compressed data range exceeds the input"),
+            Some(data_offset),
+            Some(id),
+        ));
+    }
+    let entry = LhaEntry {
+        id,
+        header_level: 3,
+        method,
+        method_id,
+        header_range,
+        data_range,
+        raw_name,
+        original_size,
+        compressed_size,
+        header_compressed_size,
+        header_original_size,
+        file_crc16,
+        header_crc16,
+        timestamp,
+        header_timestamp,
+        attribute,
+        os_type,
+        unix_permissions,
+        unix_uid,
+        unix_gid,
+        extended_headers,
+        kind,
+    };
+    Ok((entry, total_header))
+}

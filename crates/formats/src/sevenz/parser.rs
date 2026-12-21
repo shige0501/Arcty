@@ -253,6 +253,30 @@ pub(super) fn validate_coder_props(
             }
         }
         SevenZMethod::Zstd => Ok(()),
+        SevenZMethod::Ppmd => {
+            if props.len() != 5 {
+                return Err(invalid(
+                    "7z PPMd coder properties must be exactly five bytes",
+                    offset,
+                ));
+            }
+            let order = u32::from(props[0]);
+            let memory_size = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);
+            if !(2..=64).contains(&order) {
+                return Err(invalid("7z PPMd order is out of range", offset));
+            }
+            if memory_size < 2048 {
+                return Err(invalid("7z PPMd memory size is too small", offset));
+            }
+            if u64::from(memory_size) > limits.max_dictionary_size {
+                return Err(limit_error(
+                    "7z PPMd memory size",
+                    limits.max_dictionary_size,
+                    offset,
+                ));
+            }
+            Ok(())
+        }
         SevenZMethod::Delta => {
             if props.len() == 1 {
                 Ok(())

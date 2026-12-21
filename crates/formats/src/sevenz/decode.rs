@@ -258,6 +258,45 @@ fn decode_coder(
                 )
             })?
         }
+        SevenZMethod::Ppmd => {
+            let order = u32::from(coder.props[0]);
+            let memory_size = u32::from_le_bytes([
+                coder.props[1],
+                coder.props[2],
+                coder.props[3],
+                coder.props[4],
+            ]);
+            let mut decoder = ppmd_rust::Ppmd7Decoder::new(&current[..], order, memory_size)
+                .map_err(|error| {
+                    FormatError::new(
+                        FormatErrorKind::InvalidData(format!("invalid 7z PPMd stream: {error}")),
+                        None,
+                        None,
+                    )
+                })?;
+            let length = usize::try_from(expected).map_err(|_| {
+                FormatError::new(
+                    FormatErrorKind::InvalidData("7z PPMd output size does not fit".to_owned()),
+                    None,
+                    None,
+                )
+            })?;
+            let mut output = vec![0u8; length];
+            std::io::Read::read_exact(&mut decoder, &mut output).map_err(|error| {
+                FormatError::new(
+                    FormatErrorKind::InvalidData(format!("invalid 7z PPMd stream: {error}")),
+                    None,
+                    None,
+                )
+            })?;
+            if !decoder.is_finished_ok() {
+                return Err(invalid_data(
+                    "7z PPMd range coder did not finish cleanly",
+                    None,
+                ));
+            }
+            output
+        }
         SevenZMethod::Delta => {
             let distance = usize::from(coder.props[0]) + 1;
             let mut data = current;

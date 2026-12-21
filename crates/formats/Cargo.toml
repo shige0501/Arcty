@@ -16,3 +16,4 @@ workspace = true
 
 [dependencies]
 arcty-codecs = { path = "../codecs", default-features = false }
+ppmd-rust = "1.6.0"

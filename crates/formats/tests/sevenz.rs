@@ -1067,3 +1067,26 @@ fn corrupt_bcj2_fixture_never_panics() {
         }
     }
 }
+
+#[test]
+fn decodes_7z_ppmd_folder() {
+    let expected_binary: Vec<u8> = (0..2000usize)
+        .map(|i| ((i * 37 + 11) & 255) as u8)
+        .collect();
+    let expected_repeat = b"arcty 7z ppmd fixture line\n".repeat(300);
+    let bytes = fixture("ppmd.7z");
+    let input = BytesInput::new(bytes.clone());
+    let archive = open(bytes);
+    assert_eq!(archive.len(), 2);
+    assert_eq!(archive.entries()[0].method, Some(SevenZMethod::Ppmd));
+    assert_eq!(archive.entries()[1].method, Some(SevenZMethod::Ppmd));
+    assert_eq!(
+        archive.read_entry(&input, EntryId(0)).unwrap(),
+        expected_binary
+    );
+    assert_eq!(
+        archive.read_entry(&input, EntryId(1)).unwrap(),
+        expected_repeat
+    );
+    assert_eq!(archive.decode_folder(&input, 0).unwrap().len(), 10_100);
+}

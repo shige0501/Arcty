@@ -87,6 +87,14 @@ PY
 7zz a -t7z -m0=BCJ2 -m1=LZMA2 -mhc=off -bd -y bcj2.7z code.bin
 ```
 
+`ppmd.7z` was generated with 7-Zip 25.01 (`/tmp/7zz-25.01/7zz`) from
+`repeat.txt` (8100 bytes: `"arcty 7z ppmd fixture line\n"` repeated 300 times)
+and `binary.bin` (2000 bytes: `(i * 37 + 11) & 0xff` for `i` in `0..2000`):
+
+```sh
+7zz a -t7z -m0=PPMd ppmd.7z repeat.txt binary.bin
+```
+
 Notes:
 
 - `-mhc=off` writes a plain `kHeader`; `-mhc=on` writes `kEncodedHeader` with
@@ -121,5 +129,6 @@ d0219028e7ab19eadf1aa473529792f61d6b327eeaa359f8ec37ebe90768979b  sevenz/lzma2_r
 7f7a538e3de07b71e84ef3a114e695d11467726cc21d87eda45023fb4dde54b8  sevenz/lzma2_solid.7z
 af7d4cfc61476fc4c9119221153f4c5c059e85c7761dd9f72cb4263481a4f9af  sevenz/lzma2_unencoded.7z
 51bb7ae1c193c4accb02e946bf5d351cfad0b0ab009d86fd00632c443dfe9d45  sevenz/split_first_volume.7z.001
+ae6d165143f95e80bcc136f4e75e5c4f566777438c3f4597b7d60f38c02cbed7  sevenz/ppmd.7z
 c52a6bd2e368088011fc8083d187449948cd3c1da515abc019a12f817b06d493  sevenz_payload/random.bin
 ```

@@ -134,6 +134,8 @@ pub enum SevenZMethod {
     BcjIa64,
     /// Method ID `03`: delta filter with a one-byte distance property.
     Delta,
+    /// Method ID `03 04 01`: PPMd variant H.
+    Ppmd,
     /// Method ID `04 02 02`: bzip2.
     Bzip2,
     /// Method ID `04 01 08`: raw Deflate.
@@ -156,6 +158,7 @@ impl SevenZMethod {
             Self::BcjSparc => "bcj-sparc",
             Self::BcjIa64 => "bcj-ia64",
             Self::Delta => "delta",
+            Self::Ppmd => "ppmd",
             Self::Bzip2 => "bzip2",
             Self::Deflate => "deflate",
             Self::Zstd => "zstd",

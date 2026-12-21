@@ -23,6 +23,7 @@ license text.
 | objc2 | 0.6.5 | MIT |
 | objc2-encode | 4.1.0 | MIT |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
+| ppmd-rust | 1.6.0 | CC0-1.0 OR MIT-0 |
 | rar-reader | 0.1.0 | BSD-2-Clause |
 | ruzstd | 0.9.1（`vendor/ruzstd` にローカルパッチ版） | MIT |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
@@ -100,3 +101,11 @@ IMPLIED WARRANTIES ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE
 FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
 DAMAGES ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE.
 ```
+
+
+## ppmd-rust
+
+7z PPMd variant H folders are decoded with `ppmd-rust` 1.6.0 (pure Rust,
+`#![forbid(unsafe_code)]`, MSRV 1.82). It is a port of the public-domain PPMd
+code by Igor Pavlov / Dmitry Shkarin and is licensed under CC0-1.0 or MIT-0,
+at the user's option.

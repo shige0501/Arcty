@@ -55,6 +55,7 @@ pub(super) fn parse_folder(
             [0x03, 0x03, 0x08, 0x05] => SevenZMethod::BcjSparc,
             [0x03, 0x03, 0x04, 0x01] => SevenZMethod::BcjIa64,
             [0x03] => SevenZMethod::Delta,
+            [0x03, 0x04, 0x01] => SevenZMethod::Ppmd,
             [0x04, 0x02, 0x02] => SevenZMethod::Bzip2,
             [0x04, 0x01, 0x08] => SevenZMethod::Deflate,
             [0x04, 0xF7, 0x11, 0x01] => SevenZMethod::Zstd,

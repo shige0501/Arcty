@@ -1896,3 +1896,33 @@ fn extract_deb_data_gzip_member_streams_beyond_normalized_limit() {
     assert!(extract.status.success(), "{}", stderr(&extract));
     assert_eq!(fs::read(out.join("big.txt")).unwrap(), payload);
 }
+
+#[test]
+fn extract_7z_ppmd_member() {
+    let temp = TestDir::new("sevenz-ppmd");
+    let archive =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/sevenz/ppmd.7z");
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: 7z"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&out)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    let expected_binary: Vec<u8> = (0..2000usize)
+        .map(|i| ((i * 37 + 11) & 255) as u8)
+        .collect();
+    assert_eq!(fs::read(out.join("binary.bin")).unwrap(), expected_binary);
+    assert_eq!(
+        fs::read(out.join("repeat.txt")).unwrap(),
+        b"arcty 7z ppmd fixture line\n".repeat(300)
+    );
+}

@@ -142,3 +142,23 @@ fn reader_streaming_matches_slice_for_frames_and_dictionary() {
     .unwrap();
     assert_eq!(concatenated, b"first zstd frame\nsecond zstd frame\n");
 }
+
+#[test]
+fn malformed_reader_zstd_inputs_never_panic() {
+    use arcty_codecs::zstd::decompress_zstd_reader_to_sink;
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dict = std::fs::read(base.join("dict")).unwrap();
+    let good = std::fs::read(base.join("dict_payload.zst")).unwrap();
+    for length in 0..good.len() {
+        let _ = decompress_zstd_reader_to_sink(&good[..length], 4096, Some(&dict), &mut |_| Ok(()));
+        let _ = decompress_zstd_reader_to_sink(&good[..length], 4096, None, &mut |_| Ok(()));
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            let _ =
+                decompress_zstd_reader_to_sink(&mutated[..], 4096, Some(&dict), &mut |_| Ok(()));
+        }
+    }
+}

@@ -58,3 +58,26 @@ fn reader_streaming_matches_slice_for_known_and_unknown_size() {
     assert_eq!(got_known, known);
     assert_eq!(got_known, expected);
 }
+
+#[test]
+fn malformed_reader_lzma_inputs_never_panic() {
+    use arcty_codecs::lzma::{
+        decompress_lzma_reader, decompress_lzma_unknown_size_reader, LzmaLimits,
+    };
+    let bytes = decode("5d 00 00 80 00 ff ff ff ff ff ff ff ff 00 34 19 49 ee 8d e9 14 8a 6a a5 d6 b6 a5 f3 27 58 28 b8 bb c7 75 2a 68 2e 63 ff ff ef 39 80 00");
+    let props = &bytes[..5];
+    let body = &bytes[13..];
+    let limits = LzmaLimits::default();
+    for length in 0..body.len() {
+        let _ = decompress_lzma_unknown_size_reader(&body[..length], props, limits);
+        let _ = decompress_lzma_reader(&body[..length], props, 360, limits);
+    }
+    for index in 0..body.len().min(16) {
+        for bit in 0..8u8 {
+            let mut mutated = body.to_vec();
+            mutated[index] ^= 1 << bit;
+            let _ = decompress_lzma_unknown_size_reader(&mutated[..], props, limits);
+            let _ = decompress_lzma_reader(&mutated[..], props, 360, limits);
+        }
+    }
+}

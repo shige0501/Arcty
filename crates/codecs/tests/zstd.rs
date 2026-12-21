@@ -92,3 +92,53 @@ fn malformed_dictionary_compressed_zstd_never_panics() {
         }
     }
 }
+
+#[test]
+fn reader_streaming_matches_slice_for_frames_and_dictionary() {
+    use arcty_codecs::zstd::decompress_zstd_reader_to_sink;
+    use std::io::Read;
+    struct Chunked<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(5).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dict = std::fs::read(base.join("dict")).unwrap();
+    let good = std::fs::read(base.join("dict_payload.zst")).unwrap();
+    let mut output = Vec::new();
+    decompress_zstd_reader_to_sink(
+        Chunked {
+            data: &good,
+            pos: 0,
+        },
+        4096,
+        Some(&dict),
+        &mut |chunk| {
+            output.extend_from_slice(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        output,
+        b"dictionary payload from zstd with dictionary\n".repeat(20)
+    );
+    let two = decode("28 b5 2f fd 04 58 89 00 00 66 69 72 73 74 20 7a 73 74 64 20 66 72 61 6d 65 0a 91 63 4d b1 28 b5 2f fd 04 58 91 00 00 73 65 63 6f 6e 64 20 7a 73 74 64 20 66 72 61 6d 65 0a f9 f6 f8 e7");
+    let mut concatenated = Vec::new();
+    decompress_zstd_reader_to_sink(Chunked { data: &two, pos: 0 }, 1024, None, &mut |chunk| {
+        concatenated.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(concatenated, b"first zstd frame\nsecond zstd frame\n");
+}

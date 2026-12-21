@@ -253,6 +253,103 @@ pub fn decompress_zstd_with_dictionary_to_sink(
     Ok(total)
 }
 
+struct PeekReader<R: Read> {
+    prefix: Vec<u8>,
+    prefix_pos: usize,
+    reader: R,
+}
+
+impl<R: Read> PeekReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            prefix: Vec::new(),
+            prefix_pos: 0,
+            reader,
+        }
+    }
+
+    fn push_back(&mut self, byte: u8) {
+        self.prefix.clear();
+        self.prefix.push(byte);
+        self.prefix_pos = 0;
+    }
+}
+
+impl<R: Read> Read for PeekReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.prefix_pos < self.prefix.len() {
+            let available = self.prefix.len() - self.prefix_pos;
+            let count = available.min(buf.len());
+            buf[..count].copy_from_slice(&self.prefix[self.prefix_pos..self.prefix_pos + count]);
+            self.prefix_pos += count;
+            return Ok(count);
+        }
+        self.reader.read(buf)
+    }
+}
+
+/// Decode Zstandard frames from a `Read` source without retaining the
+/// compressed input. Frame boundaries, dictionary handling and the output
+/// limit match the slice-based decoder.
+pub fn decompress_zstd_reader_to_sink<R: Read>(
+    reader: R,
+    max_output: u64,
+    dictionary: Option<&[u8]>,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, ZstdError> {
+    let mut source = PeekReader::new(reader);
+    let mut total = 0u64;
+    let mut frames = 0usize;
+    loop {
+        let mut first = [0u8; 1];
+        let count = loop {
+            match source.read(&mut first) {
+                Ok(count) => break count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(ZstdError::Decode(error.to_string())),
+            }
+        };
+        if count == 0 {
+            if frames == 0 {
+                return Err(ZstdError::Decode("empty input".to_owned()));
+            }
+            return Ok(total);
+        }
+        source.push_back(first[0]);
+        let mut frame = ruzstd::decoding::FrameDecoder::new();
+        frame.set_max_window_size(MAX_ZSTD_WINDOW);
+        if let Some(raw) = dictionary {
+            let dict = ruzstd::decoding::Dictionary::decode_dict(raw)
+                .map_err(|error| ZstdError::Decode(format!("dictionary: {error}")))?;
+            frame
+                .add_dict(dict)
+                .map_err(|error| ZstdError::Decode(format!("dictionary: {error}")))?;
+        }
+        let mut decoder =
+            ruzstd::decoding::StreamingDecoder::new_with_decoder(&mut source, &mut frame)
+                .map_err(|error| ZstdError::Decode(error.to_string()))?;
+        let mut buffer = [0u8; 65_536];
+        loop {
+            let read = decoder
+                .read(&mut buffer)
+                .map_err(|error| ZstdError::Decode(error.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            let next = total
+                .checked_add(read as u64)
+                .filter(|&end| end <= max_output)
+                .ok_or(ZstdError::OutputLimitExceeded {
+                    limit: max_output,
+                    produced: total,
+                })?;
+            sink(&buffer[..read]).map_err(ZstdError::Sink)?;
+            total = next;
+        }
+        frames += 1;
+    }
+}
+
 /// Decode Zstandard data into memory, bounded by `max_output`.
 pub fn decompress_zstd(input: &[u8], max_output: u64) -> Result<Vec<u8>, ZstdError> {
     let mut output = Vec::new();

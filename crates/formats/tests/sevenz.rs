@@ -1090,3 +1090,19 @@ fn decodes_7z_ppmd_folder() {
     );
     assert_eq!(archive.decode_folder(&input, 0).unwrap().len(), 10_100);
 }
+
+#[test]
+fn malformed_ppmd_7z_inputs_never_panic() {
+    let good = fixture("ppmd.7z");
+    let limits = SevenZLimits::default();
+    for cut in 0..good.len() {
+        let _ = open_with(good[..cut].to_vec(), &limits);
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = open_with(mutated, &limits);
+        }
+    }
+}

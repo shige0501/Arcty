@@ -2615,3 +2615,31 @@ fn supports_multi_volume_rar_sets_across_parts() {
     let reversed = [paths[1].clone(), paths[0].clone()];
     assert!(Archive::open_rar_files(&reversed, &arcty_formats::IndexLimits::default()).is_err());
 }
+
+#[test]
+fn malformed_multi_volume_rar_parts_never_panic() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar");
+    let p1 = fs::read(base.join("rar5_multi.part1.rar")).unwrap();
+    let p2 = fs::read(base.join("rar5_multi.part2.rar")).unwrap();
+    let limits = arcty_formats::IndexLimits::default();
+    for cut in 0..p1.len() {
+        let _ = Archive::open_rar_parts(&[p1[..cut].to_vec(), p2.clone()], &limits);
+    }
+    for cut in 0..p2.len() {
+        let _ = Archive::open_rar_parts(&[p1.clone(), p2[..cut].to_vec()], &limits);
+    }
+    for index in 0..p1.len().min(64) {
+        for bit in 0..8u8 {
+            let mut mutated = p1.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_rar_parts(&[mutated, p2.clone()], &limits);
+        }
+    }
+    for index in 0..p2.len().min(64) {
+        for bit in 0..8u8 {
+            let mut mutated = p2.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_rar_parts(&[p1.clone(), mutated], &limits);
+        }
+    }
+}

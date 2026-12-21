@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use arcty_codecs::crc32::Crc32;
-use arcty_codecs::zstd::decompress_zstd_to_sink;
+use arcty_codecs::zstd::decompress_zstd_with_dictionary_to_sink;
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
     EntryId, EntryKind, IndexLimits, UnicodePathState,
@@ -24,6 +24,7 @@ pub(crate) fn open_zstd_spooled(
     path_hint: Option<&Path>,
     limits: &IndexLimits,
     stage: ErrorStage,
+    dictionary: Option<&[u8]>,
 ) -> Result<crate::archive::Archive, ArchiveError> {
     let compressed = super::read_all_bounded(input, limits, stage)?;
     let (mut spool_file, spool_path) = spool::create_spool()
@@ -38,7 +39,9 @@ pub(crate) fn open_zstd_spooled(
             spool_crc.update(bytes);
             Ok(())
         };
-        if let Err(error) = decompress_zstd_to_sink(&compressed, u64::MAX, &mut sink) {
+        if let Err(error) =
+            decompress_zstd_with_dictionary_to_sink(&compressed, u64::MAX, dictionary, &mut sink)
+        {
             spool::discard_spool(spool_file, &spool_path);
             return Err(format_data(stage, format!("Zstandard: {error}")));
         }

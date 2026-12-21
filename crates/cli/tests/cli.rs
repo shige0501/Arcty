@@ -1305,3 +1305,36 @@ fn extract_deb_data_zst_member() {
     assert!(extract.status.success(), "{}", stderr(&extract));
     assert_eq!(fs::read(out.join("z.txt")).unwrap(), b"hello zstd tar\n");
 }
+
+#[test]
+fn extract_and_probe_zstd_with_dictionary_option() {
+    let temp = TestDir::new("zstd-dict");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dict = temp.path().join("dict");
+    let archive = temp.path().join("dict_payload.zst");
+    fs::copy(base.join("dict"), &dict).unwrap();
+    fs::copy(base.join("dict_payload.zst"), &archive).unwrap();
+    let probe = Command::new(binary())
+        .args(["probe", "--zstd-dict"])
+        .arg(&dict)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: zst"));
+    assert!(stdout(&probe).contains("entries: 1"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--zstd-dict"])
+        .arg(&dict)
+        .arg("-o")
+        .arg(&out)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("dict_payload")).unwrap(),
+        b"dictionary payload from zstd with dictionary\n".repeat(20)
+    );
+}

@@ -87,7 +87,7 @@ impl ArchiveError {
         }
     }
 
-    pub(crate) fn io(stage: ErrorStage, message: String) -> Self {
+    pub fn io(stage: ErrorStage, message: String) -> Self {
         Self {
             stage,
             entry: None,

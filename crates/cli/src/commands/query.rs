@@ -10,7 +10,7 @@ use crate::args::Options;
 use crate::progress::ProgressDisplay;
 
 pub(crate) fn probe(archive_path: &std::path::Path, options: &Options) -> u8 {
-    if options.deb_data || options.deb_control {
+    if options.deb_data || options.deb_control || options.zstd_dict.is_some() {
         return match open_archive(archive_path, options) {
             Ok(archive) => {
                 println!("format: {}", archive.format());

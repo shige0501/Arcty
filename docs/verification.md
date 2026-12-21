@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（108 件）
+### codecs（109 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（86 件。archive 62、CLI 24）
+### archive / CLI（87 件。archive 62、CLI 25）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **347 件**（codecs 108、formats 112、extract 41、archive 62、CLI 24）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **349 件**（codecs 109、formats 112、extract 41、archive 62、CLI 25）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 347 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 349 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 347 件成功（2026-12-21、RAR4/CAB/LZ4/Zstd 追加後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 RAR4/CAB/LZ4/Zstd 追加後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 RAR4/CAB/LZ4/Zstd 追加後再確認） |
@@ -171,7 +171,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate に加え、方法 12 (bzip2) / 14 (LZMA) / 93 (Zstd) / 95 (XZ) を復号する。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、その他の方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
 - RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）、および RAR4 の平文ヘッダー一覧（SFX プレフィックス検出含む）と Store（method 0x30）まで。RAR5 圧縮方式 1〜5、RAR4 圧縮、暗号化、ソリッド、複数ボリュームの結合は未実装。7z は Copy/LZMA/LZMA2/bzip2/Deflate/Zstd・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
 - 非 ZIP 形式は GZIP / LZ4 / XZ / bzip2 / Zstandard / Unix compress / legacy LZMA をディスクスプールへ復号し、TAR/CPIO を遅延索引化する。圧縮入力自体は多くの形式で `read_all_bounded` によりメモリへ読み込む経路が残り、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は保証しない。7z の遅延スプールはフォルダー単位で復号する。
-- `.cab`（非圧縮・MSZIP・単一キャビネット）、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.xz` / `.bz2` / `.zst` 単体、`.Z` は実装済み。CAB の LZX/Quantum・複数キャビネット、Zstandard 辞書・並列、`.iso` / `.wim` / `.dmg` は未実装。
+- `.cab`（非圧縮・MSZIP・単一キャビネット）、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.xz` / `.bz2` / `.zst` 単体、`.Z` は実装済み。CAB の LZX/Quantum・複数キャビネット、Zstandard の並列ブロック復号、`.iso` / `.wim` / `.dmg` は未実装。Zstandard 辞書は `--zstd-dict <FILE>` で対応。
 - `.deb` は既定で ar メンバーを一覧・選択展開し、`--deb-data` / `--deb-control` 指定時のみ `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を遅延 TAR 索引化する。`.cpio` は newc/crc/odc/binary と `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` の複合展開に対応。LZ4 は通常フレームの独立ブロック並列と legacy の linked 複数ブロックに対応し、プリセット辞書 ID は拒否する。
 - 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
 - `ProgressEvent` と CLI の 100ms スロットリング表示は実装済み（`verify` / `extract`、非TTYでは抑止）。セッションの `close` 中 Busy 状態、並列デコード中の進捗表示、複数項目にまたがるジョブの Quint モデルは未実装。
@@ -231,6 +231,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **Zstandard `.zst` / `.tar.zst` / `.cpio.zst` 対応（タスク9）**: pure Rust `ruzstd` 0.9.1（MIT、MSRV 1.87）を `arcty-codecs` の依存に追加し、`decompress_zstd_to_sink` で 64MiB ウィンドウ上限付き・出力上限付きのストリーミング復号を実装。`.zst` はスプール単一ファイル、`.tar.zst` は遅延 TAR、`.cpio.zst` は遅延 CPIO として扱う。`zstd --check` 生成の参照ベクターで content 一致・出力上限・切り詰めを検証し、facade で3形態を確認。
 - **Zstandard の ZIP / 7z / `.deb` 接続（タスク9/10）**: ZIP 方法 93 (`CompressionMethod::Zstd`) を展開エンジンで復号、7z コーダー `04 f7 11 01` を `SevenZMethod::Zstd` として受理、`.deb` の `data.tar.zst` / `control.tar.zst` を `open_deb_member` で復号する。手組み ZIP・py7zr 生成 7z・CLI の `.deb` zst テストを追加。
 - **Zstandard 連結フレーム（タスク9）**: `decompress_zstd_to_sink` が `StreamingDecoder::into_parts` の残りスライスを次フレームへ渡し、連結された複数 Zstd フレームを順に出力するよう対応。2フレーム連結参照ベクターで内容一致を確認。
+- **Zstandard 辞書対応（タスク9）**: `decompress_zstd_with_dictionary_to_sink` で `ruzstd::Dictionary` をフレーム初期化前に `FrameDecoder::add_dict` へ登録。`--zstd-dict <FILE>` を CLI の open / probe / batch 経路へ接続し、`Archive::open_file_with_zstd_dictionary` / `probe_file_with_zstd_dictionary` を追加。`zstd --train` 生成辞書と `-D` 圧縮参照データで codec と CLI 抽出・probe を確認。
 - **LZ4 legacy 複数ブロックの linked 履歴（タスク9）**: legacy フレームのブロックを独立履歴ではなく同一フレームの履歴を共有して復号するよう修正（一括経路は `decode_block` に frame_start、sink 経路は `decode_block_stream(..., false, ...)`）。`lz4 -l -B4` 生成の複数ブロック legacy 参照フレームで一括・sink 両経路の一致を確認。
 - **CAB ディレクトリ属性（タスク9）**: CFFILE の attribs に 0x10 が立つ場合は `EntryKind::Directory` として分類し、通常ファイルと区別する。既存の plain.cab / mszip.cab テスト通過。
 - **RAR4 Store 対応（タスク10）**: `open_rar4` で RAR4 の平文ヘッダー（CRC16 検証）を解析し、method 0x30 の Store 項目を入力の遅延範囲として公開する。圧縮項目は `CompressionMethod::Rar(method)` で計画時に拒否、暗号化・分割・ソリッド・複数ボリュームは明示エラー。既存の `rar4_store.rar` フィクスチャで probe / extract（hello.txt）を確認。

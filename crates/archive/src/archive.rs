@@ -304,7 +304,7 @@ impl Archive {
         input: &dyn ArchiveInput,
         limits: &IndexLimits,
     ) -> Result<ProbeReport, ArchiveError> {
-        probe_input(input, None, limits, ErrorStage::Probe)
+        probe_input(input, None, limits, ErrorStage::Probe, None)
     }
 
     pub fn probe_bytes(bytes: &[u8]) -> Result<ProbeReport, ArchiveError> {
@@ -323,7 +323,25 @@ impl Archive {
         let path = path.as_ref();
         let input = FileInput::open(path)
             .map_err(|error| ArchiveError::io(ErrorStage::Probe, error.to_string()))?;
-        probe_input(&input, Some(path), limits, ErrorStage::Probe)
+        probe_input(&input, Some(path), limits, ErrorStage::Probe, None)
+    }
+
+    /// Probe a file-backed archive with an optional Zstandard dictionary.
+    pub fn probe_file_with_zstd_dictionary(
+        path: impl AsRef<Path>,
+        limits: &IndexLimits,
+        dictionary: &[u8],
+    ) -> Result<ProbeReport, ArchiveError> {
+        let path = path.as_ref();
+        let input = FileInput::open(path)
+            .map_err(|error| ArchiveError::io(ErrorStage::Probe, error.to_string()))?;
+        probe_input(
+            &input,
+            Some(path),
+            limits,
+            ErrorStage::Probe,
+            Some(dictionary),
+        )
     }
 
     pub fn open_bytes(bytes: impl Into<Vec<u8>>) -> Result<Self, ArchiveError> {
@@ -348,7 +366,25 @@ impl Archive {
         let path = path.as_ref();
         let input = FileInput::open(path)
             .map_err(|error| ArchiveError::io(ErrorStage::Open, error.to_string()))?;
-        Self::from_input_with_path(Arc::new(input), Some(path), limits, ErrorStage::Open)
+        Self::from_input_with_path_dict(Arc::new(input), Some(path), limits, ErrorStage::Open, None)
+    }
+
+    /// Open a file-backed archive with an optional Zstandard dictionary.
+    pub fn open_file_with_zstd_dictionary(
+        path: impl AsRef<Path>,
+        limits: &IndexLimits,
+        dictionary: &[u8],
+    ) -> Result<Self, ArchiveError> {
+        let path = path.as_ref();
+        let input = FileInput::open(path)
+            .map_err(|error| ArchiveError::io(ErrorStage::Open, error.to_string()))?;
+        Self::from_input_with_path_dict(
+            Arc::new(input),
+            Some(path),
+            limits,
+            ErrorStage::Open,
+            Some(dictionary),
+        )
     }
 
     /// Build a session from any repeatable input adapter.
@@ -356,14 +392,15 @@ impl Archive {
         input: Arc<dyn ArchiveInput>,
         limits: &IndexLimits,
     ) -> Result<Self, ArchiveError> {
-        Self::from_input_with_path(input, None, limits, ErrorStage::Open)
+        Self::from_input_with_path_dict(input, None, limits, ErrorStage::Open, None)
     }
 
-    fn from_input_with_path(
+    fn from_input_with_path_dict(
         input: Arc<dyn ArchiveInput>,
         path_hint: Option<&Path>,
         limits: &IndexLimits,
         stage: ErrorStage,
+        zstd_dictionary: Option<&[u8]>,
     ) -> Result<Self, ArchiveError> {
         let prefix = adapters::read_prefix(&*input, 16, stage)?;
         if adapters::looks_like_zip(&prefix) {
@@ -444,7 +481,13 @@ impl Archive {
             return adapters::cab::open_cab_spooled(&*input, path_hint, limits, stage);
         }
         if adapters::zstd::looks_like_zstd(&prefix) {
-            return adapters::zstd::open_zstd_spooled(&*input, path_hint, limits, stage);
+            return adapters::zstd::open_zstd_spooled(
+                &*input,
+                path_hint,
+                limits,
+                stage,
+                zstd_dictionary,
+            );
         }
         if adapters::xz::looks_like_xz(&prefix) {
             return adapters::xz::open_xz_spooled(&*input, path_hint, limits, stage);
@@ -708,6 +751,7 @@ fn probe_input(
     path_hint: Option<&Path>,
     limits: &IndexLimits,
     stage: ErrorStage,
+    zstd_dictionary: Option<&[u8]>,
 ) -> Result<ProbeReport, ArchiveError> {
     let prefix = adapters::read_prefix(input, 32, stage)?;
     if adapters::looks_like_zip(&prefix) {
@@ -819,7 +863,8 @@ fn probe_input(
         });
     }
     if adapters::zstd::looks_like_zstd(&prefix) {
-        let archive = adapters::zstd::open_zstd_spooled(input, path_hint, limits, stage)?;
+        let archive =
+            adapters::zstd::open_zstd_spooled(input, path_hint, limits, stage, zstd_dictionary)?;
         return Ok(ProbeReport {
             format: archive.format,
             entry_count: archive.index.len(),

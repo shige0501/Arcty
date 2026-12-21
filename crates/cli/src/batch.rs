@@ -292,7 +292,9 @@ fn format_verify(report: &arcty_archive::VerificationReport) -> (String, bool) {
 fn run_one(command: Command, item: &BatchItem, options: &Options) -> BatchOutcome {
     let limits = index_limits(options);
     match command {
-        Command::Probe if options.deb_data || options.deb_control => {
+        Command::Probe
+            if options.deb_data || options.deb_control || options.zstd_dict.is_some() =>
+        {
             match crate::commands::open_archive(&item.path, options) {
                 Ok(archive) => {
                     let mut out = format!(

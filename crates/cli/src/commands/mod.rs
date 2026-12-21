@@ -19,7 +19,20 @@ pub(crate) fn open_archive(
     options: &Options,
 ) -> Result<Archive, ArchiveError> {
     let limits = index_limits(options);
-    let archive = Archive::open_file_with_index_limits(path, &limits)?;
+    let archive = if let Some(dict_path) = &options.zstd_dict {
+        let dictionary = std::fs::read(dict_path).map_err(|error| {
+            ArchiveError::io(
+                arcty_archive::ErrorStage::Open,
+                format!(
+                    "could not read Zstandard dictionary {}: {error}",
+                    dict_path.display()
+                ),
+            )
+        })?;
+        Archive::open_file_with_zstd_dictionary(path, &limits, &dictionary)?
+    } else {
+        Archive::open_file_with_index_limits(path, &limits)?
+    };
     if options.deb_data {
         archive.open_deb_data(&limits)
     } else if options.deb_control {

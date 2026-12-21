@@ -61,3 +61,16 @@ fn decodes_concatenated_zstd_frames() {
         b"first zstd frame\nsecond zstd frame\n"
     );
 }
+
+#[test]
+fn decodes_zstd_with_dictionary_and_requires_it() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dict = std::fs::read(base.join("dict")).unwrap();
+    let compressed = std::fs::read(base.join("dict_payload.zst")).unwrap();
+    let expected = b"dictionary payload from zstd with dictionary\n".repeat(20);
+    assert_eq!(
+        arcty_codecs::zstd::decompress_zstd_with_dictionary(&compressed, 4096, &dict).unwrap(),
+        expected
+    );
+    assert!(decompress_zstd(&compressed, 4096).is_err());
+}

@@ -103,6 +103,7 @@ pub(crate) struct Options {
     pub(crate) jobs: usize,
     pub(crate) deb_data: bool,
     pub(crate) deb_control: bool,
+    pub(crate) zstd_dict: Option<PathBuf>,
 }
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -121,6 +122,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         jobs: 0,
         deb_data: false,
         deb_control: false,
+        zstd_dict: None,
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -210,6 +212,12 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
             }
             Some("--deb-control") => {
                 options.deb_control = true;
+            }
+            Some("--zstd-dict") => {
+                let value = args
+                    .next()
+                    .ok_or("--zstd-dict requires a dictionary file")?;
+                options.zstd_dict = Some(PathBuf::from(value));
             }
             Some("--jobs") => {
                 let value = args.next().ok_or("--jobs requires a number")?;

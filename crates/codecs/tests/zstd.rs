@@ -246,3 +246,29 @@ fn decodes_raw_content_dictionary_frames_slice_reader_and_concatenated() {
     expected_double.extend_from_slice(&expected);
     assert_eq!(doubled, expected_double);
 }
+
+#[test]
+fn corrupt_raw_dictionary_frames_never_panic() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dictionary = std::fs::read(base.join("raw_dict")).unwrap();
+    let good = std::fs::read(base.join("raw_dict_payload.zst")).unwrap();
+    let limit = 7022u64;
+    for length in 0..good.len() {
+        let _ = arcty_codecs::zstd::decompress_zstd_with_dictionary(
+            &good[..length],
+            limit,
+            &dictionary,
+        );
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            if let Ok(output) =
+                arcty_codecs::zstd::decompress_zstd_with_dictionary(&mutated, limit, &dictionary)
+            {
+                assert!(output.len() as u64 <= limit);
+            }
+        }
+    }
+}

@@ -616,3 +616,40 @@ fn lz5_decodes_run_bitmaps_literals_prefilled_history_and_errors() {
     );
     assert_eq!(decode_lz5(&literals, 0, 0).unwrap(), b"");
 }
+
+#[test]
+fn corrupt_legacy_lha_streams_never_panic() {
+    let lh4 = literal_stream(LH5_OFFSET_BITS, b"lh4 mutation resilience");
+    let cases: [(&[u8], u64); 4] = [
+        (&[160, 208, 168, 111, 222, 96], 8),
+        (&[255, 65, 66, 67, 68, 69, 70, 71, 72], 8),
+        (&lh4, 23),
+        (&[0, 0x4D, 0x34, 0xFF, 0x01], 16),
+    ];
+    for (index, (stream, size)) in cases.iter().enumerate() {
+        let decode_case = |data: &[u8]| match index {
+            0 => {
+                let _ = decode_lzs(data, *size, 4096);
+            }
+            1 => {
+                let _ = decode_lz5(data, *size, 4096);
+            }
+            2 => {
+                let _ = decode_lh4(data, *size, 4096);
+            }
+            _ => {
+                let _ = decode_lz5(data, *size, 4096);
+            }
+        };
+        for prefix in 0..stream.len() {
+            decode_case(&stream[..prefix]);
+        }
+        for byte in 0..stream.len() {
+            for bit in 0..8u8 {
+                let mut mutated = stream.to_vec();
+                mutated[byte] ^= 1 << bit;
+                decode_case(&mutated);
+            }
+        }
+    }
+}

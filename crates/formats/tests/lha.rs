@@ -1787,3 +1787,29 @@ fn legacy_lzs_lz5_and_lh4_entries_decode_from_synthetic_level0_archives() {
     );
     assert!(!LhaMethod::from_id(*b"-lh2-").is_supported());
 }
+
+#[test]
+fn corrupt_lh1_fixture_streams_never_panic() {
+    let bytes = include_bytes!("fixtures/lha/level2_lh1.lzh");
+    let archive = parse(bytes);
+    let entry = archive
+        .entries()
+        .iter()
+        .find(|entry| entry.method == LhaMethod::Lh1)
+        .unwrap();
+    let compressed = slice(bytes, entry.data_range).to_vec();
+    for prefix in 0..compressed.len() {
+        let _ = arcty_codecs::lha::decode_lh1(&compressed[..prefix], entry.original_size, u64::MAX);
+    }
+    for index in 0..compressed.len() {
+        for bit in 0..8u8 {
+            let mut mutated = compressed.clone();
+            mutated[index] ^= 1 << bit;
+            if let Ok(output) =
+                arcty_codecs::lha::decode_lh1(&mutated, entry.original_size, u64::MAX)
+            {
+                assert_eq!(output.len() as u64, entry.original_size);
+            }
+        }
+    }
+}

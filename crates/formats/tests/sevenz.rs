@@ -1044,3 +1044,26 @@ fn decodes_7z_bcj2_folder_with_four_input_streams() {
         })
     ));
 }
+
+#[test]
+fn corrupt_bcj2_fixture_never_panics() {
+    let good = fixture("bcj2.7z");
+    for cut in 0..good.len() {
+        let _ = SevenZArchive::open(
+            &BytesInput::new(good[..cut].to_vec()),
+            &SevenZLimits::default(),
+        );
+    }
+    for index in (0..good.len()).filter(|index| *index < 64 || index % 64 == 0) {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            let input = BytesInput::new(mutated.clone());
+            if let Ok(archive) = SevenZArchive::open(&input, &SevenZLimits::default()) {
+                if let Ok(output) = archive.read_entry(&input, EntryId(0)) {
+                    assert_eq!(output.len(), 48_900);
+                }
+            }
+        }
+    }
+}

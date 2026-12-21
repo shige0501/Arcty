@@ -494,3 +494,32 @@ fn decoder_reset_reuses_history_without_leaking_previous_output() {
     assert_eq!(outcome.produced_output, 23);
     assert_eq!(&output[..23], vec![b'Q'; 23].as_slice());
 }
+
+#[test]
+fn corrupt_and_truncated_streams_never_panic() {
+    let mut literal = BitWriter::new();
+    emit_fixed_header(&mut literal, true);
+    for &byte in b"resilience deflate64 stream" {
+        emit_fixed_symbol(&mut literal, u16::from(byte));
+    }
+    emit_fixed_symbol(&mut literal, 256);
+    let streams = [
+        literal.finish(),
+        literal_and_length285(b'R', 300, 0, 0, 0),
+        dynamic_32_distance_stream(),
+    ];
+    for stream in streams {
+        for prefix in 0..stream.len() {
+            let _ = decompress_deflate64(&stream[..prefix], 200_000);
+        }
+        for index in 0..stream.len() {
+            for bit in 0..8u8 {
+                let mut mutated = stream.clone();
+                mutated[index] ^= 1 << bit;
+                if let Ok(output) = decompress_deflate64(&mutated, 200_000) {
+                    assert!(output.len() <= 200_000);
+                }
+            }
+        }
+    }
+}

@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（140 件）
+### codecs（143 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -38,7 +38,7 @@
 | F10（Zstandard raw content dictionary） | `crates/codecs/tests/zstd.rs` の 9 テストのうち `decodes_raw_content_dictionary_frames_slice_reader_and_concatenated`（zstd 1.6.0 `-D raw_dict` 生成の 7,022 バイト出力をスライス・Read ストリーミング・連結フレーム並列経路で一致、辞書なし・出力上限超過の拒否） |
 | F11（LZMA1 sink streaming） | `crates/codecs/tests/lzma_alone.rs` の `sink_streaming_matches_buffered_decoding_and_propagates_failures`（既知サイズ・未知サイズの `Read`→sink 復号が一括結果と一致、出力上限超過と sink 失敗の伝播を確認） |
 
-### formats（119 件）
+### formats（121 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -87,7 +87,7 @@
 | F11（legacy LZMA1 の deb メンバー streaming） | `cli::extract_deb_data_legacy_lzma_member_streams_to_tar`（`data.tar.lzma` を probe/extract し、1項目の TAR として抽出結果を確認） |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **401 件**（codecs 140、formats 119、extract 41、archive 68、CLI 33）。`--no-default-features` の Store のみビルドでも archive の 59 件が通過し、Deflate/Deflate64/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **406 件**（codecs 143、formats 121、extract 41、archive 68、CLI 33）。`--no-default-features` の Store のみビルドでも archive の 59 件が通過し、Deflate/Deflate64/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -167,8 +167,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 401 件成功 |
-| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 401 件成功（2026-12-21、`.deb` メンバー streaming 対応後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 406 件成功 |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 406 件成功（2026-12-22、破損入力耐性テスト追加後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認、2026-12-21 再確認） |
@@ -280,6 +280,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5/RAR4 の圧縮項目は未対応のまま。GZIP/LZ4/Zstandard/bzip2/Unix compress/legacy LZMA1/XZ の圧縮入力は Read／レンジ読みへ移行したが、legacy LZMA1 と XZ の展開結果は一部メモリ経由が残る。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、複数ホスト・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。
 
+- **新規コーデックの決定的破損入力耐性テスト（タスク12）**: Deflate64 の固定リテラル・最大長マッチ・動的32距離コードストリームの全切り詰めと全単一ビット反転（`corrupt_and_truncated_streams_never_panic`）、旧 LHA の lzs/lz5/lh4 合成ストリームの切り詰め・ビット反転（`corrupt_legacy_lha_streams_never_panic`）、実フィクスチャ `level2_lh1.lzh` の lh1 ストリームの全切り詰め・全ビット反転（`corrupt_lh1_fixture_streams_never_panic`）、raw content dictionary 付き Zstd フレームの全切り詰め・全ビット反転（`corrupt_raw_dictionary_frames_never_panic`）、7-Zip 25.01 の BCJ2 フィクスチャの全先頭切り詰めとヘッダー・パックストリームのサンプルビット反転（`corrupt_bcj2_fixture_never_panics`）を追加し、panic せず出力上限内または明示エラーになることを確認した。
 - **legacy LZMA1 の sink ストリーミングと `.deb` メンバーの直接スプール（タスク1）**: `crates/codecs/src/lzma/mod.rs` の `decode_chunk` を出力抽象 `LzmaOutput` に対して一般化し、既存の `Vec<u8>` 出力に加えて辞書サイズ以下の履歴リング（`StreamingOutput`）へ復号バイトを書き、65,536 バイトごとに sink へ転送する経路を追加した。`decompress_lzma_reader_to_sink`（既知サイズ）と `decompress_lzma_unknown_size_reader_to_sink`（EOS 終端・上限付き）を公開し、展開結果全体をメモリへ保持しない。ZIP 方法14 の `stream_lzma` は圧縮範囲の `RangeReader` から sink へ直接出力・キャンセル・進捗を伝播し、`.lzma` / `.tar.lzma` / `.cpio.lzma` アダプターは復号チャンクを直接ディスクスプールへ書きながら CRC-32 を更新する。`open_deb_member` も `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` / `.lz4` / `.Z` の全メンバーを各コーデックの sink API でスプールへ直接書き込むよう変更し、`.deb` の `data.tar.lzma` 用に `tests/corpus/lzma/deb_data.tar.lzma`（XZ Utils 5.8.5 生成）と CLI テスト `extract_deb_data_legacy_lzma_member_streams_to_tar` を追加した。codecs テストで既知・未知サイズの一括結果一致、出力上限、sink 失敗伝播を確認し、既存の ZIP LZMA / legacy LZMA / `.deb` 全形式 / `.cpio.lzma` テストが通過した。
 - **Zstandard raw content dictionary（タスク9）**: `vendor/ruzstd` に ruzstd 0.9.1（MIT）をローカルパッチ版として格納し、`Dictionary::from_raw_content`（magic なしの履歴バイト列、ID 0、初期 repeat offset `[1,4,8]`）と、フレームヘッダーが辞書 ID を持たない場合に登録済み ID 0 の raw content dictionary を `FrameDecoder` へ適用する処理を追加した。`crates/codecs/src/zstd.rs` は先頭4バイトが標準辞書 magic `0x37 0xA4 0x30 0xEC` なら従来どおり `decode_dict`、それ以外は raw content dictionary として扱い、スライス・Read ストリーミング・連結フレーム並列の全経路で同じ辞書構築を使う。zstd CLI 1.6.0 の `-D raw_dict` で生成した `tests/corpus/zstd/raw_dict_payload.zst`（7,022バイト出力、410バイト）と `raw_dict`（5,180バイト）を追加し、codecs テストでスライス・Read・連結フレームの一致、辞書なしと出力上限超過の拒否、CLI テストで `--zstd-dict` による probe/extract と辞書なし verify の失敗を確認した。標準辞書形式の既存テストと破損辞書拒否テストも通過。単一フレーム内ブロック並列は引き続き未実装。
 - **7z BCJ2 x86 コンバーター（タスク10）**: `crates/codecs/src/bcj2.rs` に BCJ2 の単発デコーダーを追加。4入力（main、CALL、JUMP、range coder）を読み、`0xE8`/`0xE9` と重複マーカー `0x0F 0x8x` を 258 エントリの確率モデルと 32bit レンジデコーダーで判定し、CALL/JUMP ストリームの4バイト絶対アドレスから出力位置に基づく相対オフセットを復元する。宣言出力サイズが main+CALL+JUMP の合計と一致すること、分岐ストリームが4バイト境界であること、切り詰め・不正な RC 先頭/初期コード・出力超過を拒否する。`SevenZMethod::Bcj2` を追加し、7z パーサーを単純な一本鎖から coder ごとの入力ベースを持つ有向非巡回グラフへ一般化して、複数パックストリーム（BCJ2 の main を LZMA2 で圧縮し、CALL/JUMP/range coder を生パックストリームとして格納する構成）と BCJ2 の4入力を処理できるようにした。`decode_folder` は coder 出力を依存関係に沿って再帰復号し、全 coder 出力の合計を予算へ計上し、各パックストリームの CRC-32 と最終フォルダ CRC-32 を検証する。7-Zip 25.01 生成の `tests/corpus/sevenz/bcj2.7z`（合成 x86 CALL/JUMP データ48,900バイト、3,184バイトの書庫）で codecs 3テスト、formats・archive facade・CLI 各1テストを追加し、追加開発時には5段の LZMA2 連鎖を含む 7-Zip 生成アーカイブ（326,000バイト）でも抽出内容の一致を確認した。BCJ2 以外の複雑な多入出力コーダーは未実装。
@@ -287,9 +288,9 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **ZIP 方法 9 / Deflate64（タスク10）**: `crates/codecs/src/deflate64.rs` で raw Deflate64 のストリーミングデコーダーを自前実装。64 KiB 履歴リング、距離コード 30/31（各 14 拡張ビット、最大距離 65,536）、長さコード 285 の 16 拡張ビット（基準長 3、最大長 65,538）、動的 Huffman ヘッダーの距離コード 32 個に対応する。`CompressionMethod::Deflate64` を追加し、計画で deflate feature 有効時に許可（無効時は `UnsupportedMethod(9)`）、展開エンジンの `stream_deflate64` が圧縮範囲を 16 KiB ずつ読み、展開チャンクを直接出力・進捗へ渡す。ZIP 方法 9 の参照 ZIP はテスト内のビットライターで生成し、codecs 7 テスト（固定／動的 Huffman、最大長、64 KiB 距離、出力上限、切り詰め、不正シンボル、再利用）、facade 1 テスト（一覧・verify・extract・破損ペイロード）、CLI 1 テスト（list/verify/extract）、Store のみビルドの明示拒否テストを追加。テスト生成ストリームは独立実装の `deflate64` 0.1.12 クレート（MIT、一時ハーネスのみで実行時依存には追加しない）でも復号一致を確認した。
 - **TAR GNU sparse（タスク10）**: `crates/formats/src/tar.rs` で旧 GNU `S`（ヘッダー内4件＋拡張ヘッダー）、pax 0.0（`GNU.sparse.offset` / `numbytes` の反復）、pax 0.1（`GNU.sparse.map`）、pax 1.0（データ先頭のブロック境界パディング付きマップ）を解析し、`TarSparseInfo` として正規化する。範囲の重複・逆順・実サイズ超過・格納長不一致・ブロック数不一致・非対応バージョン・切り詰め・非ゼロパディング・メタデータ上限超過は `InvalidSparse` / `LimitExceeded` で拒否する。`TarEntry::expand_sparse` は穴をゼロ埋めして論理内容を返し、アーカイブアダプターは sparse 項目だけを `max_normalized_bytes` 上限付きで追加バッファへ展開して通常の Store エンジンへ渡す（非 sparse 項目は元入力の遅延範囲を維持）。formats の単体テスト5件と facade の抽出・tar.gz 経由テスト2件を追加し、テスト内生成の4形式を独立実装の Python `tarfile` でも照合した。論理サイズが大きく展開結果がメモリに載らない sparse のストリーミングは未実装。
 
-## 8. ラウンド128時点の残課題（完了扱いにしない項目）
+## 8. ラウンド129時点の残課題（完了扱いにしない項目）
 
-2026-12-21 のラウンド128時点で、`./scripts/verify.sh` は成功し、Rust テスト **401 件**（codecs 140、formats 119、extract 41、archive 68、CLI 33）、Store のみビルドの archive テスト 59 件、MSRV 1.88.0 の 401 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
+2026-12-22 のラウンド129時点で、`./scripts/verify.sh` は成功し、Rust テスト **406 件**（codecs 143、formats 121、extract 41、archive 68、CLI 33）、Store のみビルドの archive テスト 59 件、MSRV 1.88.0 の 406 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
 
 - **タスク1**: RAR5 圧縮方式 1〜5、RAR4 圧縮方式（0x31〜0x35）は未実装。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ の圧縮入力は Read／レンジ読みへ移行し、legacy LZMA1 は既知・未知サイズとも sink への逐次出力、`.lzma` アダプターと `.deb` の全メンバーはスプールへの直接書き込みへ移行した。LHA / 7z は開く段階でフォルダーを復号する。
 - **タスク3**: 単一ブロック／単一巨大 DEFLATE 項目や、履歴を共有する単一 Zstandard フレーム内ブロックはチャンク並列化していない。並列化は独立 ZIP 項目、XZ ブロック、LZ4 独立ブロック、Zstandard 連結フレーム、CAB 複数フォルダーに限られる。

@@ -487,13 +487,17 @@ fn stream_lzma<F>(
 where
     F: FnMut(&[u8]) -> Result<(), ExtractError>,
 {
-    let compressed = read_entry_bytes(input, entry)?;
-    if compressed.len() < 9 {
+    if entry.data_range.len() < 9 {
         return Err(DecodeFailure::Data(
             "ZIP LZMA header is truncated".to_owned(),
         ));
     }
-    let properties_size = u16::from_le_bytes([compressed[2], compressed[3]]) as usize;
+    let data_start = entry.data_range.offset();
+    let mut header = [0u8; 9];
+    input
+        .read_exact_at(data_start, &mut header)
+        .map_err(|error| DecodeFailure::Data(format!("lzma header: {}", error.message)))?;
+    let properties_size = u16::from_le_bytes([header[2], header[3]]) as usize;
     if properties_size != 5 {
         return Err(DecodeFailure::Data(format!(
             "unsupported ZIP LZMA properties size {properties_size}"
@@ -503,9 +507,14 @@ where
         max_output_size: entry.uncompressed_size,
         ..arcty_codecs::lzma::LzmaLimits::default()
     };
-    let output = arcty_codecs::lzma::decompress_lzma(
-        &compressed[9..],
-        &compressed[4..9],
+    let reader = RangeReader {
+        input,
+        offset: data_start + 9,
+        remaining: entry.data_range.len() - 9,
+    };
+    let output = arcty_codecs::lzma::decompress_lzma_reader(
+        reader,
+        &header[4..9],
         entry.uncompressed_size,
         limits,
     )

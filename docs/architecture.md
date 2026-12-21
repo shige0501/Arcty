@@ -39,6 +39,13 @@ tests/corpus    … 実データ回帰テスト
 - `arcty-cli` は `arcty-archive` の公開型だけを使う。
 - すべてのコアクレートで `unsafe` を禁止する（`[workspace.lints.rust] unsafe_code = "forbid"`）。FFI を追加する場合は、このワークスペースとは別パッケージで境界を監査する。
 
+### モジュール構成（整理後）
+
+- `arcty-formats`: 共通の `model.rs`（`ArchiveEntry` / `ArchiveIndex` / `CompressionMethod` / `EntryId` 等）と形式別モジュール（`zip.rs`、`tar.rs`、`lha/{mod,parser}.rs`、`sevenz/{mod,parser}.rs`、`rar/{mod,parser}.rs`）に分離。公開型・公開処理は `mod.rs`、解析補助は `parser.rs` に置く。
+- `arcty-codecs`: `deflate/{mod,bit,huffman,tests}.rs`、`lzma/{mod,lzma2,tests}.rs`、`lha.rs`、`gzip.rs`、`lz77.rs`、`crc16.rs`、`crc32.rs`。コーデックは OS や書庫メタデータを知らない。
+- `arcty-archive`: `archive.rs`（セッションとユースケース）、`normalized.rs`（非 ZIP の正規化インデックス構築）、`adapters/{mod,gzip,tar,lha,sevenz,rar}.rs`（形式検出・変換）、`input.rs`、`workspace.rs`、`export.rs`。
+- `arcty-cli`: `main.rs`（起動とコマンド振り分け）、`args.rs`（引数・ヘルプ）、`manifest.rs`（再試行用マニフェスト）、`commands/{mod,query,extract,export}.rs`。
+
 ## 2. 境界づけられたコンテキストの写像
 
 | コンテキスト | 実装 | 所有する値 | 明示的に知らないこと |

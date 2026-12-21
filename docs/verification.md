@@ -34,7 +34,7 @@
 | F04（LHA） | `crates/codecs/tests/lha.rs` の 10 テスト（stored、literal-only、重複参照、全 skip、最大距離 lh5/6/7、出力超過、不正表、終端、上限）、CRC-16/ARC 単体テスト |
 | F05（LZMA/LZMA2） | `crates/codecs/tests/lzma.rs` の 13 テスト（liblzma 生成 raw ベクター、辞書/状態/プロパティリセット、継続チャンク、非圧縮チャンク、出力上限、不正距離、切り詰め） |
 
-### formats（94 件）
+### formats（97 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（35 件。archive 27、CLI 8）
+### archive / CLI（49 件。archive 35、CLI 14）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -78,8 +78,9 @@
 | F04（LHA） | `facade::supports_lha_levels_0_to_2_and_lh0_lh5_lh6_lh7`、`facade::lha_links_directories_and_unsupported_methods_are_explicit`、`cli::supports_lha_levels_and_lh7_through_the_cli` |
 | F05（7z） | `facade::supports_7z_copy_lzma2_and_solid_archives`、`facade::supports_7z_large_lzma2_and_lzma_variants`、`facade::unsupported_7z_filters_encryption_and_split_volumes_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
+| 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **239 件**（codecs 71、formats 94、extract 39、archive 27、CLI 8）。`--no-default-features` の Store のみビルドでも archive の 23 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **256 件**（codecs 71、formats 97、extract 39、archive 35、CLI 14）。`--no-default-features` の Store のみビルドでも archive の 30 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -137,8 +138,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 239 件成功 |
-| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 239 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 256 件成功 |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 256 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認） |

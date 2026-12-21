@@ -5,7 +5,11 @@ use std::path::Path;
 #[cfg(feature = "deflate")]
 use arcty_codecs::crc32::crc32;
 #[cfg(feature = "deflate")]
-use arcty_codecs::gzip::gunzip_with_info;
+use arcty_codecs::crc32::Crc32;
+#[cfg(feature = "deflate")]
+use arcty_codecs::gzip::{gunzip_with_info, gunzip_with_sink};
+#[cfg(feature = "deflate")]
+use arcty_formats::ArchiveInput;
 use arcty_formats::IndexLimits;
 #[cfg(feature = "deflate")]
 use arcty_formats::{CompressionMethod, EntryKind};
@@ -18,6 +22,8 @@ use crate::error::{ArchiveError, ErrorStage};
 use crate::normalized::NormalizedArchive;
 #[cfg(feature = "deflate")]
 use crate::normalized::NormalizedEntry;
+#[cfg(feature = "deflate")]
+use crate::spool;
 
 #[cfg(feature = "deflate")]
 pub(super) fn normalize_gzip(
@@ -99,6 +105,127 @@ pub(super) fn is_tar_gz_name(path: &Path) -> bool {
         .map(|name| name.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     name.ends_with(".tar.gz") || name.ends_with(".tgz") || name.ends_with(".taz")
+}
+
+#[cfg(feature = "deflate")]
+pub(crate) fn open_gzip_spooled(
+    input: &dyn ArchiveInput,
+    path_hint: Option<&Path>,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<Option<crate::archive::Archive>, ArchiveError> {
+    use arcty_formats::{
+        ArchiveEntry, ArchiveIndex, ByteRange, DescriptorKind, EntryId, EntryKind, UnicodePathState,
+    };
+
+    let compressed = super::read_all_bounded(input, limits, stage)?;
+    let (mut spool_file, spool_path) = spool::create_spool()
+        .map_err(|error| format_data(stage, format!("could not create GZIP spool: {error}")))?;
+    let mut spool_crc = Crc32::new();
+    let info = {
+        let mut sink = |bytes: &[u8]| -> Result<(), String> {
+            use std::io::Write;
+            spool_file
+                .write_all(bytes)
+                .map_err(|error| error.to_string())?;
+            spool_crc.update(bytes);
+            Ok(())
+        };
+        match gunzip_with_sink(&compressed, u64::MAX, &mut sink) {
+            Ok(info) => info,
+            Err(error) => {
+                spool::discard_spool(spool_file, &spool_path);
+                return Err(format_data(stage, format!("GZIP: {error}")));
+            }
+        }
+    };
+    let spool_input = match spool::finish_spool(spool_file, spool_path.clone()) {
+        Ok(input) => input,
+        Err(error) => {
+            spool::remove_spool_path(&spool_path);
+            return Err(format_data(
+                stage,
+                format!("could not seal GZIP spool: {error}"),
+            ));
+        }
+    };
+    let spool_len = spool_input.len();
+    let is_tar_name = path_hint.is_some_and(is_tar_gz_name);
+    let looks_tar = if spool_len >= 512 {
+        let mut block = [0u8; 512];
+        spool_input
+            .read_exact_at(0, &mut block)
+            .map_err(|error| format_data(stage, format!("could not read GZIP spool: {error}")))?;
+        super::tar::looks_like_tar_header(&block)
+    } else {
+        false
+    };
+    if is_tar_name || looks_tar {
+        if spool_len > limits.max_normalized_bytes {
+            return Err(format_data(
+                stage,
+                format!(
+                    "GZIP+TAR index requires {} bytes, exceeding max-normalized-bytes {} (streaming TAR index is not yet available)",
+                    spool_len, limits.max_normalized_bytes
+                ),
+            ));
+        }
+        let mut bytes = vec![
+            0u8;
+            usize::try_from(spool_len).map_err(|_| {
+                format_data(stage, "GZIP+TAR spool is not addressable".to_owned())
+            })?
+        ];
+        spool_input.read_exact_at(0, &mut bytes).map_err(|error| {
+            format_data(stage, format!("could not read GZIP+TAR spool: {error}"))
+        })?;
+        if let Some(parts) =
+            super::tar::normalize_tar_lazy_if_valid(&bytes, spool_input.clone(), limits, stage)?
+        {
+            return Ok(Some(crate::archive::Archive::from_parts(
+                crate::archive::ArchiveFormat::TarGzip,
+                parts,
+            )));
+        }
+        if is_tar_name {
+            // Re-run the TAR parser to report the concrete structural error.
+            let _ = super::tar::normalize_tar(&bytes, limits, stage)?;
+        }
+    }
+    let raw_name = info
+        .first_name
+        .or_else(|| default_gzip_name(path_hint))
+        .unwrap_or_else(|| b"data".to_vec());
+    let size = spool_len;
+    let entry = ArchiveEntry {
+        id: EntryId(0),
+        raw_name: raw_name.clone(),
+        name_encoding: name_encoding(&raw_name),
+        unicode_path: UnicodePathState::Absent,
+        method: CompressionMethod::Store,
+        flags: 0,
+        crc32: spool_crc.finalize(),
+        compressed_size: size,
+        uncompressed_size: size,
+        local_header_offset: 0,
+        data_range: ByteRange::new(0, size)
+            .ok_or_else(|| format_data(stage, "GZIP spool range overflows".to_owned()))?,
+        descriptor_kind: DescriptorKind::None,
+        kind: EntryKind::File,
+        external_attributes: 0,
+        version_made_by: 0,
+        decoded: false,
+        has_integrity: true,
+        zip64: false,
+    };
+    Ok(Some(crate::archive::Archive::from_parts(
+        crate::archive::ArchiveFormat::Gzip,
+        crate::normalized::NormalizedParts {
+            input: spool_input,
+            index: ArchiveIndex::from_normalized_entries(vec![entry]),
+            warnings: Vec::new(),
+        },
+    )))
 }
 
 #[cfg(all(test, feature = "deflate"))]

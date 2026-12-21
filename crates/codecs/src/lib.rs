@@ -18,6 +18,8 @@ pub mod lzma;
 
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]
-pub use gzip::{gunzip, gunzip_with_info, GzipError, GzipOutput, GzipPhase};
+pub use gzip::{
+    gunzip, gunzip_with_info, gunzip_with_sink, GzipError, GzipOutput, GzipPhase, GzipSinkInfo,
+};
 pub use lha::{LhaCodec, LhaDecodeError};
 pub use lz4::{decompress_lz4, xxhash32, Lz4Error};

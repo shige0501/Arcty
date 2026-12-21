@@ -9,6 +9,8 @@ pub mod error;
 pub mod export;
 pub mod input;
 mod normalized;
+#[cfg(feature = "deflate")]
+mod spool;
 pub mod workspace;
 
 pub use archive::{Archive, ArchiveFormat, EntryInfo, EntryPage, ProbeReport};

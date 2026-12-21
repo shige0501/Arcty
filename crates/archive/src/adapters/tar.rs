@@ -116,6 +116,48 @@ fn format_tar(stage: ErrorStage, error: TarError) -> ArchiveError {
     super::format_data(stage, format!("TAR: {error}"))
 }
 
+/// Cheap first-block check used by the GZIP spool path before committing to a
+/// TAR index. A full parse still validates checksums and every header.
+#[cfg(feature = "deflate")]
+pub(crate) fn looks_like_tar_header(block: &[u8]) -> bool {
+    if block.len() < 512 {
+        return false;
+    }
+    if &block[257..262] == b"ustar" {
+        return true;
+    }
+    let stored = std::str::from_utf8(&block[148..156]).ok().and_then(|text| {
+        u64::from_str_radix(text.trim_matches(|c: char| c == ' ' || c == '\0'), 8).ok()
+    });
+    let Some(stored) = stored else { return false };
+    let unsigned: u64 = block
+        .iter()
+        .enumerate()
+        .map(|(index, &byte)| {
+            if (148..156).contains(&index) {
+                u64::from(b' ')
+            } else {
+                u64::from(byte)
+            }
+        })
+        .sum();
+    if stored == unsigned {
+        return true;
+    }
+    let signed: i64 = block
+        .iter()
+        .enumerate()
+        .map(|(index, &byte)| {
+            if (148..156).contains(&index) {
+                i64::from(b' ')
+            } else {
+                i64::from(byte as i8)
+            }
+        })
+        .sum();
+    stored == signed as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

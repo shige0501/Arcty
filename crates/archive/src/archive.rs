@@ -223,6 +223,14 @@ impl Archive {
                 warnings: Vec::new(),
             });
         }
+        #[cfg(feature = "deflate")]
+        if prefix.starts_with(&[0x1f, 0x8b]) {
+            if let Some(archive) =
+                adapters::gzip::open_gzip_spooled(&*input, path_hint, limits, stage)?
+            {
+                return Ok(archive);
+            }
+        }
         let bytes = adapters::read_all_bounded(&*input, limits, stage)?;
         if let Some(parts) =
             adapters::tar::normalize_tar_lazy_if_valid(&bytes, input.clone(), limits, stage)?
@@ -236,6 +244,20 @@ impl Archive {
         }
         let (format, normalized) = adapters::normalize_bytes(&bytes, path_hint, limits, stage)?;
         Self::from_normalized(format, normalized, limits, stage)
+    }
+
+    /// Wrap adapter-built parts into a session (used by streaming spool paths).
+    #[cfg(feature = "deflate")]
+    pub(crate) fn from_parts(
+        format: ArchiveFormat,
+        parts: crate::normalized::NormalizedParts,
+    ) -> Self {
+        Self {
+            input: parts.input,
+            index: parts.index,
+            format,
+            warnings: parts.warnings,
+        }
     }
 
     /// Wrap a normalized adapter result into the same public session type

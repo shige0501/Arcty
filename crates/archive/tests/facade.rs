@@ -1365,3 +1365,24 @@ fn supports_lz4_single_file_and_tar_lz4_through_file_api() {
     assert_eq!(completed.workspace.files["dir/a.txt"], b"alpha");
     assert_eq!(completed.workspace.files["b.txt"], b"beta");
 }
+
+#[cfg(feature = "deflate")]
+#[test]
+fn single_gzip_streams_to_spool_beyond_normalized_memory_limit() {
+    let payload = vec![b'z'; 4096];
+    let bytes = build_gzip(&payload, Some("big.bin"));
+    let limits = arcty_formats::IndexLimits {
+        max_normalized_bytes: 128,
+        ..arcty_formats::IndexLimits::default()
+    };
+    let archive = Archive::open_bytes_with_index_limits(bytes, &limits).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Gzip);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["big.bin"], payload);
+}

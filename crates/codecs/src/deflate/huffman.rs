@@ -19,10 +19,10 @@ const FAST_SIZE: usize = 1 << FAST_BITS;
 #[derive(Debug, Clone)]
 pub(crate) struct HuffmanTable {
     counts: [u16; 16],
-    symbols: Arc<[u16]>,
+    symbols: Arc<Vec<u16>>,
     /// Direct lookup for codes up to 9 bits, indexed by the next 9 stream
     /// bits in LSB-first order. Longer codes fall back to the canonical walk.
-    fast: Arc<[FastEntry]>,
+    fast: Arc<Vec<FastEntry>>,
     pub(crate) max_bits: u8,
     pub(crate) symbol_count: usize,
     pub(crate) incomplete: bool,
@@ -32,8 +32,8 @@ impl HuffmanTable {
     pub(crate) fn empty() -> Self {
         Self {
             counts: [0; 16],
-            symbols: Arc::from([]),
-            fast: Arc::from([]),
+            symbols: Arc::new(Vec::new()),
+            fast: Arc::new(Vec::new()),
             max_bits: 0,
             symbol_count: 0,
             incomplete: false,
@@ -47,6 +47,34 @@ impl HuffmanTable {
     /// Build a canonical table. Completeness is policy checked by the caller
     /// because DEFLATE permits one special incomplete distance tree.
     pub(crate) fn from_lengths(lengths: &[u8]) -> Result<Self, HuffmanError> {
+        let mut table = Self::empty();
+        table.rebuild_from_lengths(lengths)?;
+        Ok(table)
+    }
+
+    /// Reset to an empty table while retaining reusable symbol/fast buffers
+    /// when no other decoder or cached fixed table shares them.
+    pub(crate) fn clear_reusable(&mut self) {
+        self.counts = [0; 16];
+        self.max_bits = 0;
+        self.symbol_count = 0;
+        self.incomplete = false;
+        if let Some(symbols) = Arc::get_mut(&mut self.symbols) {
+            symbols.clear();
+        } else {
+            self.symbols = Arc::new(Vec::new());
+        }
+        if let Some(fast) = Arc::get_mut(&mut self.fast) {
+            fast.fill(FastEntry { symbol: 0, bits: 0 });
+        } else {
+            self.fast = Arc::new(Vec::new());
+        }
+    }
+
+    /// Rebuild this table from code lengths, reusing its allocations when it
+    /// is not shared with the fixed-table cache. Validation happens before any
+    /// field is mutated, so an invalid header leaves the previous table intact.
+    pub(crate) fn rebuild_from_lengths(&mut self, lengths: &[u8]) -> Result<(), HuffmanError> {
         if lengths.len() > u16::MAX as usize {
             return Err(HuffmanError::TooManySymbols);
         }
@@ -59,9 +87,9 @@ impl HuffmanTable {
         }
         let symbol_count = lengths.len() - usize::from(counts[0]);
         if symbol_count == 0 {
-            return Ok(Self::empty());
+            self.clear_reusable();
+            return Ok(());
         }
-
         let mut left: i32 = 1;
         for count in counts.iter().skip(1) {
             left <<= 1;
@@ -83,7 +111,13 @@ impl HuffmanTable {
             total += usize::from(counts[length]);
         }
         let mut next = offsets;
-        let mut symbols = vec![0u16; symbol_count];
+        if let Some(symbols) = Arc::get_mut(&mut self.symbols) {
+            symbols.clear();
+            symbols.resize(symbol_count, 0);
+        } else {
+            self.symbols = Arc::new(vec![0u16; symbol_count]);
+        }
+        let symbols = Arc::get_mut(&mut self.symbols).expect("symbol buffer is unique");
         for (symbol, &length) in lengths.iter().enumerate() {
             if length != 0 {
                 let index = next[usize::from(length)];
@@ -91,7 +125,13 @@ impl HuffmanTable {
                 next[usize::from(length)] += 1;
             }
         }
-        let mut fast = vec![FastEntry { symbol: 0, bits: 0 }; FAST_SIZE];
+        if let Some(fast) = Arc::get_mut(&mut self.fast) {
+            fast.clear();
+            fast.resize(FAST_SIZE, FastEntry { symbol: 0, bits: 0 });
+        } else {
+            self.fast = Arc::new(vec![FastEntry { symbol: 0, bits: 0 }; FAST_SIZE]);
+        }
+        let fast = Arc::get_mut(&mut self.fast).expect("fast buffer is unique");
         let mut code = 0u32;
         let mut symbol_pos = 0usize;
         for length in 1..=max_bits {
@@ -116,14 +156,11 @@ impl HuffmanTable {
             symbol_pos += count;
             code = (code + count as u32) << 1;
         }
-        Ok(Self {
-            counts,
-            symbols: Arc::from(symbols),
-            fast: Arc::from(fast),
-            max_bits,
-            symbol_count,
-            incomplete,
-        })
+        self.counts = counts;
+        self.max_bits = max_bits;
+        self.symbol_count = symbol_count;
+        self.incomplete = incomplete;
+        Ok(())
     }
 
     /// Decode one symbol without advancing the cursor. `Ok(None)` means the
@@ -214,5 +251,20 @@ mod tests {
             incomplete.decode_symbol(&cursor, &data),
             Err(CodecError::InvalidHuffmanCode)
         );
+    }
+
+    #[test]
+    fn rebuild_and_clear_reuse_symbol_and_fast_buffers() {
+        let mut table = HuffmanTable::from_lengths(&[1, 2, 2]).unwrap();
+        let symbols_ptr = table.symbols.as_ptr();
+        let fast_ptr = table.fast.as_ptr();
+        table.rebuild_from_lengths(&[2, 2, 1, 0]).unwrap();
+        assert_eq!(table.symbols.as_ptr(), symbols_ptr);
+        assert_eq!(table.fast.as_ptr(), fast_ptr);
+        table.clear_reusable();
+        assert!(table.is_empty());
+        table.rebuild_from_lengths(&[1, 2, 2]).unwrap();
+        assert_eq!(table.symbols.as_ptr(), symbols_ptr);
+        assert_eq!(table.fast.as_ptr(), fast_ptr);
     }
 }

@@ -123,8 +123,8 @@ impl DeflateDecoder {
         self.cursor = Cursor::default();
         self.consumed_before = 0;
         self.state = State::BlockHeader;
-        self.lit_table = HuffmanTable::empty();
-        self.dist_table = HuffmanTable::empty();
+        self.lit_table.clear_reusable();
+        self.dist_table.clear_reusable();
         self.history.reset();
         self.pending_match = None;
         self.total_output = 0;
@@ -316,13 +316,16 @@ impl DeflateDecoder {
                     };
                 }
                 State::DynamicHeader { final_block } => {
-                    match parse_dynamic_header(&self.data, self.cursor) {
+                    match parse_dynamic_header(
+                        &self.data,
+                        self.cursor,
+                        &mut self.lit_table,
+                        &mut self.dist_table,
+                    ) {
                         None => return Ok(DecodeStatus::NeedInput),
                         Some(Err(error)) => return Err(error),
-                        Some(Ok((cursor, lit_table, dist_table))) => {
+                        Some(Ok(cursor)) => {
                             self.cursor = cursor;
-                            self.lit_table = lit_table;
-                            self.dist_table = dist_table;
                             self.state = State::Compressed { final_block };
                         }
                     }
@@ -521,7 +524,9 @@ fn fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
 fn parse_dynamic_header(
     data: &[u8],
     start: Cursor,
-) -> Option<Result<(Cursor, HuffmanTable, HuffmanTable), CodecError>> {
+    lit_table: &mut HuffmanTable,
+    dist_table: &mut HuffmanTable,
+) -> Option<Result<Cursor, CodecError>> {
     let mut cursor = start;
     let header = cursor.read_bits(data, 14)?;
     let hlit = (header & 0x1F) as usize + 257;
@@ -590,10 +595,9 @@ fn parse_dynamic_header(
     }
 
     let (lit_lengths, dist_lengths) = lengths.split_at(hlit);
-    let lit_table = match HuffmanTable::from_lengths(lit_lengths) {
-        Ok(table) => table,
-        Err(error) => return Some(Err(CodecError::Huffman(error))),
-    };
+    if let Err(error) = lit_table.rebuild_from_lengths(lit_lengths) {
+        return Some(Err(CodecError::Huffman(error)));
+    }
     if lit_table.is_empty() {
         return Some(Err(CodecError::Huffman(HuffmanError::EmptyTree)));
     }
@@ -604,14 +608,13 @@ fn parse_dynamic_header(
         return Some(Err(CodecError::Huffman(HuffmanError::Incomplete)));
     }
 
-    let dist_table = match HuffmanTable::from_lengths(dist_lengths) {
-        Ok(table) => table,
-        Err(error) => return Some(Err(CodecError::Huffman(error))),
-    };
+    if let Err(error) = dist_table.rebuild_from_lengths(dist_lengths) {
+        return Some(Err(CodecError::Huffman(error)));
+    }
     if dist_table.incomplete && !(dist_table.max_bits == 1 && dist_table.symbol_count == 1) {
         return Some(Err(CodecError::Huffman(HuffmanError::Incomplete)));
     }
-    Some(Ok((cursor, lit_table, dist_table)))
+    Some(Ok(cursor))
 }
 
 /// Decode one complete raw DEFLATE stream into a new `Vec<u8>`.

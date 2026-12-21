@@ -651,5 +651,46 @@ pub fn decompress(input: &[u8], output_limit: usize) -> Result<Vec<u8>, CodecErr
     }
 }
 
+/// Decode a raw DEFLATE stream with a preset history dictionary (for example
+/// a previous MSZIP block). The dictionary is replayed through the normal
+/// 32 KiB history ring and does not count toward the output limit.
+pub fn decompress_with_dictionary(
+    input: &[u8],
+    output_limit: usize,
+    dictionary: &[u8],
+) -> Result<Vec<u8>, CodecError> {
+    let mut decoder = DeflateDecoder::with_output_limit(output_limit as u64);
+    decoder.history = HistoryWindow::from_bytes(dictionary);
+    let mut output = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let mut fed = 0usize;
+    loop {
+        let chunk = if fed < input.len() {
+            let end = (fed + buffer.len()).min(input.len());
+            let chunk = &input[fed..end];
+            fed = end;
+            chunk
+        } else {
+            &[]
+        };
+        let outcome = decoder.decode(chunk, &mut buffer)?;
+        output.extend_from_slice(&buffer[..outcome.produced_output]);
+        match outcome.status {
+            DecodeStatus::Finished => {
+                if decoder.stream_bytes_consumed() != input.len() as u64 {
+                    return Err(CodecError::TrailingData);
+                }
+                return Ok(output);
+            }
+            DecodeStatus::NeedInput => {
+                if fed >= input.len() {
+                    return Err(CodecError::UnexpectedEof);
+                }
+            }
+            DecodeStatus::NeedOutput => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

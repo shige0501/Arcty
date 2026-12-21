@@ -1909,7 +1909,7 @@ fn supports_zip_zstd_method_93() {
 #[test]
 fn supports_cab_uncompressed_and_mszip_folders() {
     let names: &[&str] = if cfg!(feature = "deflate") {
-        &["plain.cab", "mszip.cab"]
+        &["plain.cab", "mszip.cab", "mszip_multi.cab"]
     } else {
         &["plain.cab"]
     };
@@ -1919,7 +1919,8 @@ fn supports_cab_uncompressed_and_mszip_folders() {
             .join(name);
         let probe = Archive::probe_file(&path).unwrap();
         assert_eq!(probe.format, ArchiveFormat::Cab, "{name}");
-        assert_eq!(probe.entry_count, 2, "{name}");
+        let expected_entries = if name == "mszip_multi.cab" { 1 } else { 2 };
+        assert_eq!(probe.entry_count, expected_entries, "{name}");
         let archive = Archive::open_file(&path).unwrap();
         let plan = archive
             .plan(Selection::All, &PlanOptions::default())
@@ -1928,15 +1929,23 @@ fn supports_cab_uncompressed_and_mszip_folders() {
         let completed = archive
             .extract_into(&plan, MemoryWorkspace::new(), &control)
             .unwrap();
-        assert_eq!(
-            completed.workspace.files["a.txt"],
-            b"hello cab world\n".repeat(20),
-            "{name}"
-        );
-        assert_eq!(
-            completed.workspace.files["dir/b.txt"], b"second cab file\n",
-            "{name}"
-        );
+        if name == "mszip_multi.cab" {
+            assert_eq!(
+                completed.workspace.files["big.bin"],
+                b"mszip-multiblock-payload-0123456789\n".repeat(2000),
+                "{name}"
+            );
+        } else {
+            assert_eq!(
+                completed.workspace.files["a.txt"],
+                b"hello cab world\n".repeat(20),
+                "{name}"
+            );
+            assert_eq!(
+                completed.workspace.files["dir/b.txt"], b"second cab file\n",
+                "{name}"
+            );
+        }
     }
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab/plain.cab");

@@ -228,6 +228,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **Zstandard の ZIP / 7z / `.deb` 接続（タスク9/10）**: ZIP 方法 93 (`CompressionMethod::Zstd`) を展開エンジンで復号、7z コーダー `04 f7 11 01` を `SevenZMethod::Zstd` として受理、`.deb` の `data.tar.zst` / `control.tar.zst` を `open_deb_member` で復号する。手組み ZIP・py7zr 生成 7z・CLI の `.deb` zst テストを追加。
 - **CAB（Microsoft Cabinet）対応（タスク9）**: `crates/archive/src/adapters/cab.rs` で `MSCF` ヘッダー、フォルダー、CFFILE、CFDATA を解析し、非圧縮フォルダーと独立 MSZIP ブロック（`CK` + raw Deflate）をスプールへ展開する。複数キャビネット・LZX/Quantum 等は明示エラー。cabarchive 生成の plain.cab / mszip.cab 参照フィクスチャで facade 抽出を確認。
 - **CAB CFDATA チェックサム検証（タスク9）**: 非ゼロの CFDATA チェックサムをヘッダー（cbData/cbUncomp）を seed とするワード XOR で検証し、不一致を明示エラーにする。plain.cab のチェックサム破損テストを追加。
+- **CAB MSZIP の前ブロック辞書（タスク9）**: raw Deflate に `decompress_with_dictionary` を追加し、MSZIP の各ブロックを前ブロックの非圧縮 32KiB を履歴辞書として復号する。cabarchive 生成の複数ブロック `mszip_multi.cab`（約70KB）で抽出一致を確認。
 - **legacy LZ4 のアーカイブ検出（タスク9）**: `looks_like_lz4` に legacy マジック `0x184C2102` を追加し、`.lz4` 単一ファイル・`.tar.lz4` をスプール経由で遅延範囲／TAR 索引として扱えるようにした。facade テストで両方を確認。
 - **バッチロックの stale 回収（タスク1/12）**: ロックファイルの `pid=` を読み、Unix で `kill -0` が明示的に No such process を返した場合のみ古いロックを除去して再取得する。生存 PID では拒否、死んだ PID では回収して成功する CLI テストを追加。
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5 の圧縮項目は未対応のまま。GZIP/LZ4 の圧縮入力自体は `read_all_bounded` でメモリへ読むため、入力側を含む完全な逐次読みは未完了。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。

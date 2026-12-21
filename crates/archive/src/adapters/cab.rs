@@ -109,6 +109,8 @@ pub(crate) fn open_cab_spooled(
         }
         let mut pos = coff_cab_start;
         let mut folder = Vec::new();
+        #[cfg(feature = "deflate")]
+        let mut previous_block: Vec<u8> = Vec::new();
         for _ in 0..c_cf_data {
             let checksum = u32_at(&bytes, pos).ok_or_else(|| {
                 format_data(stage, "CAB data block header is truncated".to_owned())
@@ -153,10 +155,12 @@ pub(crate) fn open_cab_spooled(
                             "MSZIP block is missing the CK signature".to_owned(),
                         ));
                     }
-                    let decoded = arcty_codecs::deflate::decompress(&block[2..], cb_uncomp)
-                        .map_err(|error| {
-                            format_data(stage, format!("invalid MSZIP block: {error}"))
-                        })?;
+                    let decoded = arcty_codecs::deflate::decompress_with_dictionary(
+                        &block[2..],
+                        cb_uncomp,
+                        &previous_block,
+                    )
+                    .map_err(|error| format_data(stage, format!("invalid MSZIP block: {error}")))?;
                     if decoded.len() != cb_uncomp {
                         return Err(format_data(
                             stage,
@@ -164,6 +168,7 @@ pub(crate) fn open_cab_spooled(
                         ));
                     }
                     folder.extend_from_slice(&decoded);
+                    previous_block = decoded;
                 }
                 #[cfg(not(feature = "deflate"))]
                 {

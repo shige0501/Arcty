@@ -182,9 +182,63 @@ pub(crate) fn open_rar4(
     limits: &IndexLimits,
     stage: ErrorStage,
 ) -> Result<(ArchiveFormat, ArchiveIndex), ArchiveError> {
+    open_rar4_at(input, 0, limits, stage)
+}
+
+/// Locate a RAR4 signature with a valid main header inside the SFX search
+/// window (first 1 MiB), returning the offset of the signature.
+pub(crate) fn locate_rar4(
+    input: &dyn ArchiveInput,
+    stage: ErrorStage,
+) -> Result<Option<u64>, ArchiveError> {
     use arcty_codecs::crc32::crc32;
     let len = input.len();
-    let mut pos = 7u64;
+    let window = len.min(1024 * 1024);
+    if window < 20 {
+        return Ok(None);
+    }
+    let mut bytes = vec![0u8; window as usize];
+    input.read_exact_at(0, &mut bytes).map_err(|error| {
+        ArchiveError::io(
+            stage,
+            format!("could not read SFX window: {}", error.message),
+        )
+    })?;
+    let signature = b"Rar!\x1a\x07\x00";
+    for start in 0..=(bytes.len() - signature.len()) {
+        if &bytes[start..start + signature.len()] != signature {
+            continue;
+        }
+        let Some(size_bytes) = bytes.get(start + 12..start + 14) else {
+            continue;
+        };
+        let size = u16::from_le_bytes(size_bytes.try_into().unwrap()) as usize;
+        if size < 7 || start + 7 + size > bytes.len() {
+            continue;
+        }
+        let header = &bytes[start + 7..start + 7 + size];
+        if header[2] != 0x73 {
+            continue;
+        }
+        let stored = u16::from_le_bytes([header[0], header[1]]);
+        if (crc32(&header[2..]) & 0xFFFF) as u16 != stored {
+            continue;
+        }
+        return Ok(Some(start as u64));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::chunks_exact_to_as_chunks)]
+pub(crate) fn open_rar4_at(
+    input: &dyn ArchiveInput,
+    start: u64,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<(ArchiveFormat, ArchiveIndex), ArchiveError> {
+    use arcty_codecs::crc32::crc32;
+    let len = input.len();
+    let mut pos = start + 7;
     let mut entries = Vec::new();
     let mut saw_main = false;
     loop {

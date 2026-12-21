@@ -234,6 +234,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **LZ4 legacy 複数ブロックの linked 履歴（タスク9）**: legacy フレームのブロックを独立履歴ではなく同一フレームの履歴を共有して復号するよう修正（一括経路は `decode_block` に frame_start、sink 経路は `decode_block_stream(..., false, ...)`）。`lz4 -l -B4` 生成の複数ブロック legacy 参照フレームで一括・sink 両経路の一致を確認。
 - **CAB ディレクトリ属性（タスク9）**: CFFILE の attribs に 0x10 が立つ場合は `EntryKind::Directory` として分類し、通常ファイルと区別する。既存の plain.cab / mszip.cab テスト通過。
 - **RAR4 Store 対応（タスク10）**: `open_rar4` で RAR4 の平文ヘッダー（CRC16 検証）を解析し、method 0x30 の Store 項目を入力の遅延範囲として公開する。圧縮項目は `CompressionMethod::Rar(method)` で計画時に拒否、暗号化・分割・ソリッド・複数ボリュームは明示エラー。既存の `rar4_store.rar` フィクスチャで probe / extract（hello.txt）を確認。
+- **RAR4 SFX プレフィックス（タスク10）**: `locate_rar4` が先頭1MiB以内の RAR4 署名と main header の CRC16 を検証し、見つかったオフセットから遅延 Store 範囲を構築する。`MZ` + 510バイトのダミープレフィックス付き rar4_store.rar で probe / extract を確認。
 - **RAR4 パーサーの破損入力耐性テスト（タスク12）**: `rar4_store.rar` の全先頭切り詰めと全ビット反転で `Archive::open_bytes` が panic しないことを確認。
 - **CAB（Microsoft Cabinet）対応（タスク9）**: `crates/archive/src/adapters/cab.rs` で `MSCF` ヘッダー、フォルダー、CFFILE、CFDATA を解析し、非圧縮フォルダーと独立 MSZIP ブロック（`CK` + raw Deflate）をスプールへ展開する。複数キャビネット・LZX/Quantum 等は明示エラー。cabarchive 生成の plain.cab / mszip.cab 参照フィクスチャで facade 抽出を確認。
 - **CAB CFDATA チェックサム検証（タスク9）**: 非ゼロの CFDATA チェックサムをヘッダー（cbData/cbUncomp）を seed とするワード XOR で検証し、不一致を明示エラーにする。plain.cab のチェックサム破損テストを追加。

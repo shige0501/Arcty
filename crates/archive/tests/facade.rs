@@ -690,6 +690,21 @@ fn rar5_compressed_encrypted_and_rar4_cases_fail_explicitly() {
         .extract_into(&plan, MemoryWorkspace::new(), &control)
         .unwrap();
     assert_eq!(completed.workspace.files["hello.txt"], b"hello rar5\n");
+    let mut sfx = b"MZ".to_vec();
+    sfx.extend(std::iter::repeat_n(0u8, 510));
+    sfx.extend_from_slice(&rar_fixture("rar4_store.rar"));
+    let probe = Archive::probe_bytes(&sfx).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Rar);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(sfx).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hello rar5\n");
 }
 
 fn sevenz_fixture(name: &str) -> Vec<u8> {

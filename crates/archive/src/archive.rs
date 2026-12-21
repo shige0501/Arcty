@@ -460,6 +460,15 @@ impl Archive {
                 return Ok(archive);
             }
         }
+        if let Some(start) = adapters::rar::locate_rar4(&*input, stage)? {
+            let (format, index) = adapters::rar::open_rar4_at(&*input, start, limits, stage)?;
+            return Ok(Self {
+                input,
+                index,
+                format,
+                warnings: Vec::new(),
+            });
+        }
         let bytes = adapters::read_all_bounded(&*input, limits, stage)?;
         if let Some(parts) =
             adapters::tar::normalize_tar_lazy_if_valid(&bytes, input.clone(), limits, stage)?
@@ -841,6 +850,14 @@ fn probe_input(
                 warnings: Vec::new(),
             });
         }
+    }
+    if let Some(start) = adapters::rar::locate_rar4(input, stage)? {
+        let (format, index) = adapters::rar::open_rar4_at(input, start, limits, stage)?;
+        return Ok(ProbeReport {
+            format,
+            entry_count: index.len(),
+            warnings: Vec::new(),
+        });
     }
     let bytes = adapters::read_all_bounded(input, limits, stage)?;
     let (format, normalized) = adapters::normalize_bytes(&bytes, path_hint, limits, stage)?;

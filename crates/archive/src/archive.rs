@@ -47,6 +47,7 @@ pub enum ArchiveFormat {
     TarCompress,
     CompressCpio,
     DebData,
+    DebControl,
     GzipCpio,
     XzCpio,
     Bz2Cpio,
@@ -82,6 +83,7 @@ impl std::fmt::Display for ArchiveFormat {
             Self::TarCompress => "tar.Z",
             Self::CompressCpio => "cpio.Z",
             Self::DebData => "deb-data",
+            Self::DebControl => "deb-control",
             Self::GzipCpio => "cpio.gz",
             Self::XzCpio => "cpio.xz",
             Self::Bz2Cpio => "cpio.bz2",
@@ -150,7 +152,12 @@ impl std::fmt::Debug for Archive {
 impl Archive {
     /// Opt-in expansion of a `.deb` package's `data.tar` (or compressed
     /// `data.tar.{gz,xz,bz2,lzma}`) member into a lazily indexed TAR archive.
-    pub fn open_deb_data(&self, limits: &IndexLimits) -> Result<Self, ArchiveError> {
+    fn open_deb_member(
+        &self,
+        member: &'static str,
+        limits: &IndexLimits,
+        format: ArchiveFormat,
+    ) -> Result<Self, ArchiveError> {
         if self.format != ArchiveFormat::Deb {
             return Err(adapters::format_data(
                 ErrorStage::Open,
@@ -162,20 +169,16 @@ impl Archive {
             .entries()
             .iter()
             .find(|entry| {
-                entry.raw_name.starts_with(b"data.tar")
-                    && matches!(
-                        entry.raw_name.as_slice(),
-                        b"data.tar"
-                            | b"data.tar.gz"
-                            | b"data.tar.xz"
-                            | b"data.tar.bz2"
-                            | b"data.tar.lzma"
-                    )
+                let suffix = entry.raw_name.strip_prefix(member.as_bytes());
+                matches!(
+                    suffix,
+                    Some(b"") | Some(b".gz") | Some(b".xz") | Some(b".bz2") | Some(b".lzma")
+                )
             })
             .ok_or_else(|| {
                 adapters::format_data(
                     ErrorStage::Open,
-                    "deb archive has no supported data.tar member".to_owned(),
+                    format!("deb archive has no supported {member} member"),
                 )
             })?;
         let length = usize::try_from(entry.data_range.len()).map_err(|_| {
@@ -190,18 +193,18 @@ impl Archive {
                     format!("could not read deb data member: {}", error.message),
                 )
             })?;
-        let decoded = match entry.raw_name.as_slice() {
-            b"data.tar" => compressed,
-            b"data.tar.xz" => {
-                arcty_codecs::xz::decompress_xz(&compressed, u64::MAX).map_err(|error| {
-                    adapters::format_data(ErrorStage::Open, format!("deb data xz: {error}"))
+        let suffix = &entry.raw_name[member.len()..];
+        let decoded = match suffix {
+            b"" => compressed,
+            b".xz" => arcty_codecs::xz::decompress_xz(&compressed, u64::MAX).map_err(|error| {
+                adapters::format_data(ErrorStage::Open, format!("deb data xz: {error}"))
+            })?,
+            b".bz2" => {
+                arcty_codecs::bzip2::decompress_bzip2(&compressed, u64::MAX).map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb data bzip2: {error}"))
                 })?
             }
-            b"data.tar.bz2" => arcty_codecs::bzip2::decompress_bzip2(&compressed, u64::MAX)
-                .map_err(|error| {
-                    adapters::format_data(ErrorStage::Open, format!("deb data bzip2: {error}"))
-                })?,
-            b"data.tar.lzma" => {
+            b".lzma" => {
                 if compressed.len() < 13 {
                     return Err(adapters::format_data(
                         ErrorStage::Open,
@@ -223,7 +226,7 @@ impl Archive {
                     adapters::format_data(ErrorStage::Open, format!("deb data lzma: {error}"))
                 })?
             }
-            b"data.tar.gz" => {
+            b".gz" => {
                 #[cfg(feature = "deflate")]
                 {
                     arcty_codecs::gzip::gunzip(&compressed, u64::MAX).map_err(|error| {
@@ -265,7 +268,17 @@ impl Archive {
             }
         };
         let parts = adapters::tar::open_tar_direct(spool_input, limits, ErrorStage::Open)?;
-        Ok(Self::from_parts(ArchiveFormat::DebData, parts))
+        Ok(Self::from_parts(format, parts))
+    }
+
+    /// Opt-in expansion of a `.deb` package's `control.tar` member.
+    pub fn open_deb_control(&self, limits: &IndexLimits) -> Result<Self, ArchiveError> {
+        self.open_deb_member("control.tar", limits, ArchiveFormat::DebControl)
+    }
+
+    /// Opt-in expansion of a `.deb` package's `data.tar` member.
+    pub fn open_deb_data(&self, limits: &IndexLimits) -> Result<Self, ArchiveError> {
+        self.open_deb_member("data.tar", limits, ArchiveFormat::DebData)
     }
 
     /// Validate that `input` is a supported archive. The full index is checked.

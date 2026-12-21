@@ -1223,3 +1223,43 @@ fn batch_extract_deb_data_expands_multiple_debs_in_parallel() {
         b"second deb\n"
     );
 }
+
+#[test]
+fn probe_deb_data_and_extract_deb_control() {
+    let temp = TestDir::new("deb-control");
+    let deb_path = temp.path().join("sample.deb");
+    let data_gz = build_gzip(
+        &build_tar(&[("usr/bin/hello", b"hello\n")]),
+        Some("data.tar"),
+    );
+    let control_gz = build_gzip(
+        &build_tar(&[("control", b"Package: hello\n")]),
+        Some("control.tar"),
+    );
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", &control_gz),
+            ("data.tar.gz", &data_gz),
+        ]),
+    )
+    .unwrap();
+    let probe = Command::new(binary())
+        .args(["probe", "--deb-data"])
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: deb-data"));
+    assert!(stdout(&probe).contains("entries: 1"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--deb-control", "-o"])
+        .arg(&out)
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("control")).unwrap(), b"Package: hello\n");
+}

@@ -292,6 +292,28 @@ fn format_verify(report: &arcty_archive::VerificationReport) -> (String, bool) {
 fn run_one(command: Command, item: &BatchItem, options: &Options) -> BatchOutcome {
     let limits = index_limits(options);
     match command {
+        Command::Probe if options.deb_data || options.deb_control => {
+            match crate::commands::open_archive(&item.path, options) {
+                Ok(archive) => {
+                    let mut out = format!(
+                        "format: {}\nentries: {}\n",
+                        archive.format(),
+                        archive.entry_count()
+                    );
+                    for warning in archive.warnings() {
+                        out.push_str(&format!("warning: {warning}\n"));
+                    }
+                    BatchOutcome {
+                        output: out,
+                        failed: false,
+                    }
+                }
+                Err(error) => BatchOutcome {
+                    output: format!("probe failed: {error}\n"),
+                    failed: true,
+                },
+            }
+        }
         Command::Probe => match Archive::probe_file_with_index_limits(&item.path, &limits) {
             Ok(report) => {
                 let mut out = format!(

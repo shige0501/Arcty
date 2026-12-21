@@ -219,4 +219,4 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 - Rust エコシステムで広く使われる組み合わせであり、片方だけを選ぶより採用時の摩擦が小さい。コントリビューションも同じデュアルライセンスで受け入れる想定。
 
 依存クレートのライセンス一覧と配布条件の最終確認は、公開前に `cargo license` 等で別途行う。
-| F15 | `.deb` は既定で ar メンバーを一覧化し、`--deb-data` 指定時のみ `data.tar` / `data.tar.gz` / `.xz` / `.bz2` / `.lzma` を復号して TAR 項目を遅延索引化する | CLI の data.tar.gz ネスト抽出テスト | 自動ネスト展開、control.tar 展開、data.tar.zst、probe の deb-data 反映 |
+| F15 | `.deb` は既定で ar メンバーを一覧化し、`--deb-data` / `--deb-control` 指定時のみ `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` を復号して TAR 項目を遅延索引化する。probe も展開後 TAR を報告 | CLI の data/control ネスト抽出・probe テスト | 自動ネスト展開、`.zst`、バッチ probe 以外の特殊形 |

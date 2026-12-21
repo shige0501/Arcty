@@ -10,6 +10,22 @@ use crate::args::Options;
 use crate::progress::ProgressDisplay;
 
 pub(crate) fn probe(archive_path: &std::path::Path, options: &Options) -> u8 {
+    if options.deb_data || options.deb_control {
+        return match open_archive(archive_path, options) {
+            Ok(archive) => {
+                println!("format: {}", archive.format());
+                println!("entries: {}", archive.entry_count());
+                for warning in archive.warnings() {
+                    println!("warning: {warning}");
+                }
+                0
+            }
+            Err(error) => {
+                eprintln!("probe failed: {error}");
+                1
+            }
+        };
+    }
     match Archive::probe_file_with_index_limits(archive_path, &index_limits(options)) {
         Ok(report) => {
             println!("format: {}", report.format);

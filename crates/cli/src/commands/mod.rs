@@ -22,6 +22,8 @@ pub(crate) fn open_archive(
     let archive = Archive::open_file_with_index_limits(path, &limits)?;
     if options.deb_data {
         archive.open_deb_data(&limits)
+    } else if options.deb_control {
+        archive.open_deb_control(&limits)
     } else {
         Ok(archive)
     }

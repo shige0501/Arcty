@@ -102,6 +102,7 @@ pub(crate) struct Options {
     pub(crate) max_normalized_bytes: u64,
     pub(crate) jobs: usize,
     pub(crate) deb_data: bool,
+    pub(crate) deb_control: bool,
 }
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -119,6 +120,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         max_normalized_bytes: 512 * 1024 * 1024,
         jobs: 0,
         deb_data: false,
+        deb_control: false,
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -205,6 +207,9 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
             }
             Some("--deb-data") => {
                 options.deb_data = true;
+            }
+            Some("--deb-control") => {
+                options.deb_control = true;
             }
             Some("--jobs") => {
                 let value = args.next().ok_or("--jobs requires a number")?;

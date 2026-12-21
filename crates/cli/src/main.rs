@@ -48,6 +48,9 @@ fn run() -> u8 {
     if options.inputs.is_empty() {
         return usage_error("an archive path is required");
     }
+    if options.deb_data && options.deb_control {
+        return usage_error("--deb-data and --deb-control cannot be combined");
+    }
     if batch::is_batch(&options) {
         return batch::run(command, &options);
     }

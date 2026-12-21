@@ -43,12 +43,12 @@ pub enum FormatErrorKind {
         offset: u64,
         message: String,
     },
-    /// A 7z coder identifies an unsupported compression or filter method.
-    /// The payload is the raw 7z method ID bytes.
+    /// A container identifies an unsupported compression or filter method.
+    /// The payload is the format's raw method identifier bytes.
     UnsupportedMethod(Vec<u8>),
-    /// The archive or one of its folders is encrypted (7zAES or an encrypted header).
+    /// The archive, its headers, or one of its entries is encrypted.
     Encrypted,
-    /// A recognized 7z feature is outside the supported subset.
+    /// A recognized feature is outside the supported subset of this format.
     UnsupportedFeature(&'static str),
     /// The archive is split across volumes, or it is truncated so referenced
     /// data lies outside the supplied input.
@@ -81,19 +81,19 @@ impl fmt::Display for FormatError {
                 write!(f, "input read failed at offset {offset}: {message}")?
             }
             FormatErrorKind::UnsupportedMethod(id) => {
-                write!(f, "unsupported 7z method ")?;
+                write!(f, "unsupported method ")?;
                 for byte in id {
                     write!(f, "{byte:02x}")?;
                 }
             }
             FormatErrorKind::Encrypted => {
-                f.write_str("encrypted 7z archives are not supported")?
+                f.write_str("encrypted archive content is not supported")?
             }
             FormatErrorKind::UnsupportedFeature(feature) => {
-                write!(f, "unsupported 7z feature: {feature}")?
+                write!(f, "unsupported archive feature: {feature}")?
             }
             FormatErrorKind::MissingVolume => f.write_str(
-                "7z data lies outside this input: multi-volume archives are not supported and the file may be truncated",
+                "archive data lies outside this input: multi-volume archives are not supported and the file may be truncated",
             )?,
             FormatErrorKind::ChecksumMismatch { expected, actual } => write!(
                 f,

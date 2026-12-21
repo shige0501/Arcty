@@ -518,7 +518,7 @@ fn unsupported_filters_encryption_and_volumes_fail_explicitly() {
         bcj.kind,
         FormatErrorKind::UnsupportedMethod(vec![0x03, 0x03, 0x01, 0x03])
     );
-    assert!(bcj.to_string().contains("unsupported 7z method 03030103"));
+    assert!(bcj.to_string().contains("unsupported method 03030103"));
 
     for name in ["encrypted_data.7z", "encrypted_header.7z"] {
         let error = open_with(fixture(name), &SevenZLimits::default()).unwrap_err();

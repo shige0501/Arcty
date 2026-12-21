@@ -75,7 +75,10 @@ impl fmt::Display for JobError {
                 "write of {requested} bytes after {written} would exceed job limit {limit}"
             ),
             Self::Incomplete { written, expected } => {
-                write!(f, "verification requires {expected} bytes but only {written} were written")
+                write!(
+                    f,
+                    "verification requires {expected} bytes but only {written} were written"
+                )
             }
             Self::NotReady { phase } => write!(f, "job is not ready to commit ({phase:?})"),
             Self::Cancelled => f.write_str("job was cancelled"),
@@ -225,9 +228,7 @@ impl Job {
                 phase: inner.phase,
                 action: "commit",
             }),
-            JobPhase::Writing => Err(JobError::NotReady {
-                phase: inner.phase,
-            }),
+            JobPhase::Writing => Err(JobError::NotReady { phase: inner.phase }),
             JobPhase::Cancelled => Err(JobError::Cancelled),
             JobPhase::Failed => Err(JobError::Failed),
             JobPhase::Done => Err(JobError::AlreadyDone),
@@ -308,6 +309,11 @@ impl ExtractionControl {
         }
     }
 
+    /// Create control state whose required output and budget match a plan.
+    pub fn for_plan(plan: &crate::plan::ExtractionPlan) -> Self {
+        Self::new(plan.total_output(), plan.limits().max_total_output)
+    }
+
     pub fn job(&self) -> &Job {
         &self.job
     }
@@ -320,7 +326,10 @@ impl ExtractionControl {
     /// a committed result stays usable.
     pub fn cancel(&self) -> Result<CancelOutcome, JobError> {
         let outcome = self.job.cancel()?;
-        if matches!(outcome, CancelOutcome::Cancelled | CancelOutcome::AlreadyCancelled) {
+        if matches!(
+            outcome,
+            CancelOutcome::Cancelled | CancelOutcome::AlreadyCancelled
+        ) {
             self.token.cancel();
         }
         Ok(outcome)
@@ -330,4 +339,3 @@ impl ExtractionControl {
         self.token.is_cancelled() || self.job.phase() == JobPhase::Cancelled
     }
 }
-

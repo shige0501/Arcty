@@ -67,7 +67,11 @@ fn safe_paths_reject_absolute_parent_device_and_windows_forms() {
         ("a/b.", PathError::TrailingDotOrSpace),
     ];
     for (input, expected) in cases {
-        assert_eq!(parse_path(input, &limits), Err(expected.clone()), "input={input:?}");
+        assert_eq!(
+            parse_path(input, &limits),
+            Err(expected.clone()),
+            "input={input:?}"
+        );
     }
 }
 
@@ -151,9 +155,7 @@ fn name_entry(raw: &[u8], flags: u16, unicode_path: UnicodePathState) -> Archive
     }
 }
 
-const CP932_NAME: &[u8] = &[
-    0x97, 0x5C, 0x92, 0x63, 0x95, 0x5C, b'.', b'c', b's', b'v',
-];
+const CP932_NAME: &[u8] = &[0x97, 0x5C, 0x92, 0xE8, 0x95, 0x5C, b'.', b'c', b's', b'v'];
 
 #[test]
 fn name_resolution_honours_utf8_and_rejects_invalid_flagged_bytes() {
@@ -213,11 +215,21 @@ fn unicode_path_must_be_valid_and_consistent_with_the_utf8_flag() {
     );
     assert_eq!(
         resolve_entry_name(
-            &name_entry(raw, 0, UnicodePathState::Invalid(UnicodePathIssue::NameCrcMismatch { expected: 1, actual: 2 })),
+            &name_entry(
+                raw,
+                0,
+                UnicodePathState::Invalid(UnicodePathIssue::NameCrcMismatch {
+                    expected: 1,
+                    actual: 2
+                })
+            ),
             None
         ),
         Err(NameResolutionError::InvalidUnicodePath(
-            UnicodePathIssue::NameCrcMismatch { expected: 1, actual: 2 }
+            UnicodePathIssue::NameCrcMismatch {
+                expected: 1,
+                actual: 2
+            }
         ))
     );
 }
@@ -241,19 +253,23 @@ fn plans_the_corpus_all_or_selected_and_rejects_unknown_ids() {
     assert_eq!(all.total_compressed(), 3495);
     for (position, entry) in all.entries().iter().enumerate() {
         assert_eq!(entry.id, EntryId(position as u32));
-        assert_eq!(entry.uncompressed_size, index.entries()[position].uncompressed_size);
+        assert_eq!(
+            entry.uncompressed_size,
+            index.entries()[position].uncompressed_size
+        );
         assert_eq!(entry.method, CompressionMethod::Deflate);
-        assert_eq!(entry.save_path.as_str(), std::str::from_utf8(&index.entries()[position].raw_name).unwrap());
+        assert_eq!(
+            entry.save_path.as_str(),
+            std::str::from_utf8(&index.entries()[position].raw_name).unwrap()
+        );
     }
-    let one = plan_extraction(
-        &index,
-        Selection::ids([EntryId(4), EntryId(4)]),
-        &options,
-    )
-    .unwrap();
+    let one = plan_extraction(&index, Selection::ids([EntryId(4), EntryId(4)]), &options).unwrap();
     assert_eq!(one.entries().len(), 1);
     assert_eq!(one.entries()[0].id, EntryId(4));
-    assert_eq!(one.entries()[0].save_path.as_str(), "archive-design-examples/overlap.zip");
+    assert_eq!(
+        one.entries()[0].save_path.as_str(),
+        "archive-design-examples/overlap.zip"
+    );
     assert_eq!(one.total_output(), 113);
     assert_eq!(one.total_compressed(), 61);
 
@@ -262,10 +278,13 @@ fn plans_the_corpus_all_or_selected_and_rejects_unknown_ids() {
     assert_eq!(empty.total_output(), 0);
 
     let unknown = plan_extraction(&index, Selection::single(EntryId(99)), &options).unwrap_err();
-    assert_eq!(unknown, PlanError {
-        entry: Some(EntryId(99)),
-        kind: PlanErrorKind::UnknownEntry(EntryId(99)),
-    });
+    assert_eq!(
+        unknown,
+        PlanError {
+            entry: Some(EntryId(99)),
+            kind: PlanErrorKind::UnknownEntry(EntryId(99)),
+        }
+    );
 }
 
 #[test]
@@ -277,17 +296,27 @@ fn plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_
     assert_eq!(plan.entries().len(), 1);
     assert_eq!(plan.entries()[0].save_path.as_str(), "folder/a.txt");
 
-    let error = run_plan(&[dir.clone(), file.clone()], Selection::single(EntryId(0)), &options)
-        .unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(0)),
-        kind: PlanErrorKind::UnsupportedEntryKind(EntryKind::Directory),
-    });
+    let error = run_plan(
+        &[dir.clone(), file.clone()],
+        Selection::single(EntryId(0)),
+        &options,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::UnsupportedEntryKind(EntryKind::Directory),
+        }
+    );
 
     let symlink = Entry::store("link", b"target").symlink();
     let error = run_plan(&[file.clone(), symlink], Selection::All, &options).unwrap_err();
     assert_eq!(error.entry, Some(EntryId(1)));
-    assert!(matches!(error.kind, PlanErrorKind::UnsupportedEntryKind(EntryKind::Symlink)));
+    assert!(matches!(
+        error.kind,
+        PlanErrorKind::UnsupportedEntryKind(EntryKind::Symlink)
+    ));
 }
 
 #[test]
@@ -297,46 +326,80 @@ fn plan_rejects_encrypted_unknown_method_and_unrecognized_flags() {
         let mut entry = Entry::store("secret.txt", b"cipher");
         entry.flags = flags;
         let error = run_plan(&[entry], Selection::All, &options).unwrap_err();
-        assert_eq!(error, PlanError { entry: Some(EntryId(0)), kind: PlanErrorKind::Encrypted });
+        assert_eq!(
+            error,
+            PlanError {
+                entry: Some(EntryId(0)),
+                kind: PlanErrorKind::Encrypted
+            }
+        );
     }
     let mut patched = Entry::store("patched.txt", b"x");
     patched.flags = 0x0020;
     assert_eq!(
         run_plan(&[patched], Selection::All, &options).unwrap_err(),
-        PlanError { entry: Some(EntryId(0)), kind: PlanErrorKind::UnsupportedFlags(0x0020) }
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::UnsupportedFlags(0x0020)
+        }
     );
     let mut unknown = Entry::store("opaque", b"x").deflated();
     unknown.method = 12;
     assert_eq!(
         run_plan(&[unknown], Selection::All, &options).unwrap_err(),
-        PlanError { entry: Some(EntryId(0)), kind: PlanErrorKind::UnsupportedMethod(12) }
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::UnsupportedMethod(12)
+        }
     );
 }
 
 #[test]
 fn plan_rejects_unsafe_names_and_applies_path_limits_after_resolution() {
     let options = PlanOptions::default();
-    let error = run_plan(&[Entry::store("../evil.txt", b"x")], Selection::All, &options).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(0)),
-        kind: PlanErrorKind::UnsafePath(PathError::ParentReference),
-    });
+    let error = run_plan(
+        &[Entry::store("../evil.txt", b"x")],
+        Selection::All,
+        &options,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::UnsafePath(PathError::ParentReference),
+        }
+    );
 
     let options = PlanOptions {
-        limits: Limits { max_depth: 2, ..Limits::default() },
+        limits: Limits {
+            max_depth: 2,
+            ..Limits::default()
+        },
         ..PlanOptions::default()
     };
     let error = run_plan(&[Entry::store("a/b/c.txt", b"x")], Selection::All, &options).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(0)),
-        kind: PlanErrorKind::UnsafePath(PathError::TooDeep { limit: 2 }),
-    });
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::UnsafePath(PathError::TooDeep { limit: 2 }),
+        }
+    );
 
-    let error = run_plan(&[Entry::store("a\0b.txt", b"x")], Selection::All, &PlanOptions::default()).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(0)),
-        kind: PlanErrorKind::UnsafePath(PathError::ControlCharacter),
-    });
+    let error = run_plan(
+        &[Entry::store("a\0b.txt", b"x")],
+        Selection::All,
+        &PlanOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::UnsafePath(PathError::ControlCharacter),
+        }
+    );
 }
 
 #[test]
@@ -352,22 +415,33 @@ fn plan_resolves_unicode_path_and_rechecks_legacy_collisions() {
     utf8_entry.central_extra = unicode_path_extra(raw, unicode);
     utf8_entry.flags = 0x0800;
     let error = run_plan(&[utf8_entry], Selection::All, &PlanOptions::default()).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(0)),
-        kind: PlanErrorKind::NameResolution(NameResolutionError::ContradictoryUnicodePath),
-    });
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::NameResolution(NameResolutionError::ContradictoryUnicodePath),
+        }
+    );
 
     let cp932 = Entry::store(CP932_NAME.to_vec(), b"legacy");
-    let error = run_plan(&[cp932.clone()], Selection::All, &PlanOptions::default()).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(0)),
-        kind: PlanErrorKind::NameResolution(NameResolutionError::AmbiguousEncoding),
-    });
+    let error = run_plan(
+        std::slice::from_ref(&cp932),
+        Selection::All,
+        &PlanOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::NameResolution(NameResolutionError::AmbiguousEncoding),
+        }
+    );
     let options = PlanOptions {
         legacy_name_encoding: Some(LegacyNameEncoding::Windows31J),
         ..PlanOptions::default()
     };
-    let plan = run_plan(&[cp932.clone()], Selection::All, &options).unwrap();
+    let plan = run_plan(std::slice::from_ref(&cp932), Selection::All, &options).unwrap();
     assert_eq!(plan.entries()[0].save_path.as_str(), "予定表.csv");
 
     let mut utf8_same = Entry::store("予定表.csv".as_bytes().to_vec(), b"utf8");
@@ -375,31 +449,49 @@ fn plan_resolves_unicode_path_and_rechecks_legacy_collisions() {
     let error = run_plan(&[cp932, utf8_same], Selection::All, &options).unwrap_err();
     assert!(matches!(
         error,
-        PlanError { entry: Some(EntryId(1)), kind: PlanErrorKind::NameConflict { first: EntryId(0), second: EntryId(1), .. } }
+        PlanError {
+            entry: Some(EntryId(1)),
+            kind: PlanErrorKind::NameConflict {
+                first: EntryId(0),
+                second: EntryId(1),
+                ..
+            }
+        }
     ));
 }
 
 #[test]
 fn plan_detects_duplicate_case_normalization_and_file_directory_conflicts() {
     let options = PlanOptions::default();
+    let mut composed = Entry::store("Café.txt".as_bytes().to_vec(), b"1");
+    composed.flags = 0x0800;
+    let mut decomposed = Entry::store("Cafe\u{301}.txt".as_bytes().to_vec(), b"2");
+    decomposed.flags = 0x0800;
+    let mut fullwidth = Entry::store("Ａ.txt".as_bytes().to_vec(), b"1");
+    fullwidth.flags = 0x0800;
     let conflict_cases: Vec<(Entry, Entry)> = vec![
         (Entry::store("a.txt", b"1"), Entry::store("a.txt", b"2")),
-        (Entry::store("Readme.md", b"1"), Entry::store("readme.md", b"2")),
         (
-            Entry::store("Café.txt".as_bytes().to_vec(), b"1"),
-            Entry::store("Cafe\u{301}.txt".as_bytes().to_vec(), b"2"),
+            Entry::store("Readme.md", b"1"),
+            Entry::store("readme.md", b"2"),
         ),
-        (
-            Entry::store("Ａ.txt".as_bytes().to_vec(), b"1"),
-            Entry::store("a.txt", b"2"),
-        ),
+        (composed, decomposed),
+        (fullwidth, Entry::store("a.txt", b"2")),
         (Entry::store("a", b"1"), Entry::store("a/b", b"2")),
         (Entry::store("a/b", b"1"), Entry::store("a", b"2")),
     ];
     for (first, second) in conflict_cases {
-        let error = run_plan(&[first.clone(), second.clone()], Selection::All, &options).unwrap_err();
+        let error =
+            run_plan(&[first.clone(), second.clone()], Selection::All, &options).unwrap_err();
         assert!(
-            matches!(error.kind, PlanErrorKind::NameConflict { first: EntryId(0), second: EntryId(1), .. }),
+            matches!(
+                error.kind,
+                PlanErrorKind::NameConflict {
+                    first: EntryId(0),
+                    second: EntryId(1),
+                    ..
+                }
+            ),
             "entries {:?} and {:?}: {error:?}",
             first.name,
             second.name
@@ -416,47 +508,92 @@ fn plan_detects_duplicate_case_normalization_and_file_directory_conflicts() {
 
 #[test]
 fn plan_enforces_file_and_total_budgets_before_extraction() {
-    let big = Entry::store("big.bin", b"x").deflated().with_sizes(1, 1024).crc32_override(0);
+    let big = Entry::store("big.bin", b"x")
+        .deflated()
+        .with_sizes(1, 1024)
+        .crc32_override(0);
     let options = PlanOptions {
-        limits: Limits { max_file_size: 1023, ..Limits::default() },
+        limits: Limits {
+            max_file_size: 1023,
+            ..Limits::default()
+        },
         ..PlanOptions::default()
     };
-    let error = run_plan(&[big.clone()], Selection::All, &options).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(0)),
-        kind: PlanErrorKind::LimitExceeded { resource: "file_size", limit: 1023, requested: 1024 },
-    });
+    let error = run_plan(std::slice::from_ref(&big), Selection::All, &options).unwrap_err();
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(0)),
+            kind: PlanErrorKind::LimitExceeded {
+                resource: "file_size",
+                limit: 1023,
+                requested: 1024
+            },
+        }
+    );
 
-    let entry = Entry::store("data.bin", b"x").deflated().with_sizes(1, 600).crc32_override(0);
+    let entry = Entry::store("data.bin", b"x")
+        .deflated()
+        .with_sizes(1, 600)
+        .crc32_override(0);
     let options = PlanOptions {
-        limits: Limits { max_total_output: 1000, ..Limits::default() },
+        limits: Limits {
+            max_total_output: 1000,
+            ..Limits::default()
+        },
         ..PlanOptions::default()
     };
     let error = run_plan(&[entry.clone(), entry.clone()], Selection::All, &options).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(1)),
-        kind: PlanErrorKind::LimitExceeded { resource: "total_output", limit: 1000, requested: 1200 },
-    });
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(1)),
+            kind: PlanErrorKind::LimitExceeded {
+                resource: "total_output",
+                limit: 1000,
+                requested: 1200
+            },
+        }
+    );
 
     let options = PlanOptions {
-        limits: Limits { max_decoded_bytes: 1000, ..Limits::default() },
+        limits: Limits {
+            max_decoded_bytes: 1000,
+            ..Limits::default()
+        },
         ..PlanOptions::default()
     };
     let error = run_plan(&[entry.clone(), entry], Selection::All, &options).unwrap_err();
-    assert_eq!(error, PlanError {
-        entry: Some(EntryId(1)),
-        kind: PlanErrorKind::LimitExceeded { resource: "decoded_bytes", limit: 1000, requested: 1200 },
-    });
+    assert_eq!(
+        error,
+        PlanError {
+            entry: Some(EntryId(1)),
+            kind: PlanErrorKind::LimitExceeded {
+                resource: "decoded_bytes",
+                limit: 1000,
+                requested: 1200
+            },
+        }
+    );
 }
 
 #[test]
 fn plan_budget_is_recomputed_for_the_actual_selection() {
     let entries = [
-        Entry::store("a.bin", b"x").deflated().with_sizes(1, 600).crc32_override(0),
-        Entry::store("b.bin", b"y").deflated().with_sizes(1, 600).crc32_override(0),
+        Entry::store("a.bin", b"x")
+            .deflated()
+            .with_sizes(1, 600)
+            .crc32_override(0),
+        Entry::store("b.bin", b"y")
+            .deflated()
+            .with_sizes(1, 600)
+            .crc32_override(0),
     ];
     let options = PlanOptions {
-        limits: Limits { max_total_output: 1000, ..Limits::default() },
+        limits: Limits {
+            max_total_output: 1000,
+            ..Limits::default()
+        },
         ..PlanOptions::default()
     };
     let plan = run_plan(&entries, Selection::single(EntryId(1)), &options).unwrap();
@@ -464,4 +601,3 @@ fn plan_budget_is_recomputed_for_the_actual_selection() {
     assert_eq!(plan.total_output(), 600);
     assert_eq!(plan.limits().max_total_output, 1000);
 }
-

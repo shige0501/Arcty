@@ -629,7 +629,7 @@ where
         }
         match outcome.status {
             DecodeStatus::Finished => {
-                if decoder.stream_bytes_consumed() != entry.compressed_size {
+                if decoder.stream_bytes_consumed() != entry.data_range.len() {
                     return Err(DecodeFailure::Codec(CodecError::TrailingData));
                 }
                 return Ok(());

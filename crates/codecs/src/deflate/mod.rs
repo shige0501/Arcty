@@ -140,6 +140,11 @@ impl DeflateDecoder {
     /// Input is buffered, so `consumed_input` reports acceptance into that
     /// buffer rather than logical stream consumption; use
     /// [`DeflateDecoder::stream_bytes_consumed`] for the latter.
+    ///
+    /// A zero-length output slice cannot make progress in a compressed block:
+    /// the decoder returns `NeedOutput` with zero produced bytes until the
+    /// caller supplies capacity. On `Err`, discard any bytes written into
+    /// `output` during that call; no `produced_output` count is returned.
     pub fn decode(&mut self, input: &[u8], output: &mut [u8]) -> Result<DecodeOutcome, CodecError> {
         if let Some(error) = &self.error {
             return Err(error.clone());

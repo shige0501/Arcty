@@ -344,12 +344,9 @@ impl DeflateDecoder {
                             return Ok(DecodeStatus::NeedOutput);
                         }
                         let count = pending.remaining.min(space);
-                        for index in 0..count {
-                            let Some(byte) = self.history.byte_at_distance(pending.distance) else {
-                                return Err(CodecError::InvalidDistance(pending.distance as u32));
-                            };
-                            output[*produced + index] = byte;
-                            self.history.push(byte);
+                        let destination = &mut output[*produced..*produced + count];
+                        if !self.history.copy_match_to(pending.distance, destination) {
+                            return Err(CodecError::InvalidDistance(pending.distance as u32));
                         }
                         *produced += count;
                         self.total_output += count as u64;

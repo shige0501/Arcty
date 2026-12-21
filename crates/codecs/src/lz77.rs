@@ -147,6 +147,64 @@ impl HistoryWindow {
         Some(self.bytes[index])
     }
 
+    /// Copy a legal match of `out.len()` bytes from `distance` positions
+    /// behind the next write position, updating the history ring atomically.
+    /// Returns false when `distance` is zero or exceeds the available history.
+    /// Overlapping matches repeat the pattern already written in `out`.
+    pub fn copy_match_to(&mut self, distance: usize, out: &mut [u8]) -> bool {
+        if distance == 0 || distance > self.len || out.len() > WINDOW_SIZE {
+            return false;
+        }
+        let count = out.len();
+        if count == 0 {
+            return true;
+        }
+        let read = (self.write_pos + WINDOW_SIZE - distance) % WINDOW_SIZE;
+        if distance >= count {
+            // No overlap with bytes produced by this match: read the history
+            // range first, then append the result to the ring in chunks.
+            let mut copied = 0usize;
+            let mut cursor = read;
+            while copied < count {
+                let available = (WINDOW_SIZE - cursor).min(count - copied);
+                out[copied..copied + available]
+                    .copy_from_slice(&self.bytes[cursor..cursor + available]);
+                copied += available;
+                cursor = (cursor + available) % WINDOW_SIZE;
+            }
+        } else {
+            // Overlapping match: the first `distance` bytes come from history;
+            // the rest repeats the pattern already produced in `out`.
+            let mut copied = 0usize;
+            let mut cursor = read;
+            while copied < distance {
+                let available = (WINDOW_SIZE - cursor).min(distance - copied);
+                out[copied..copied + available]
+                    .copy_from_slice(&self.bytes[cursor..cursor + available]);
+                copied += available;
+                cursor = (cursor + available) % WINDOW_SIZE;
+            }
+            let mut filled = distance;
+            while filled < count {
+                let chunk = filled.min(count - filled);
+                out.copy_within(0..chunk, filled);
+                filled += chunk;
+            }
+        }
+        let mut appended = 0usize;
+        while appended < count {
+            let space = WINDOW_SIZE - self.write_pos;
+            let chunk = space.min(count - appended);
+            self.bytes[self.write_pos..self.write_pos + chunk]
+                .copy_from_slice(&out[appended..appended + chunk]);
+            appended += chunk;
+            self.write_pos = (self.write_pos + chunk) % WINDOW_SIZE;
+        }
+        self.len = (self.len + count).min(WINDOW_SIZE);
+        self.total_output = self.total_output.saturating_add(count as u64);
+        true
+    }
+
     /// Logical oldest-to-newest history snapshot (at most 32 KiB).
     pub fn to_vec(&self) -> Vec<u8> {
         let start = (self.write_pos + WINDOW_SIZE - self.len) % WINDOW_SIZE;

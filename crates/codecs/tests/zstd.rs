@@ -74,3 +74,21 @@ fn decodes_zstd_with_dictionary_and_requires_it() {
     );
     assert!(decompress_zstd(&compressed, 4096).is_err());
 }
+
+#[test]
+fn malformed_dictionary_compressed_zstd_never_panics() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dict = std::fs::read(base.join("dict")).unwrap();
+    let good = std::fs::read(base.join("dict_payload.zst")).unwrap();
+    let limit = 4096u64;
+    for length in 0..good.len() {
+        let _ = arcty_codecs::zstd::decompress_zstd_with_dictionary(&good[..length], limit, &dict);
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = arcty_codecs::zstd::decompress_zstd_with_dictionary(&mutated, limit, &dict);
+        }
+    }
+}

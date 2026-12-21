@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（109 件）
+### codecs（111 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **350 件**（codecs 109、formats 112、extract 41、archive 62、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **352 件**（codecs 111、formats 112、extract 41、archive 62、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 350 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 352 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 350 件成功（2026-12-21、Zstandard 辞書の ZIP/7z/deb 伝播後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 Zstandard 辞書の ZIP/7z/deb 伝播後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 Zstandard 辞書の ZIP/7z/deb 伝播後再確認） |
@@ -220,6 +220,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **LZ4 ストリーミング経路のマッチコピー最適化（タスク4/6）**: `StreamOutput::copy_match` を追加し、`decode_block_stream` のバイト単位コピーをパターンチャンクの `extend_from_within` とリングへの一括追記へ変更。既存の LZ4 テスト通過。SIMD 化は未実施。
 - **履歴リング `copy_match_to` の境界テスト（タスク4/12）**: 重複マッチ（distance 3, length 10）、不正距離（0・履歴長超過）、リング折り返し、distance=32768 の長距離コピーを検証する単体テストを追加。
 - **LZ4 / Zstandard の破損入力耐性テスト（タスク12）**: LZ4 複数ブロック参照フレームの全先頭切り詰めと先頭64バイトの全ビット反転、Zstd 参照フレームの全切り詰めと全ビット反転を実行し、panic せず出力上限内であることを確認。
+- **辞書付き Zstd / legacy LZ4 の破損入力耐性テスト（タスク12）**: 辞書付き `dict_payload.zst` の全切り詰め・全ビット反転、legacy 複数ブロック LZ4 の97バイト刻み切り詰めと先頭16バイトの全ビット反転で panic せず出力上限内であることを確認。
 - **CAB パーサーの破損入力耐性テスト（タスク12）**: plain.cab の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。
 - **7z / LHA パーサーの破損入力耐性テスト（タスク12）**: `lzma2_encoded.7z` と `level2_lh5.lzh` の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。
 - **XZ 複数ブロックの並列復号（タスク3/9）**: 単一 XZ ストリーム内の独立した LZMA2 ブロックをメタデータ検証後に `available_parallelism` に応じて並列デコードし、元の順序でチェック・sink 出力する経路を追加。`xz --block-size=256` 生成の4ブロック参照ベクターで順序・内容・出力上限を検証。

@@ -209,3 +209,28 @@ fn decodes_multiple_legacy_lz4_blocks_in_order() {
     .unwrap();
     assert_eq!(streamed, expected);
 }
+
+#[test]
+fn malformed_legacy_lz4_blocks_never_panic() {
+    let frame = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/lz4/multiblock_legacy.lz4"),
+    )
+    .unwrap();
+    let limit = 20_000_000u64;
+    // Exercise truncation at the header, block boundary, and inside the blocks.
+    for length in (0..frame.len()).step_by(97) {
+        if let Ok(out) = decompress_lz4(&frame[..length], limit) {
+            assert!(out.len() as u64 <= limit);
+        }
+    }
+    for index in 0..frame.len().min(16) {
+        for bit in 0..8u8 {
+            let mut mutated = frame.clone();
+            mutated[index] ^= 1 << bit;
+            if let Ok(out) = decompress_lz4(&mutated, limit) {
+                assert!(out.len() as u64 <= limit);
+            }
+        }
+    }
+}

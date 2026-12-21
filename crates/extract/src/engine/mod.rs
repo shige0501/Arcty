@@ -381,6 +381,7 @@ where
         }
         CompressionMethod::Bzip2 => stream_bzip2(input, entry, cancel, on_output)?,
         CompressionMethod::Lzma => stream_lzma(input, entry, cancel, on_output)?,
+        CompressionMethod::Xz => stream_xz(input, entry, cancel, on_output)?,
         CompressionMethod::Other(method) => return Err(DecodeFailure::Unsupported(method)),
         CompressionMethod::Gzip
         | CompressionMethod::Lha(_)
@@ -473,6 +474,21 @@ where
         limits,
     )
     .map_err(|error| DecodeFailure::Data(format!("lzma: {error}")))?;
+    emit_decoded(&output, cancel, on_output)
+}
+
+fn stream_xz<F>(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+    cancel: &CancelToken,
+    on_output: &mut F,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    let compressed = read_entry_bytes(input, entry)?;
+    let output = arcty_codecs::xz::decompress_xz(&compressed, entry.uncompressed_size)
+        .map_err(|error| DecodeFailure::Data(format!("xz: {error}")))?;
     emit_decoded(&output, cancel, on_output)
 }
 

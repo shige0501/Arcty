@@ -23,6 +23,7 @@ pub enum CompressionMethod {
     Deflate,
     Bzip2,
     Lzma,
+    Xz,
     Gzip,
     Lha([u8; 5]),
     SevenZip(u64),
@@ -37,6 +38,7 @@ impl CompressionMethod {
             8 => Self::Deflate,
             12 => Self::Bzip2,
             14 => Self::Lzma,
+            95 => Self::Xz,
             other => Self::Other(other),
         }
     }
@@ -47,6 +49,7 @@ impl CompressionMethod {
             Self::Deflate => 8,
             Self::Bzip2 => 12,
             Self::Lzma => 14,
+            Self::Xz => 95,
             Self::Gzip | Self::Lha(_) | Self::SevenZip(_) | Self::Rar(_) => u16::MAX,
             Self::Other(other) => other,
         }
@@ -60,6 +63,7 @@ impl fmt::Display for CompressionMethod {
             Self::Deflate => f.write_str("deflate"),
             Self::Bzip2 => f.write_str("bzip2"),
             Self::Lzma => f.write_str("lzma"),
+            Self::Xz => f.write_str("xz"),
             Self::Gzip => f.write_str("gzip"),
             Self::Lha(method) => write!(f, "{}", String::from_utf8_lossy(method)),
             Self::SevenZip(0) => f.write_str("copy"),

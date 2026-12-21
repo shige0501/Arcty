@@ -1777,3 +1777,24 @@ fn tar_probe_is_streamed_beyond_normalized_limit() {
     assert_eq!(probe.format, ArchiveFormat::Tar);
     assert_eq!(probe.entry_count, 1);
 }
+
+#[test]
+fn supports_zip_xz_method_95() {
+    let bytes = decode_hex("50 4b 03 04 14 00 00 00 5f 00 00 00 00 00 40 c3 8c 33 5c 00 00 00 7c 01 00 00 05 00 00 00 61 2e 74 78 74 fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 00 21 01 16 00 00 00 74 2f e5 a3 e0 01 7b 00 1c 5d 00 34 19 49 ee 8d e9 18 59 cc 25 0a 12 63 45 36 a8 d9 5e 50 66 7b 82 19 e7 74 ac 00 00 00 a0 4f 66 f5 4b 5f 9d 05 00 01 38 fc 02 00 00 00 ca 24 b1 0c b1 c4 67 fb 02 00 00 00 00 04 59 5a 50 4b 01 02 14 00 14 00 00 00 5f 00 00 00 00 00 40 c3 8c 33 5c 00 00 00 7c 01 00 00 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 61 2e 74 78 74 50 4b 05 06 00 00 00 00 01 00 01 00 33 00 00 00 7f 00 00 00 00 00");
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries[0].method, arcty_archive::CompressionMethod::Xz);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified(), "{report:?}");
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["a.txt"],
+        b"hello zip xz world\n".repeat(20)
+    );
+}

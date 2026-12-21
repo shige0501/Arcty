@@ -169,7 +169,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 ## 7. 既知の制約・未実施
 
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、他方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
-- RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）のみ。RAR5 圧縮方式 1〜5、暗号化、ソリッド、複数ボリュームの結合は未実装で、RAR4 は識別のみ。7z は Copy/LZMA/LZMA2/bzip2/Deflate・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2/IA64 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
+- RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）、および RAR4 の平文ヘッダー一覧と Store（method 0x30）まで。RAR5 圧縮方式 1〜5、RAR4 圧縮、暗号化、ソリッド、複数ボリュームの結合は未実装。7z は Copy/LZMA/LZMA2/bzip2/Deflate・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2/IA64 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
 - 非 ZIP 形式は初期実装として、アダプターが復号済みペイロードを上限付きメモリバッファ（`max_normalized_bytes`、既定 512 MiB）へ正規化する。`tar.gz`・LHA・7z・RAR5 は開く段階で復号が走るため、ZIP のようなチャンク単位の逐次展開、開く段階の Ctrl-C、進捗通知、巨大書庫の低メモリ処理はまだ保証しない。7z ソリッドの複数項目は項目ごとにフォルダーを復号する。
 - 基本設計の候補形式 `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は未実装。`.xz` / `.bz2` / `.zst` 単体、`.Z`、`.iso`、`.wim`、`.dmg` も未実装。
 - `.deb` は ar メンバーを一覧・選択展開するもので、`control.tar.*` / `data.tar.*` のネストを自動展開しない。`.cpio` は newc/crc のみで旧 binary/odc と gzip 圧縮 initramfs の自動複合展開は未対応。LZ4 はプリセット辞書 ID と legacy 形式を拒否する。
@@ -233,6 +233,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **Zstandard 連結フレーム（タスク9）**: `decompress_zstd_to_sink` が `StreamingDecoder::into_parts` の残りスライスを次フレームへ渡し、連結された複数 Zstd フレームを順に出力するよう対応。2フレーム連結参照ベクターで内容一致を確認。
 - **LZ4 legacy 複数ブロックの linked 履歴（タスク9）**: legacy フレームのブロックを独立履歴ではなく同一フレームの履歴を共有して復号するよう修正（一括経路は `decode_block` に frame_start、sink 経路は `decode_block_stream(..., false, ...)`）。`lz4 -l -B4` 生成の複数ブロック legacy 参照フレームで一括・sink 両経路の一致を確認。
 - **CAB ディレクトリ属性（タスク9）**: CFFILE の attribs に 0x10 が立つ場合は `EntryKind::Directory` として分類し、通常ファイルと区別する。既存の plain.cab / mszip.cab テスト通過。
+- **RAR4 Store 対応（タスク10）**: `open_rar4` で RAR4 の平文ヘッダー（CRC16 検証）を解析し、method 0x30 の Store 項目を入力の遅延範囲として公開する。圧縮項目は `CompressionMethod::Rar(method)` で計画時に拒否、暗号化・分割・ソリッド・複数ボリュームは明示エラー。既存の `rar4_store.rar` フィクスチャで probe / extract（hello.txt）を確認。
 - **CAB（Microsoft Cabinet）対応（タスク9）**: `crates/archive/src/adapters/cab.rs` で `MSCF` ヘッダー、フォルダー、CFFILE、CFDATA を解析し、非圧縮フォルダーと独立 MSZIP ブロック（`CK` + raw Deflate）をスプールへ展開する。複数キャビネット・LZX/Quantum 等は明示エラー。cabarchive 生成の plain.cab / mszip.cab 参照フィクスチャで facade 抽出を確認。
 - **CAB CFDATA チェックサム検証（タスク9）**: 非ゼロの CFDATA チェックサムをヘッダー（cbData/cbUncomp）を seed とするワード XOR で検証し、不一致を明示エラーにする。plain.cab のチェックサム破損テストを追加。
 - **CAB MSZIP の前ブロック辞書（タスク9）**: raw Deflate に `decompress_with_dictionary` を追加し、MSZIP の各ブロックを前ブロックの非圧縮 32KiB を履歴辞書として復号する。cabarchive 生成の複数ブロック `mszip_multi.cab`（約70KB）で抽出一致を確認。

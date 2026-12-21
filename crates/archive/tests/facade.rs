@@ -678,12 +678,18 @@ fn rar5_compressed_encrypted_and_rar4_cases_fail_explicitly() {
     ));
 
     let rar4 = rar_fixture("rar4_store.rar");
-    let error = Archive::open_bytes(rar4).unwrap_err();
-    assert_eq!(error.stage, ErrorStage::Open);
-    assert!(matches!(
-        error.kind,
-        ErrorKind::Format(FormatErrorKind::InvalidData(_))
-    ));
+    let probe = Archive::probe_bytes(&rar4).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Rar);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(rar4).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hello rar5\n");
 }
 
 fn sevenz_fixture(name: &str) -> Vec<u8> {

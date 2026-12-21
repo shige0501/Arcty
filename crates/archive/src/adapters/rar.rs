@@ -171,3 +171,256 @@ pub(crate) fn open_rar(
         ArchiveIndex::from_normalized_entries(entries),
     ))
 }
+
+/// Parse RAR 4.x plaintext headers and expose Store entries as lazy ranges.
+/// Compressed entries remain listed with their original method so planning
+/// rejects them explicitly. Encrypted, split, solid and multi-volume headers
+/// are rejected during open.
+#[allow(clippy::chunks_exact_to_as_chunks)]
+pub(crate) fn open_rar4(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<(ArchiveFormat, ArchiveIndex), ArchiveError> {
+    use arcty_codecs::crc32::crc32;
+    let len = input.len();
+    let mut pos = 7u64;
+    let mut entries = Vec::new();
+    let mut saw_main = false;
+    loop {
+        if pos + 7 > len {
+            if pos == len {
+                break;
+            }
+            return Err(format_data(stage, "RAR4 header is truncated".to_owned()));
+        }
+        let mut base = [0u8; 7];
+        input.read_exact_at(pos, &mut base).map_err(|error| {
+            ArchiveError::io(
+                stage,
+                format!("could not read RAR4 header: {}", error.message),
+            )
+        })?;
+        let stored_crc = u16::from_le_bytes([base[0], base[1]]);
+        let typ = base[2];
+        let flags = u16::from_le_bytes([base[3], base[4]]);
+        let size = u16::from_le_bytes([base[5], base[6]]) as u64;
+        if size < 7 || pos + size > len {
+            return Err(format_data(stage, "RAR4 header size is invalid".to_owned()));
+        }
+        let mut header = vec![0u8; size as usize];
+        input.read_exact_at(pos, &mut header).map_err(|error| {
+            ArchiveError::io(
+                stage,
+                format!("could not read RAR4 header: {}", error.message),
+            )
+        })?;
+        let actual_crc = (crc32(&header[2..]) & 0xFFFF) as u16;
+        if actual_crc != stored_crc {
+            return Err(format_data(
+                stage,
+                format!("RAR4 header CRC mismatch at offset {pos}"),
+            ));
+        }
+        let long_block = flags & 0x8000 != 0;
+        match typ {
+            0x73 => {
+                // Main archive header.
+                if flags & (0x0001 | 0x0008 | 0x0200) != 0 {
+                    return Err(format_data(
+                        stage,
+                        "RAR4 multi-volume, solid or encrypted headers are not supported"
+                            .to_owned(),
+                    ));
+                }
+                saw_main = true;
+            }
+            0x74 => {
+                // File header.
+                if !saw_main {
+                    return Err(format_data(
+                        stage,
+                        "RAR4 file header precedes main header".to_owned(),
+                    ));
+                }
+                if flags & 0x0004 != 0 {
+                    return Err(format_data(
+                        stage,
+                        "RAR4 encrypted entries are not supported".to_owned(),
+                    ));
+                }
+                if flags & 0x0003 != 0 {
+                    return Err(format_data(
+                        stage,
+                        "RAR4 split entries are not supported".to_owned(),
+                    ));
+                }
+                let mut p = 7usize;
+                if header.len() < p + 25 {
+                    return Err(format_data(
+                        stage,
+                        "RAR4 file header is truncated".to_owned(),
+                    ));
+                }
+                let mut pack = u32::from_le_bytes(header[p..p + 4].try_into().unwrap()) as u64;
+                let mut unp = u32::from_le_bytes(header[p + 4..p + 8].try_into().unwrap()) as u64;
+                p += 8;
+                let _host = header[p];
+                p += 1;
+                let file_crc = u32::from_le_bytes(header[p..p + 4].try_into().unwrap());
+                p += 4;
+                let _ftime = u32::from_le_bytes(header[p..p + 4].try_into().unwrap());
+                p += 4;
+                let _ver = header[p];
+                let method = header[p + 1];
+                let name_size =
+                    u16::from_le_bytes(header[p + 2..p + 4].try_into().unwrap()) as usize;
+                let _attr = u32::from_le_bytes(header[p + 4..p + 8].try_into().unwrap());
+                p += 8;
+                if flags & 0x0100 != 0 {
+                    if header.len() < p + 8 {
+                        return Err(format_data(
+                            stage,
+                            "RAR4 large size fields are truncated".to_owned(),
+                        ));
+                    }
+                    let high_pack = u32::from_le_bytes(header[p..p + 4].try_into().unwrap()) as u64;
+                    let high_unp =
+                        u32::from_le_bytes(header[p + 4..p + 8].try_into().unwrap()) as u64;
+                    pack |= high_pack << 32;
+                    unp |= high_unp << 32;
+                    p += 8;
+                }
+                if name_size == 0
+                    || name_size > limits.max_name_bytes
+                    || p + name_size > header.len()
+                {
+                    return Err(format_data(stage, "RAR4 file name is invalid".to_owned()));
+                }
+                let mut name = header[p..p + name_size].to_vec();
+                while name.last() == Some(&0) {
+                    name.pop();
+                }
+                if flags & 0x0200 != 0 {
+                    let mut units = Vec::with_capacity(name.len() / 2);
+                    for pair in name.chunks_exact(2) {
+                        units.push(u16::from_le_bytes([pair[0], pair[1]]));
+                    }
+                    name = String::from_utf16_lossy(&units).into_bytes();
+                }
+                if name.is_empty() {
+                    return Err(format_data(stage, "RAR4 file name is empty".to_owned()));
+                }
+                let data_start = pos + size;
+                let data_end = data_start
+                    .checked_add(pack)
+                    .filter(|&end| end <= len)
+                    .ok_or_else(|| format_data(stage, "RAR4 file data is truncated".to_owned()))?;
+                let is_directory = flags & 0x00E0 == 0x00E0;
+                let id = EntryId(entries.len() as u32);
+                if entries.len() >= limits.max_entries {
+                    return Err(format_data(
+                        stage,
+                        "RAR4 entry count exceeds the limit".to_owned(),
+                    ));
+                }
+                if is_directory {
+                    entries.push(ArchiveEntry {
+                        id,
+                        raw_name: name.clone(),
+                        name_encoding: name_encoding(&name),
+                        unicode_path: UnicodePathState::Absent,
+                        method: CompressionMethod::Store,
+                        flags: 0,
+                        crc32: 0,
+                        compressed_size: 0,
+                        uncompressed_size: 0,
+                        local_header_offset: 0,
+                        data_range: ByteRange::new(data_start, 0).unwrap(),
+                        descriptor_kind: DescriptorKind::None,
+                        kind: EntryKind::Directory,
+                        external_attributes: 0,
+                        version_made_by: 0,
+                        decoded: false,
+                        has_integrity: false,
+                        zip64: false,
+                    });
+                } else if method == 0x30 {
+                    let range = ByteRange::new(data_start, pack).ok_or_else(|| {
+                        format_data(stage, "RAR4 data range overflows".to_owned())
+                    })?;
+                    entries.push(ArchiveEntry {
+                        id,
+                        raw_name: name.clone(),
+                        name_encoding: name_encoding(&name),
+                        unicode_path: UnicodePathState::Absent,
+                        method: CompressionMethod::Store,
+                        flags: 0,
+                        crc32: file_crc,
+                        compressed_size: pack,
+                        uncompressed_size: unp,
+                        local_header_offset: 0,
+                        data_range: range,
+                        descriptor_kind: DescriptorKind::None,
+                        kind: EntryKind::File,
+                        external_attributes: 0,
+                        version_made_by: 0,
+                        decoded: false,
+                        has_integrity: true,
+                        zip64: false,
+                    });
+                } else {
+                    entries.push(ArchiveEntry {
+                        id,
+                        raw_name: name.clone(),
+                        name_encoding: name_encoding(&name),
+                        unicode_path: UnicodePathState::Absent,
+                        method: CompressionMethod::Rar(method),
+                        flags: 0,
+                        crc32: 0,
+                        compressed_size: pack,
+                        uncompressed_size: unp,
+                        local_header_offset: 0,
+                        data_range: ByteRange::new(data_end, 0).unwrap(),
+                        descriptor_kind: DescriptorKind::None,
+                        kind: EntryKind::File,
+                        external_attributes: 0,
+                        version_made_by: 0,
+                        decoded: false,
+                        has_integrity: false,
+                        zip64: false,
+                    });
+                }
+                pos = data_end;
+                continue;
+            }
+            0x7B => break,
+            _ => {}
+        }
+        let mut next = pos + size;
+        if long_block && typ != 0x74 {
+            if pos + 11 > len {
+                return Err(format_data(stage, "RAR4 add size is truncated".to_owned()));
+            }
+            let mut add = [0u8; 4];
+            input.read_exact_at(pos + 7, &mut add).map_err(|error| {
+                ArchiveError::io(
+                    stage,
+                    format!("could not read RAR4 add size: {}", error.message),
+                )
+            })?;
+            next = next.saturating_add(u32::from_le_bytes(add) as u64);
+        }
+        if next <= pos || next > len {
+            return Err(format_data(
+                stage,
+                "RAR4 header advance is invalid".to_owned(),
+            ));
+        }
+        pos = next;
+    }
+    Ok((
+        ArchiveFormat::Rar,
+        ArchiveIndex::from_normalized_entries(entries),
+    ))
+}

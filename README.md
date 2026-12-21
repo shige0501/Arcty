@@ -6,7 +6,7 @@
 
 | 領域 | 状態 |
 | --- | --- |
-| コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5 の平文ヘッダー、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc、LZ4 / TAR.LZ4 |
+| コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5 / RAR4 の平文ヘッダーと Store、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc、LZ4 / TAR.LZ4 |
 | 方式 | Store / raw DEFLATE、GZIP、LHA `-lh0-` / `-lh5-` / `-lh6-` / `-lh7-`、7z Copy / LZMA / LZMA2、RAR5 Store を自前実装 |
 | ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
 | 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
@@ -28,7 +28,7 @@
 | `.lzh` / `.lha` | LHA ヘッダーレベル 0〜2 | `-lh0-`（無圧縮）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、CRC-16、ディレクトリ・シンボリックリンクの列挙 | ヘッダーレベル 3、`-lh1-`〜`-lh4-`、`-lzs-` 等、分割・SFX |
 | `.7z` | 単一ボリューム 7z | Copy、LZMA、LZMA2、bzip2、Deflate、Zstd、BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta フィルター、平文・圧縮ヘッダー、ソリッドフォルダ、単純なマルチコーダー連鎖、CRC-32 | BCJ2 等のフィルター、7zAES、分割（`.7z.001`）、PPMd 等、複雑な多入出力コーダー |
 | `.rar`（RAR5） / `.partNN.rar` | RAR5 平文ヘッダー | 一覧、ヘッダー CRC、Store（方式 0）の検査・展開。`.partNN.rar` はヘッダーを読める範囲で列挙 | 圧縮方式 1〜5、予約方式 6〜7、暗号化、ソリッド、分割・複数ボリュームの結合、Store 以外の復元 |
-| `.rar` / `.r00`（RAR4） | RAR4 | シグネチャ識別のみ | 一覧・展開は明示エラー |
+| `.rar` / `.r00`（RAR4） | RAR4 | 平文ヘッダー（CRC16）と Store（method 0x30）の一覧・遅延展開 | 圧縮（method 0x31〜0x35）、暗号化、分割、ソリッド、複数ボリューム、SFX |
 | `.ar` / `.a` | Unix ar（SysV/GNU/BSD） | 通常メンバー、GNU `//` 長名テーブル、`/offset` 名、BSD `#1/length` 名、記号表のスキップ。Store 相当で CRC なし | 特殊なメンバー種別・暗号化・壊れた数値フィールド。`.a` のリンカ解釈はしない |
 | `.deb` | Debian ar コンテナ | `debian-binary` メンバーを持つ ar を Deb と構造分類。`control.tar.*` / `data.tar.*` はメンバーとして一覧・選択展開。`--deb-data` / `--deb-control` 指定時は `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を展開して TAR 項目を遅延索引化 | ar の未対応構造、自動ネスト展開、署名検証 |
 | `.cpio` / `.newc` / `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` | SVR4 newc / crc / POSIX odc / old binary | 通常ファイル・ディレクトリ・シンボリックリンク、4 バイト整列、`TRAILER!!!`。crc 形式はバイトサムを検証 | 暗号化、特殊ノードの復元、gz 圧縮 initramfs の自動複合展開 |

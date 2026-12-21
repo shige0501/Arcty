@@ -395,6 +395,15 @@ impl Archive {
                 warnings: Vec::new(),
             });
         }
+        if prefix.starts_with(b"Rar!\x1a\x07\x00") {
+            let (format, index) = adapters::rar::open_rar4(&*input, limits, stage)?;
+            return Ok(Self {
+                input,
+                index,
+                format,
+                warnings: Vec::new(),
+            });
+        }
         if prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
             let (format, index) = adapters::open_rar(&*input, limits, stage)?;
             return Ok(Self {
@@ -712,6 +721,14 @@ fn probe_input(
     }
     if adapters::cpio_looks_like(&prefix) {
         let (format, index) = adapters::open_cpio(input, limits, stage)?;
+        return Ok(ProbeReport {
+            format,
+            entry_count: index.len(),
+            warnings: Vec::new(),
+        });
+    }
+    if prefix.starts_with(b"Rar!\x1a\x07\x00") {
+        let (format, index) = adapters::rar::open_rar4(input, limits, stage)?;
         return Ok(ProbeReport {
             format,
             entry_count: index.len(),

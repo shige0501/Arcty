@@ -14,7 +14,7 @@ use arcty_archive::{
     LegacyNameEncoding, Limits, PlanOptions, Selection,
 };
 
-pub(super) fn open_archive(
+pub(crate) fn open_archive(
     path: &std::path::Path,
     options: &Options,
 ) -> Result<Archive, ArchiveError> {

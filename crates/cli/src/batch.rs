@@ -311,7 +311,7 @@ fn run_one(command: Command, item: &BatchItem, options: &Options) -> BatchOutcom
                 failed: true,
             },
         },
-        Command::List => match Archive::open_file_with_index_limits(&item.path, &limits) {
+        Command::List => match crate::commands::open_archive(&item.path, options) {
             Ok(archive) => BatchOutcome {
                 output: format_list(&archive, options),
                 failed: false,
@@ -322,7 +322,7 @@ fn run_one(command: Command, item: &BatchItem, options: &Options) -> BatchOutcom
             },
         },
         Command::Verify => {
-            let archive = match Archive::open_file_with_index_limits(&item.path, &limits) {
+            let archive = match crate::commands::open_archive(&item.path, options) {
                 Ok(archive) => archive,
                 Err(error) => {
                     return BatchOutcome {
@@ -359,7 +359,7 @@ fn run_one(command: Command, item: &BatchItem, options: &Options) -> BatchOutcom
                     failed: true,
                 };
             };
-            let archive = match Archive::open_file_with_index_limits(&item.path, &limits) {
+            let archive = match crate::commands::open_archive(&item.path, options) {
                 Ok(archive) => archive,
                 Err(error) => {
                     return BatchOutcome {

@@ -48,9 +48,6 @@ fn run() -> u8 {
     if options.inputs.is_empty() {
         return usage_error("an archive path is required");
     }
-    if options.deb_data && batch::is_batch(&options) {
-        return usage_error("--deb-data supports a single .deb input only");
-    }
     if batch::is_batch(&options) {
         return batch::run(command, &options);
     }

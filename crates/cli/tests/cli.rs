@@ -1170,3 +1170,56 @@ fn extract_deb_data_option_expands_nested_tar() {
         b"hello deb data\n"
     );
 }
+
+#[test]
+fn batch_extract_deb_data_expands_multiple_debs_in_parallel() {
+    let temp = TestDir::new("batch-deb-data");
+    let first = temp.path().join("first.deb");
+    let second = temp.path().join("second.deb");
+    let first_data = build_gzip(
+        &build_tar(&[("usr/bin/first", b"first deb\n")]),
+        Some("data.tar"),
+    );
+    let second_data = build_gzip(
+        &build_tar(&[("usr/bin/second", b"second deb\n")]),
+        Some("data.tar"),
+    );
+    fs::write(
+        &first,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.gz", &first_data),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        &second,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.gz", &second_data),
+        ]),
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--deb-data", "--jobs", "2", "--work-dir"])
+        .arg(temp.path().join("work"))
+        .arg("-o")
+        .arg(&out)
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert!(stdout(&extract).contains("batch summary: 2 succeeded, 0 failed"));
+    assert_eq!(
+        fs::read(out.join("first/usr/bin/first")).unwrap(),
+        b"first deb\n"
+    );
+    assert_eq!(
+        fs::read(out.join("second/usr/bin/second")).unwrap(),
+        b"second deb\n"
+    );
+}

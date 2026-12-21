@@ -6,23 +6,23 @@
 
 | 領域 | 状態 |
 | --- | --- |
-| コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5 / RAR4 の平文ヘッダーと Store、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc、LZ4 / TAR.LZ4 |
-| 方式 | Store / raw DEFLATE、GZIP、LHA `-lh0-` / `-lh5-` / `-lh6-` / `-lh7-`、7z Copy / LZMA / LZMA2、RAR5 Store を自前実装 |
+| コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5/RAR4 の平文ヘッダーと Store、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc/odc/binary、LZ4 / TAR.LZ4、XZ / TAR.XZ、bzip2 / TAR.BZ2、Unix compress `.Z` / TAR.Z、Zstandard `.zst` / TAR.ZST、legacy LZMA1、CAB（非圧縮・MSZIP） |
+| 方式 | Store / raw DEFLATE、GZIP、LZMA/LZMA2、bzip2、XZ（LZMA2/Delta/BCJ）、LZ4、Unix compress LZW、LHA `-lh0-` / `-lh5-` / `-lh6-` / `-lh7-`、7z Copy/LZMA/LZMA2/bzip2/Deflate/Zstd/BCJ/Delta、ZIP 方法12/14/93/95、RAR5/RAR4 Store を自前実装（Zstandard は pure Rust `ruzstd`） |
 | ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
 | 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
 | 形式検証 | Quint の安全モデルを **Apalache で全実行・全到達状態まで網羅**（Q01）、対照モデルで反例検出、範囲モデルも検証。Lean 4 の LZ77 参照モデル証明。**製品 Rust の Charon/Aeneas 対応証明は未実施** |
 
-対象外（遭遇時は理由を明示して失敗）: 暗号化、分割書庫、RAR5 圧縮方式、7z の BCJ2/IA64 等のフィルター、LHA の旧方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
+対象外（遭遇時は理由を明示して失敗）: 暗号化、複数ボリューム書庫の結合、RAR5/RAR4 圧縮方式、7z の BCJ2 等の未対応コーダー、LHA の旧方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
 
 ## 対応形式と拡張子
 
 | 拡張子 | コンテナ / 方式 | この版の範囲 | 明示的に失敗する範囲 |
 | --- | --- | --- | --- |
-| `.zip` | ZIP32 / ZIP64、Store / Deflate | EOCD/ZIP64 EOCD、64bitサイズ・オフセット・件数、extra 0x0001、32/64bitデータ記述子（署名あり／なし）、CRC-32、検査付き範囲 | 暗号化、分割・複数ディスク、Store/Deflate 以外、SFX の先頭ゴミ |
+| `.zip` | ZIP32 / ZIP64、Store / Deflate / bzip2 (12) / LZMA (14) / Zstd (93) / XZ (95) | EOCD/ZIP64 EOCD、64bitサイズ・オフセット・件数、extra 0x0001、32/64bitデータ記述子（署名あり／なし）、CRC-32、検査付き範囲 | 暗号化、分割・複数ディスク、上記以外の方式、SFX の先頭ゴミ |
 | `.jar` | ZIP32 / ZIP64 コンテナ | ルートに `META-INF/MANIFEST.MF` がある ZIP を JAR と構造分類。一覧・検査・選択展開は ZIP と同じ | 暗号化、署名検証（署名は単なるエントリとして扱う） |
 | `.apk` | ZIP32 / ZIP64 コンテナ | ルートに `AndroidManifest.xml` がある ZIP を APK と構造分類。APK v2 署名ブロックのような「ローカル記録と中央ディレクトリの間の非重複領域」を許容 | 暗号化、署名検証、バイナリ XML / `resources.arsc` の意味解析、未対応方式 |
-| `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサム | sparse、リンクの復元、複合フィルター |
+| `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、GNU base-256 数値（非負）、ヘッダーチェックサム | sparse、リンクの復元、複合フィルター |
 | `.gz` / `.cpio.gz` | GZIP (RFC 1952) | 1 ファイルを 1 論理出力として展開。複数メンバー連結、FEXTRA/FNAME/FCOMMENT/FHCRC、CRC-32/ISIZE 検査。中身が CPIO `newc`/`crc` なら `.cpio.gz` initramfs として CPIO 項目を遅延索引化 | 暗号化・分割・マルチストリームの逐次 API はなし（初期実装は上限付きメモリ展開） |
 | `.tar.gz` / `.tgz` / `.taz` | GZIP + TAR | GZIP を検証展開して TAR として一覧・検査・選択展開 | 同上。TAR の未対応機能も同様 |
 | `.lzh` / `.lha` | LHA ヘッダーレベル 0〜2 | `-lh0-`（無圧縮）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、CRC-16、ディレクトリ・シンボリックリンクの列挙 | ヘッダーレベル 3、`-lh1-`〜`-lh4-`、`-lzs-` 等、分割・SFX |
@@ -31,16 +31,16 @@
 | `.rar` / `.r00`（RAR4） | RAR4 | 平文ヘッダー（CRC16）と Store（method 0x30）の一覧・遅延展開 | 圧縮（method 0x31〜0x35）、暗号化、分割、ソリッド、複数ボリューム |
 | `.ar` / `.a` | Unix ar（SysV/GNU/BSD） | 通常メンバー、GNU `//` 長名テーブル、`/offset` 名、BSD `#1/length` 名、記号表のスキップ。Store 相当で CRC なし | 特殊なメンバー種別・暗号化・壊れた数値フィールド。`.a` のリンカ解釈はしない |
 | `.deb` | Debian ar コンテナ | `debian-binary` メンバーを持つ ar を Deb と構造分類。`control.tar.*` / `data.tar.*` はメンバーとして一覧・選択展開。`--deb-data` / `--deb-control` 指定時は `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を展開して TAR 項目を遅延索引化 | ar の未対応構造、自動ネスト展開、署名検証 |
-| `.cpio` / `.newc` / `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` | SVR4 newc / crc / POSIX odc / old binary | 通常ファイル・ディレクトリ・シンボリックリンク、4 バイト整列、`TRAILER!!!`。crc 形式はバイトサムを検証 | 暗号化、特殊ノードの復元、gz 圧縮 initramfs の自動複合展開 |
-| `.lz4` / `.tar.lz4` / `.tlz4` | LZ4 frame | 独立・連鎖ブロック、Store/圧縮ブロック、ヘッダー・ブロック・コンテンツの xxHash32、複数フレーム・スキップ可能フレーム。tar を含めば TAR.LZ4 として項目展開 | プリセット辞書 ID、LZ4 legacy 形式、壊れた checksum、`.lz4` 内の非 tar 複合形式 |
-| `.xz` / `.tar.xz` / `.txz` | XZ single stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、単一ストリームのヘッダー・index・footer 検証。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター、legacy `.lzma`、legacy `.lzma`、マルチスレッド XZ ブロック並列化 |
-| `.bz2` / `.tar.bz2` / `.tbz2` | bzip2 | Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック／結合 CRC32。`.tar.bz2` はスプールから遅延 TAR 索引化 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
+| `.cpio` / `.newc` / `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` | SVR4 newc / crc / POSIX odc / old binary | 通常ファイル・ディレクトリ・シンボリックリンク、4 バイト／2 バイト整列、`TRAILER!!!`。crc 形式はバイトサムを検証。各種圧縮 initramfs の自動複合展開 | 暗号化、特殊ノードの復元、CPIO 内のネスト展開 |
+| `.lz4` / `.tar.lz4` / `.tlz4` | LZ4 frame（legacy 含む） | 独立・連鎖ブロック、Store/圧縮ブロック、ヘッダー・ブロック・コンテンツの xxHash32、複数フレーム・スキップ可能フレーム、独立ブロックの並列復号、legacy 形式（複数ブロックの linked 履歴）。tar を含めば TAR.LZ4 として項目展開 | プリセット辞書 ID、壊れた checksum、`.lz4` 内の非 tar 複合形式 |
+| `.xz` / `.tar.xz` / `.txz` | XZ single/concatenated stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、ヘッダー・index・footer 検証、複数ブロック並列復号、連結ストリーム。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター（legacy `.lzma` は別形式として対応） |
+| `.bz2` / `.tar.bz2` / `.tbz2` | bzip2 | Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック／結合 CRC32、連結ストリーム。`.tar.bz2` はスプールから遅延 TAR 索引化 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
 | `.Z` / `.tar.Z` | Unix compress LZW | LZW 9..16bit 可変幅コード、block mode CLEAR、`.tar.Z` は遅延 TAR 索引化 | 連結ストリーム、旧 compress の一部非標準変種、並列復号 |
-| `.zst` / `.zstd` / `.tar.zst` / `.cpio.zst` | Zstandard | pure Rust `ruzstd` 0.9.1（MIT）で復号。64MiB ウィンドウ上限、単一ファイル／遅延 TAR／遅延 CPIO | Zstandard 辞書、`.zst` の並列ブロック復号、ZIP/7z Zstd は対応済み |
-| `.cab` | Microsoft Cabinet | 単一キャビネット、非圧縮フォルダー、独立 MSZIP ブロック（`CK` + raw Deflate）、バックスラッシュを `/` に正規化 | 複数キャビネット、LZX / Quantum、MSZIP の LZX/辞書外の特殊形式 |
+| `.zst` / `.zstd` / `.tar.zst` / `.cpio.zst` | Zstandard | pure Rust `ruzstd` 0.9.1（MIT）で復号。64MiB ウィンドウ上限、連結フレーム、単一ファイル／遅延 TAR／遅延 CPIO | Zstandard 辞書、並列ブロック復号 |
+| `.cab` | Microsoft Cabinet | 単一キャビネット、複数フォルダー、非圧縮フォルダー、MSZIP（`CK` + raw Deflate、前ブロック辞書含む）、CFDATA チェックサム検証、ディレクトリ属性分類、バックスラッシュを `/` に正規化 | 複数キャビネット、LZX / Quantum |
 | `.lzma` / `.tlzma` | legacy LZMA1-alone | 5 バイト LZMA プロパティ + 8 バイト unpacked size（未知は EOS マーカー）、単一ファイル／TAR をスプール遅延参照 | `.xz` との自動判別なし（拡張子で選択）、既知サイズヘッダーの一部特殊形、暗号化 |
 
-基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は、この版ではまだ対応していません。`.xz` / `.bz2` / `.zst` 単体や `.z`（Unix compress）、`.iso`、`.wim`、`.dmg`、`.cab` も今後の候補です。
+基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` はこの版で対応しました（CAB は非圧縮・MSZIP・単一キャビネットのみ）。`.iso`、`.wim`、`.dmg`、CAB の LZX、Zstandard 辞書などは今後の候補です。
 
 ## クイックスタート
 

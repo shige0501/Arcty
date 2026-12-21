@@ -587,10 +587,52 @@ impl StreamingWordFilter {
     }
 }
 
+/// Streaming state for the two-byte-aligned ARMThumb converter, which needs
+/// four bytes of lookahead per instruction pair.
+struct StreamingArmThumb {
+    carry: Vec<u8>,
+    base_offset: u32,
+}
+
+impl StreamingArmThumb {
+    fn new(now_pos: u32) -> Self {
+        Self {
+            carry: Vec::new(),
+            base_offset: now_pos,
+        }
+    }
+
+    fn process(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let mut buffer = std::mem::take(&mut self.carry);
+        buffer.extend_from_slice(chunk);
+        if buffer.len() < 4 {
+            self.carry = buffer;
+            return Vec::new();
+        }
+        let emit_len = (buffer.len() - 4) & !1usize;
+        if emit_len == 0 {
+            self.carry = buffer;
+            return Vec::new();
+        }
+        let mut output = buffer[..emit_len].to_vec();
+        armthumb_bcj_decode(&mut output, self.base_offset);
+        self.base_offset = self.base_offset.wrapping_add(emit_len as u32);
+        self.carry = buffer[emit_len..].to_vec();
+        output
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        let mut tail = std::mem::take(&mut self.carry);
+        armthumb_bcj_decode(&mut tail, self.base_offset);
+        tail
+    }
+}
+
 enum StreamFilter {
     None,
     Delta(usize),
     Words(StreamingWordFilter),
+    ArmThumb(StreamingArmThumb),
 }
 
 fn check_size(check_type: u8) -> Result<usize, XzError> {
@@ -959,16 +1001,27 @@ fn decompress_xz_single_to_sink(
     if block_start != index_start {
         return Err(XzError::InvalidData("blocks do not end at the index"));
     }
-    // Single-block streams with only LZMA2, LZMA2+Delta, or LZMA2 plus one
-    // fixed-width branch converter can forward decoded chunks directly to the
-    // caller's sink while updating the integrity check incrementally. x86,
-    // RISC-V, ARMThumb and multi-filter chains keep the bounded vector path.
+    // Single-block streams with only LZMA2, LZMA2+Delta, LZMA2+ARMThumb, or
+    // LZMA2 plus one fixed-width branch converter can forward decoded chunks
+    // directly to the caller's sink while updating the integrity check
+    // incrementally. x86, RISC-V and multi-filter chains keep the bounded
+    // vector path.
     let stream_filter =
         if jobs.len() == 1 && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A) {
             match jobs[0].filters.as_slice() {
                 [(id, _)] if *id == FILTER_LZMA2 => Some(StreamFilter::None),
                 [(FILTER_DELTA, props), (FILTER_LZMA2, _)] if props.len() == 1 => {
                     Some(StreamFilter::Delta(usize::from(props[0]) + 1))
+                }
+                [(FILTER_ARMTHUMB, props), (FILTER_LZMA2, _)]
+                    if props.is_empty() || props.len() == 4 =>
+                {
+                    let now_pos = if props.len() == 4 {
+                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                    } else {
+                        0
+                    };
+                    Some(StreamFilter::ArmThumb(StreamingArmThumb::new(now_pos)))
                 }
                 [(id, props), (FILTER_LZMA2, _)] => {
                     let kind = match *id {
@@ -998,10 +1051,11 @@ fn decompress_xz_single_to_sink(
         };
     if let Some(filter) = stream_filter {
         let job = &jobs[0];
-        let (delta_distance, mut word_filter) = match filter {
-            StreamFilter::None => (None, None),
-            StreamFilter::Delta(distance) => (Some(distance), None),
-            StreamFilter::Words(filter) => (None, Some(filter)),
+        let (delta_distance, mut word_filter, mut thumb_filter) = match filter {
+            StreamFilter::None => (None, None, None),
+            StreamFilter::Delta(distance) => (Some(distance), None, None),
+            StreamFilter::Words(filter) => (None, Some(filter), None),
+            StreamFilter::ArmThumb(filter) => (None, None, Some(filter)),
         };
         let mut delta_history = delta_distance.map(|distance| vec![0u8; distance]);
         let mut delta_position = 0usize;
@@ -1050,6 +1104,9 @@ fn decompress_xz_single_to_sink(
             } else if let Some(word_filter) = word_filter.as_mut() {
                 filtered_storage = word_filter.process(chunk);
                 &filtered_storage
+            } else if let Some(thumb_filter) = thumb_filter.as_mut() {
+                filtered_storage = thumb_filter.process(chunk);
+                &filtered_storage
             } else {
                 chunk
             };
@@ -1073,10 +1130,13 @@ fn decompress_xz_single_to_sink(
             return Err(XzError::Sink(error));
         }
         result.map_err(XzError::Lzma)?;
-        let tail = word_filter
-            .as_mut()
-            .map(StreamingWordFilter::finish)
-            .unwrap_or_default();
+        let tail = if let Some(word_filter) = word_filter.as_mut() {
+            word_filter.finish()
+        } else if let Some(thumb_filter) = thumb_filter.as_mut() {
+            thumb_filter.finish()
+        } else {
+            Vec::new()
+        };
         if !tail.is_empty() {
             update_checks(&tail);
             if let Err(error) = sink(&tail) {

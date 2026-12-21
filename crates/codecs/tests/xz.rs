@@ -145,3 +145,12 @@ fn decodes_multiple_xz_blocks_in_order() {
         Err(XzError::OutputLimitExceeded { .. })
     ));
 }
+
+#[test]
+fn decodes_arm64_bcj_filter() {
+    let mut expected = Vec::new();
+    for i in 0..40u32 {
+        expected.extend_from_slice(&(0x94000000u32 | ((i * 7 + 3) & 0x03FFFFFF)).to_le_bytes());
+    }
+    assert_eq!(decompress_xz(&decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 04 c1 4f a0 01 0a 00 21 01 16 00 00 00 00 00 00 78 51 10 25 e0 00 9f 00 47 5d 00 01 80 35 46 94 ab 1d c6 37 74 6b be 1e a3 10 cc c3 a4 e5 70 79 70 ad a2 6d 7b 49 14 10 1c 3b 54 ad c3 9c d8 56 35 51 7a f3 a6 df 41 3d 94 d1 71 68 03 80 3f 66 d1 01 25 62 4f 4d 4e 71 98 e0 ba a5 a1 ae d9 0d ed be 00 00 bc 8f 04 25 ba 40 d5 15 00 01 6b a0 01 00 00 00 b7 d3 fd 69 b1 c4 67 fb 02 00 00 00 00 04 59 5a"), 4096).unwrap(), expected);
+}

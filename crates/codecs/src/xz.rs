@@ -20,6 +20,7 @@ const FILTER_X86: u64 = 0x04;
 const FILTER_POWERPC: u64 = 0x05;
 const FILTER_IA64: u64 = 0x06;
 const FILTER_ARMTHUMB: u64 = 0x08;
+const FILTER_ARM64: u64 = 0x0A;
 const FILTER_SPARC: u64 = 0x09;
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
@@ -205,6 +206,37 @@ pub fn arm_bcj_decode(data: &mut [u8], now_pos: u32) {
             data[index + 2] = (dest >> 16) as u8;
             data[index + 1] = (dest >> 8) as u8;
             data[index] = dest as u8;
+        }
+        index += 4;
+    }
+}
+
+/// Decode ARM64 BL and ADRP relative immediates.
+pub fn arm64_bcj_decode(data: &mut [u8], now_pos: u32) {
+    let size = data.len() & !3usize;
+    let mut index = 0usize;
+    while index < size {
+        let pc = now_pos.wrapping_add(index as u32);
+        let instr = u32::from_le_bytes(data[index..index + 4].try_into().unwrap());
+        if (instr >> 26) == 0x25 {
+            let src = instr;
+            let mut out = 0x9400_0000u32;
+            let offset = 0u32.wrapping_sub(pc >> 2);
+            out |= src.wrapping_add(offset) & 0x03FF_FFFF;
+            data[index..index + 4].copy_from_slice(&out.to_le_bytes());
+        } else if (instr & 0x9F00_0000) == 0x9000_0000 {
+            let src = ((instr >> 29) & 3) | ((instr >> 3) & 0x001F_FFFC);
+            if (src.wrapping_add(0x0002_0000) & 0x001C_0000) != 0 {
+                index += 4;
+                continue;
+            }
+            let mut out = instr & 0x9000_001F;
+            let offset = 0u32.wrapping_sub(pc >> 12);
+            let dest = src.wrapping_add(offset);
+            out |= (dest & 3) << 29;
+            out |= (dest & 0x0003_FFFC) << 3;
+            out |= 0u32.wrapping_sub(dest & 0x0002_0000) & 0x00E0_0000;
+            data[index..index + 4].copy_from_slice(&out.to_le_bytes());
         }
         index += 4;
     }
@@ -438,8 +470,8 @@ fn decode_xz_block(job: &XzBlockJob<'_>) -> Result<Vec<u8>, XzError> {
                     decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
                 }
             }
-            FILTER_ARM | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86 | FILTER_POWERPC
-            | FILTER_SPARC => {
+            FILTER_ARM | FILTER_ARM64 | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86
+            | FILTER_POWERPC | FILTER_SPARC => {
                 let now_pos = if props.len() == 4 {
                     u32::from_le_bytes(props.as_slice().try_into().unwrap())
                 } else {
@@ -447,6 +479,7 @@ fn decode_xz_block(job: &XzBlockJob<'_>) -> Result<Vec<u8>, XzError> {
                 };
                 match *filter_id {
                     FILTER_ARM => arm_bcj_decode(&mut decoded, now_pos),
+                    FILTER_ARM64 => arm64_bcj_decode(&mut decoded, now_pos),
                     FILTER_ARMTHUMB => armthumb_bcj_decode(&mut decoded, now_pos),
                     FILTER_IA64 => ia64_bcj_decode(&mut decoded, now_pos),
                     FILTER_X86 => x86_bcj_decode(&mut decoded, now_pos),
@@ -603,8 +636,8 @@ fn decompress_xz_single_to_sink(
         for (filter_id, props) in &filters[..filters.len() - 1] {
             match *filter_id {
                 FILTER_DELTA if props.len() == 1 => {}
-                FILTER_ARM | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86 | FILTER_POWERPC
-                | FILTER_SPARC
+                FILTER_ARM | FILTER_ARM64 | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86
+                | FILTER_POWERPC | FILTER_SPARC
                     if props.is_empty() || props.len() == 4 => {}
                 other => return Err(XzError::UnsupportedFilter(other)),
             }

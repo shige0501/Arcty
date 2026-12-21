@@ -922,6 +922,108 @@ pub fn decompress_xz_input_to_sink(
     decompress_xz_single_to_sink(input, max_output, sink)
 }
 
+struct SubXzInput<'a> {
+    inner: &'a dyn XzInput,
+    offset: usize,
+    len: usize,
+}
+
+impl XzInput for SubXzInput<'_> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn read_range(&self, start: usize, len: usize) -> Result<Vec<u8>, XzError> {
+        let end = start
+            .checked_add(len)
+            .filter(|&end| end <= self.len)
+            .ok_or(XzError::Truncated)?;
+        let _ = end;
+        self.inner.read_range(self.offset + start, len)
+    }
+}
+
+/// Decode one or more concatenated XZ streams using random-access input.
+/// Stream boundaries are derived by walking backward from each footer and
+/// index, then streams are decoded in forward order.
+pub fn decompress_xz_input_streams_to_sink(
+    input: &dyn XzInput,
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, XzError> {
+    let total_len = input.len();
+    let mut end = total_len;
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    while end > 0 {
+        if end < 24 {
+            return Err(XzError::Truncated);
+        }
+        let footer = input.read_range(end - 12, 12)?;
+        let backward = u32::from_le_bytes(footer[4..8].try_into().unwrap());
+        let index_size = (usize::try_from(backward).map_err(|_| XzError::Truncated)? + 1)
+            .checked_mul(4)
+            .ok_or(XzError::InvalidData("index size overflows"))?;
+        let footer_start = end - 12;
+        if index_size < 8 || index_size > footer_start {
+            return Err(XzError::InvalidData("invalid index size"));
+        }
+        let index_start = footer_start - index_size;
+        let index = input.read_range(index_start, index_size)?;
+        let mut pos = 0usize;
+        if index[pos] != 0 {
+            return Err(XzError::InvalidData("missing index indicator"));
+        }
+        pos += 1;
+        let records = read_vint(&index, &mut pos)?;
+        let mut padded_blocks = 0usize;
+        for _ in 0..records {
+            let unpadded = read_vint(&index, &mut pos)?;
+            let _uncompressed = read_vint(&index, &mut pos)?;
+            let rounded = unpadded
+                .checked_add(3)
+                .ok_or(XzError::InvalidData("block size overflows"))?
+                / 4
+                * 4;
+            let rounded = usize::try_from(rounded).map_err(|_| XzError::Truncated)?;
+            padded_blocks = padded_blocks
+                .checked_add(rounded)
+                .ok_or(XzError::InvalidData("block sizes overflow"))?;
+        }
+        let start = index_start
+            .checked_sub(padded_blocks)
+            .and_then(|value| value.checked_sub(12))
+            .ok_or(XzError::Truncated)?;
+        if start >= end {
+            return Err(XzError::InvalidData("stream boundaries do not advance"));
+        }
+        ranges.push((start, end));
+        end = start;
+    }
+    ranges.reverse();
+    let mut total = 0u64;
+    for (start, end) in ranges {
+        let remaining = max_output
+            .checked_sub(total)
+            .ok_or(XzError::OutputLimitExceeded {
+                limit: max_output,
+                produced: total,
+            })?;
+        let sub = SubXzInput {
+            inner: input,
+            offset: start,
+            len: end - start,
+        };
+        let produced = decompress_xz_single_to_sink(&sub, remaining, sink)?;
+        total = total
+            .checked_add(produced)
+            .ok_or(XzError::OutputLimitExceeded {
+                limit: max_output,
+                produced: total,
+            })?;
+    }
+    Ok(total)
+}
+
 /// Decode a single XZ stream into memory (convenience wrapper for tests and
 /// callers that already bounded the output size).
 pub fn decompress_xz(input: &[u8], max_output: u64) -> Result<Vec<u8>, XzError> {

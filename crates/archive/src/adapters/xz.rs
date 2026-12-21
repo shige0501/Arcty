@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use arcty_codecs::crc32::Crc32;
-use arcty_codecs::xz::{decompress_xz_input_to_sink, decompress_xz_to_sink, XzError, XzInput};
+use arcty_codecs::xz::{decompress_xz_input_streams_to_sink, XzError, XzInput};
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
     EntryId, EntryKind, IndexLimits, UnicodePathState,
@@ -51,7 +51,7 @@ pub(crate) fn open_xz_spooled(
     limits: &IndexLimits,
     stage: ErrorStage,
 ) -> Result<crate::archive::Archive, ArchiveError> {
-    let (mut spool_file, mut spool_path) = spool::create_spool()
+    let (mut spool_file, spool_path) = spool::create_spool()
         .map_err(|error| format_data(stage, format!("could not create XZ spool: {error}")))?;
     let mut spool_crc = Crc32::new();
     {
@@ -63,32 +63,11 @@ pub(crate) fn open_xz_spooled(
             spool_crc.update(bytes);
             Ok(())
         };
-        if let Err(range_error) =
-            decompress_xz_input_to_sink(&ArchiveXzInput { input }, u64::MAX, &mut sink)
+        if let Err(error) =
+            decompress_xz_input_streams_to_sink(&ArchiveXzInput { input }, u64::MAX, &mut sink)
         {
-            // Concatenated XZ streams are handled by the slice decoder; retry
-            // through it when the single-stream range path rejects the input.
             spool::discard_spool(spool_file, &spool_path);
-            let compressed = super::read_all_bounded(input, limits, stage)?;
-            let (mut fallback_file, fallback_path) = spool::create_spool().map_err(|error| {
-                format_data(stage, format!("could not create XZ spool: {error}"))
-            })?;
-            let mut fallback_crc = Crc32::new();
-            let mut fallback_sink = |bytes: &[u8]| -> Result<(), String> {
-                use std::io::Write;
-                fallback_file
-                    .write_all(bytes)
-                    .map_err(|error| error.to_string())?;
-                fallback_crc.update(bytes);
-                Ok(())
-            };
-            if let Err(error) = decompress_xz_to_sink(&compressed, u64::MAX, &mut fallback_sink) {
-                spool::discard_spool(fallback_file, &fallback_path);
-                return Err(format_data(stage, format!("XZ: {range_error}; {error}")));
-            }
-            spool_file = fallback_file;
-            spool_path = fallback_path;
-            spool_crc = fallback_crc;
+            return Err(format_data(stage, format!("XZ: {error}")));
         }
     }
     let spool_input = match spool::finish_spool(spool_file, spool_path.clone()) {

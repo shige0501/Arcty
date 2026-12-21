@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（122 件）
+### codecs（123 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **363 件**（codecs 122、formats 112、extract 41、archive 62、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **364 件**（codecs 123、formats 112、extract 41、archive 62、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 363 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 364 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 362 件成功（2026-12-21、GZIP/LZ4/Zstandard/bzip2/Unix compress/legacy LZMA1 の Read ベース入力ストリーミングと ZIP bzip2/LZMA ストリーミング後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 Read ベース入力ストリーミング追加後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 Read ベース入力ストリーミング追加後再確認） |
@@ -170,7 +170,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate に加え、方法 12 (bzip2) / 14 (LZMA) / 93 (Zstd) / 95 (XZ) を復号する。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、その他の方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
 - RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）、および RAR4 の平文ヘッダー一覧（SFX プレフィックス検出含む）と Store（method 0x30）まで。RAR5 圧縮方式 1〜5、RAR4 圧縮、暗号化、ソリッド、複数ボリュームの結合は未実装。7z は Copy/LZMA/LZMA2/bzip2/Deflate/Zstd・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
-- 非 ZIP 形式は GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1（圧縮入力も逐次読み）/ XZ（単一ストリームはレンジ読み、連結はフォールバック） / bzip2 / Zstandard / Unix compress / legacy LZMA をディスクスプールへ復号し、TAR/CPIO を遅延索引化する。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / 単一 XZ 以外では圧縮入力自体を `read_all_bounded` によりメモリへ読み込む経路が残り、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は保証しない。7z の遅延スプールはフォルダー単位で復号する。
+- 非 ZIP 形式は GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1（圧縮入力も逐次読み）/ XZ（単一・連結ともレンジ読み） / bzip2 / Zstandard / Unix compress / legacy LZMA をディスクスプールへ復号し、TAR/CPIO を遅延索引化する。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ 以外では圧縮入力自体を `read_all_bounded` によりメモリへ読み込む経路が残り、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は保証しない。7z の遅延スプールはフォルダー単位で復号する。
 - `.cab`（非圧縮・MSZIP・単一キャビネット）、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.xz` / `.bz2` / `.zst` 単体、`.Z` は実装済み。CAB の LZX/Quantum・複数キャビネット、Zstandard の並列ブロック復号、`.iso` / `.wim` / `.dmg` は未実装。Zstandard 辞書は `--zstd-dict <FILE>` で対応。
 - `.deb` は既定で ar メンバーを一覧・選択展開し、`--deb-data` / `--deb-control` 指定時のみ `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を遅延 TAR 索引化する。`.cpio` は newc/crc/odc/binary と `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` の複合展開に対応。LZ4 は通常フレームの独立ブロック並列と legacy の linked 複数ブロックに対応し、プリセット辞書 ID は拒否する。
 - 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
@@ -198,6 +198,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **Unix compress 圧縮入力の逐次読み（タスク1）**: `ChunkReader` をスライス／`Read` 両対応へ一般化し、`decompress_compress_reader_to_sink` を追加。`open_compress_spooled` は `read_all_bounded` をやめ `SequentialReader` を使用。3バイト刻みの `Read` で参照 `.Z` の一致を確認。
 - **legacy LZMA1 圧縮入力の逐次読み（タスク1）**: `RangeDecoder` の入力源をスライス／`Read` 両対応へ一般化し、`decompress_lzma_reader` / `decompress_lzma_unknown_size_reader` を追加。`open_lzma_spooled` は13バイトヘッダーだけを先読みし、本体を `SequentialReader` から逐次読みする。3バイト刻みの `Read` で既知サイズ・未知サイズ（EOS）両経路の一致を確認。
 - **XZ のレンジ読み取り（タスク1）**: `XzInput` トレイトと `decompress_xz_input_to_sink` を追加し、footer・index・ブロックヘッダー・圧縮ブロック・チェックを必要範囲だけ読む単一ストリーム経路を実装。XZ アダプターはレンジ経路を先に試し、失敗時は連結ストリーム対応のスライス経路へフォールバックする。参照 CRC64/CRC32/None ストリームで一致を確認。
+- **連結 XZ のレンジ読み取り（タスク1）**: `decompress_xz_input_streams_to_sink` を追加。末尾フッターの backward size と index の unpadded サイズから各ストリーム境界を逆算し、`SubXzInput` でストリームごとにレンジ読みして元順に出力する。XZ アダプターはこの API を直接使用し、連結時の全読みフォールバックを廃止。CRC64/CRC32/None を連結した参照データで一致を確認。
 - **ZIP Zstd エントリーの出力ストリーミング（タスク1）**: `stream_zstd` が ZIP エントリーの圧縮範囲を `RangeReader`（`Read`）として読み、`decompress_zstd_reader_to_sink` で展開チャンクを直接 `on_output` へ渡すよう変更。圧縮範囲全体・展開結果全体をメモリに保持しない（辞書は `PlanOptions.zstd_dictionary` から渡す）。既存 ZIP Zstd facade / CLI テスト通過。
 - **ZIP bzip2 エントリーの出力ストリーミング（タスク1）**: `stream_bzip2` が ZIP 方法12の圧縮範囲を `RangeReader` として読み、`decompress_bzip2_reader_to_sink` の展開チャンクを直接 `on_output` へ渡すよう変更。圧縮範囲・展開結果全体をメモリに保持しない。既存 ZIP bzip2 facade テスト通過。
 - **ZIP LZMA エントリーの入力ストリーミング（タスク1）**: `stream_lzma` が9バイトの ZIP LZMA ヘッダーだけを読み、本体を `RangeReader` から `decompress_lzma_reader` へ逐次供給するよう変更。展開結果の出力は現状 `Vec` 経由（出力側の完全ストリーミングは未実装）。既存 ZIP bzip2/LZMA facade テスト通過。

@@ -41,7 +41,10 @@ pub use lzma::{
     decompress_lzma, decompress_lzma2, decompress_lzma_reader, decompress_lzma_unknown_size,
     decompress_lzma_unknown_size_reader,
 };
-pub use xz::{decompress_xz, decompress_xz_input_to_sink, decompress_xz_to_sink, XzError, XzInput};
+pub use xz::{
+    decompress_xz, decompress_xz_input_streams_to_sink, decompress_xz_input_to_sink,
+    decompress_xz_to_sink, XzError, XzInput,
+};
 pub use zstd::{
     decompress_zstd, decompress_zstd_reader_to_sink, decompress_zstd_to_sink,
     decompress_zstd_with_dictionary, decompress_zstd_with_dictionary_to_sink, ZstdError,

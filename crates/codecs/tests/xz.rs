@@ -226,3 +226,39 @@ fn range_input_decodes_reference_streams() {
         assert!(access.reads.get() >= 5);
     }
 }
+
+#[test]
+fn range_input_decodes_concatenated_streams_in_order() {
+    use arcty_codecs::xz::{decompress_xz_input_streams_to_sink, XzInput};
+    struct Access<'a> {
+        data: &'a [u8],
+    }
+    impl XzInput for Access<'_> {
+        fn len(&self) -> usize {
+            self.data.len()
+        }
+        fn read_range(&self, start: usize, len: usize) -> Result<Vec<u8>, XzError> {
+            let end = start.checked_add(len).ok_or(XzError::Truncated)?;
+            self.data
+                .get(start..end)
+                .map(|bytes| bytes.to_vec())
+                .ok_or(XzError::Truncated)
+        }
+    }
+    let mut joined = decode(CRC64);
+    joined.extend_from_slice(&decode(CRC32));
+    joined.extend_from_slice(&decode(NONE));
+    let access = Access { data: &joined };
+    let mut output = Vec::new();
+    let written = decompress_xz_input_streams_to_sink(&access, 10_000, &mut |chunk| {
+        output.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(written as usize, PAYLOAD_LEN * 3);
+    let mut expected = Vec::new();
+    for _ in 0..3 {
+        expected.extend_from_slice(PAYLOAD);
+    }
+    assert_eq!(output, expected);
+}

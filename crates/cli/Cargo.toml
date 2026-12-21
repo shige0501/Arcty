@@ -1,0 +1,23 @@
+[package]
+name = "arcty-cli"
+description = "Command-line front end for the Arcty archive extraction library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "arcty"
+path = "src/main.rs"
+
+[features]
+default = ["deflate"]
+deflate = ["arcty-archive/deflate"]
+
+[lints]
+workspace = true
+
+[dependencies]
+arcty-archive = { path = "../archive", default-features = false }
+

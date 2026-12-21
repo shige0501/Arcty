@@ -1,0 +1,25 @@
+[package]
+name = "arcty-archive"
+description = "Public facade and host file-system adapters for the Arcty extraction library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = ["deflate"]
+deflate = [
+    "arcty-codecs/deflate",
+    "arcty-formats/deflate",
+    "arcty-extract/deflate",
+]
+
+[lints]
+workspace = true
+
+[dependencies]
+arcty-codecs = { path = "../codecs", default-features = false }
+arcty-extract = { path = "../extract", default-features = false }
+arcty-formats = { path = "../formats", default-features = false }
+

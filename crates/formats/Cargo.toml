@@ -1,0 +1,19 @@
+[package]
+name = "arcty-formats"
+description = "Archive format interpretation: ZIP32 index, checked ranges, entry metadata."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = ["deflate"]
+deflate = ["arcty-codecs/deflate"]
+
+[lints]
+workspace = true
+
+[dependencies]
+arcty-codecs = { path = "../codecs", default-features = false }
+

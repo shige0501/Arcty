@@ -1,0 +1,18 @@
+[package]
+name = "arcty-codecs"
+description = "Pure, allocation-bounded compression primitives for Arcty (CRC-32, LZ77 history, raw DEFLATE)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = ["deflate"]
+deflate = []
+
+[lints]
+workspace = true
+
+[dependencies]
+

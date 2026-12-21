@@ -1,0 +1,22 @@
+[package]
+name = "arcty-extract"
+description = "Extraction planning, job lifecycle, budgets, safe paths and resumable decoding use cases."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = ["deflate"]
+deflate = ["arcty-codecs/deflate", "arcty-formats/deflate"]
+
+[lints]
+workspace = true
+
+[dependencies]
+arcty-codecs = { path = "../codecs", default-features = false }
+arcty-formats = { path = "../formats", default-features = false }
+encoding_rs = "0.8.44"
+unicode-normalization = "0.1"
+

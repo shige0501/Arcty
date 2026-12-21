@@ -52,6 +52,7 @@ pub enum ArchiveFormat {
     Zstd,
     TarZstd,
     ZstdCpio,
+    Cab,
     XzCpio,
     Bz2Cpio,
     Lz4Cpio,
@@ -91,6 +92,7 @@ impl std::fmt::Display for ArchiveFormat {
             Self::Zstd => "zst",
             Self::TarZstd => "tar.zst",
             Self::ZstdCpio => "cpio.zst",
+            Self::Cab => "cab",
             Self::XzCpio => "cpio.xz",
             Self::Bz2Cpio => "cpio.bz2",
             Self::Lz4Cpio => "cpio.lz4",
@@ -428,6 +430,9 @@ impl Archive {
         }
         if adapters::bzip2::looks_like_bzip2(&prefix) {
             return adapters::bzip2::open_bzip2_spooled(&*input, path_hint, limits, stage);
+        }
+        if adapters::cab::looks_like_cab(&prefix) {
+            return adapters::cab::open_cab_spooled(&*input, path_hint, limits, stage);
         }
         if adapters::zstd::looks_like_zstd(&prefix) {
             return adapters::zstd::open_zstd_spooled(&*input, path_hint, limits, stage);
@@ -773,6 +778,14 @@ fn probe_input(
     }
     if adapters::bzip2::looks_like_bzip2(&prefix) {
         let archive = adapters::bzip2::open_bzip2_spooled(input, path_hint, limits, stage)?;
+        return Ok(ProbeReport {
+            format: archive.format,
+            entry_count: archive.index.len(),
+            warnings: archive.warnings,
+        });
+    }
+    if adapters::cab::looks_like_cab(&prefix) {
+        let archive = adapters::cab::open_cab_spooled(input, path_hint, limits, stage)?;
         return Ok(ProbeReport {
             format: archive.format,
             entry_count: archive.index.len(),

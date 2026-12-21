@@ -12,6 +12,7 @@ use crate::normalized::NormalizedArchive;
 
 mod ar;
 pub(super) mod bzip2;
+pub(super) mod cab;
 pub(super) mod compress;
 pub(super) mod cpio;
 pub(super) mod gzip;

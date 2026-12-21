@@ -16,7 +16,11 @@ use crate::normalized::NormalizedParts;
 use crate::normalized::{NormalizedArchive, NormalizedEntry};
 
 pub(super) fn looks_like_cpio(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"070701") || bytes.starts_with(b"070702") || bytes.starts_with(b"070707")
+    bytes.starts_with(b"070701")
+        || bytes.starts_with(b"070702")
+        || bytes.starts_with(b"070707")
+        || bytes.starts_with(&[0xc7, 0x71])
+        || bytes.starts_with(&[0x71, 0xc7])
 }
 
 pub(super) fn is_cpio_name(path: &Path) -> bool {

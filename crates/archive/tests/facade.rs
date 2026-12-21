@@ -1625,3 +1625,52 @@ fn detects_cpio_inside_xz_bzip2_lz4_and_lzma() {
     assert_eq!(probe.format, ArchiveFormat::LzmaCpio);
     assert_eq!(probe.entry_count, 1);
 }
+
+#[test]
+fn supports_binary_cpio_through_facade() {
+    fn entry(name: &str, mode: u16, data: &[u8]) -> Vec<u8> {
+        let mut words = vec![
+            0o70707u16,
+            0,
+            1,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            (name.len() + 1) as u16,
+            0,
+            data.len() as u16,
+        ];
+        let mut out = Vec::new();
+        for word in words.drain(..) {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+        if out.len() % 2 == 1 {
+            out.push(0);
+        }
+        out.extend_from_slice(data);
+        if out.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+    let mut bytes = entry("a.txt", 0o100644, b"bin cpio\n");
+    bytes.extend_from_slice(&entry("TRAILER!!!", 0, b""));
+    let probe = Archive::probe_bytes(&bytes).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Cpio);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["a.txt"], b"bin cpio\n");
+}

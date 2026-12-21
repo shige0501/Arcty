@@ -37,6 +37,8 @@ pub enum CpioFormat {
     Crc,
     /// POSIX portable ASCII "odc" format (magic 070707).
     Odc,
+    /// Old binary CPIO format (magic 070707 stored as a 16-bit word).
+    Binary,
 }
 
 /// One parsed CPIO member.
@@ -86,14 +88,11 @@ impl CpioArchive {
         if &magic == b"070707" {
             return parse_odc(input, limits);
         }
-        if magic[..2] == [0x71, 0xc7] || magic[..2] == [0xc7, 0x71] {
-            return Err(FormatError::new(
-                FormatErrorKind::UnsupportedFeature(
-                    "binary CPIO format is not supported (newc/crc/odc only)",
-                ),
-                Some(0),
-                None,
-            ));
+        if magic[..2] == [0xc7, 0x71] {
+            return parse_binary(input, limits, true);
+        }
+        if magic[..2] == [0x71, 0xc7] {
+            return parse_binary(input, limits, false);
         }
         let format = match &magic {
             b"070701" => CpioFormat::Newc,
@@ -200,6 +199,112 @@ impl CpioArchive {
         }
         Ok(Self { format, entries })
     }
+}
+
+fn parse_binary(
+    input: &dyn ArchiveInput,
+    limits: &CpioLimits,
+    little_endian: bool,
+) -> Result<CpioArchive, FormatError> {
+    let file_len = input.len();
+    let mut pos = 0u64;
+    let mut metadata_used = 0u64;
+    let mut entries = Vec::new();
+    let word = |bytes: &[u8], offset: usize| -> u16 {
+        let pair = [bytes[offset], bytes[offset + 1]];
+        if little_endian {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        }
+    };
+    loop {
+        if file_len - pos < 26 {
+            return Err(invalid("truncated binary CPIO header", pos, None));
+        }
+        let mut header = [0u8; 26];
+        read_exact(input, pos, &mut header)?;
+        let magic = word(&header, 0);
+        if magic != 0o70707 {
+            return Err(invalid("binary CPIO member magic mismatch", pos, None));
+        }
+        let mode = u64::from(word(&header, 6));
+        let name_size = u64::from(word(&header, 20));
+        let file_size = (u64::from(word(&header, 22)) << 16) | u64::from(word(&header, 24));
+        if name_size == 0 || name_size > (limits.max_name_bytes + 1) as u64 {
+            if name_size > (limits.max_name_bytes + 1) as u64 {
+                return Err(limit("name", limits.max_name_bytes as u64, pos));
+            }
+            return Err(invalid("binary CPIO name size is zero", pos, None));
+        }
+        let name_start = pos + 26;
+        let name_end = name_start
+            .checked_add(name_size)
+            .ok_or_else(|| invalid("binary CPIO name size overflows", pos, None))?;
+        if name_end > file_len {
+            return Err(invalid("binary CPIO name extends past input", pos, None));
+        }
+        let name_len = usize::try_from(name_size)
+            .map_err(|_| invalid("binary CPIO name is too large", pos, None))?;
+        let mut name_bytes = vec![0u8; name_len];
+        read_exact(input, name_start, &mut name_bytes)?;
+        if name_bytes.last() != Some(&0) {
+            return Err(invalid(
+                "binary CPIO name is not NUL terminated",
+                name_start,
+                None,
+            ));
+        }
+        let raw_name = name_bytes[..name_len - 1].to_vec();
+        if raw_name.is_empty() {
+            return Err(invalid("binary CPIO member name is empty", pos, None));
+        }
+        let data_start = name_end + (name_end & 1);
+        let data_end = data_start
+            .checked_add(file_size)
+            .ok_or_else(|| invalid("binary CPIO data size overflows", pos, None))?;
+        if data_end > file_len {
+            return Err(invalid("binary CPIO data extends past input", pos, None));
+        }
+        if raw_name == TRAILER {
+            if file_size != 0 {
+                return Err(invalid("binary CPIO trailer has data", pos, None));
+            }
+            break;
+        }
+        metadata_used = metadata_used
+            .checked_add(26 + name_size)
+            .ok_or_else(|| limit("metadata", limits.max_metadata_bytes, pos))?;
+        if metadata_used > limits.max_metadata_bytes {
+            return Err(limit("metadata", limits.max_metadata_bytes, pos));
+        }
+        if entries.len() >= limits.max_entries {
+            return Err(limit("entries", limits.max_entries as u64, pos));
+        }
+        let id = EntryId(entries.len() as u32);
+        let kind = match mode & 0o170000 {
+            0o100000 => EntryKind::File,
+            0o040000 => EntryKind::Directory,
+            0o120000 => EntryKind::Symlink,
+            _ => EntryKind::Special,
+        };
+        let data_range = ByteRange::new(data_start, file_size)
+            .ok_or_else(|| invalid("binary CPIO data range overflows", pos, Some(id)))?;
+        entries.push(CpioEntry {
+            id,
+            raw_name,
+            data_range,
+            size: file_size,
+            mode: u32::try_from(mode).unwrap_or(0),
+            kind,
+            checksum: None,
+        });
+        pos = data_end + (data_end & 1);
+    }
+    Ok(CpioArchive {
+        format: CpioFormat::Binary,
+        entries,
+    })
 }
 
 fn parse_odc(input: &dyn ArchiveInput, limits: &CpioLimits) -> Result<CpioArchive, FormatError> {

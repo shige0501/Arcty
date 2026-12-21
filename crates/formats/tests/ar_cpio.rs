@@ -229,3 +229,53 @@ fn parses_odc_cpio_and_trailer() {
     assert_eq!(archive.entries()[0].size, 9);
     assert_eq!(archive.entries()[1].kind, EntryKind::Directory);
 }
+
+fn binary_entry(name: &str, mode: u16, data: &[u8], little: bool) -> Vec<u8> {
+    let mut words = vec![
+        0o70707u16,
+        0,
+        1,
+        mode,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        (name.len() + 1) as u16,
+        (data.len() >> 16) as u16,
+        (data.len() & 0xFFFF) as u16,
+    ];
+    let mut out = Vec::new();
+    for word in words.drain(..) {
+        out.extend_from_slice(&if little {
+            word.to_le_bytes()
+        } else {
+            word.to_be_bytes()
+        });
+    }
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    out.extend_from_slice(data);
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    out
+}
+
+#[test]
+fn parses_binary_cpio_little_and_big_endian() {
+    for little in [true, false] {
+        let mut bytes = binary_entry("a.txt", 0o100644, b"bin cpio\n", little);
+        bytes.extend_from_slice(&binary_entry("TRAILER!!!", 0, b"", little));
+        let archive = CpioArchive::parse(&BytesInput::new(bytes), &CpioLimits::default()).unwrap();
+        assert_eq!(archive.format(), CpioFormat::Binary);
+        assert_eq!(archive.len(), 1);
+        assert_eq!(archive.entries()[0].raw_name, b"a.txt");
+        assert_eq!(archive.entries()[0].size, 9);
+        assert_eq!(archive.entries()[0].kind, EntryKind::File);
+    }
+}

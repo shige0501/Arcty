@@ -43,6 +43,7 @@ pub enum XzError {
     },
     Lzma(CodecError),
     Sink(String),
+    Io(String),
 }
 
 impl fmt::Display for XzError {
@@ -67,6 +68,7 @@ impl fmt::Display for XzError {
             ),
             Self::Lzma(error) => write!(f, "invalid XZ LZMA2 stream: {error}"),
             Self::Sink(message) => write!(f, "XZ output sink failed: {message}"),
+            Self::Io(message) => write!(f, "XZ input read failed: {message}"),
         }
     }
 }
@@ -507,22 +509,47 @@ fn verify_check(check_type: u8, expected_bytes: &[u8], decoded: &[u8]) -> Result
 
 type XzBlockResultSlot = std::sync::Mutex<Option<Result<Vec<u8>, XzError>>>;
 
-struct XzBlockJob<'a> {
-    compressed: &'a [u8],
+/// Random-access compressed input used by the range-based XZ decoder.
+pub trait XzInput {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn read_range(&self, start: usize, len: usize) -> Result<Vec<u8>, XzError>;
+}
+
+struct SliceXzInput<'a>(&'a [u8]);
+
+impl XzInput for SliceXzInput<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn read_range(&self, start: usize, len: usize) -> Result<Vec<u8>, XzError> {
+        let end = start.checked_add(len).ok_or(XzError::Truncated)?;
+        self.0
+            .get(start..end)
+            .map(|bytes| bytes.to_vec())
+            .ok_or(XzError::Truncated)
+    }
+}
+
+struct XzBlockJob {
+    compressed: Vec<u8>,
     property: u8,
     filters: Vec<(u64, Vec<u8>)>,
     check_type: u8,
-    check_bytes: &'a [u8],
+    check_bytes: Vec<u8>,
     uncompressed: u64,
     max_output: u64,
 }
 
-fn decode_xz_block(job: &XzBlockJob<'_>) -> Result<Vec<u8>, XzError> {
+fn decode_xz_block(job: &XzBlockJob) -> Result<Vec<u8>, XzError> {
     let limits = LzmaLimits {
         max_output_size: job.max_output,
         ..LzmaLimits::default()
     };
-    let mut decoded = decompress_lzma2(job.compressed, job.property, job.uncompressed, limits)
+    let mut decoded = decompress_lzma2(&job.compressed, job.property, job.uncompressed, limits)
         .map_err(XzError::Lzma)?;
     for (filter_id, props) in job.filters[..job.filters.len() - 1].iter().rev() {
         match *filter_id {
@@ -554,30 +581,32 @@ fn decode_xz_block(job: &XzBlockJob<'_>) -> Result<Vec<u8>, XzError> {
             other => return Err(XzError::UnsupportedFilter(other)),
         }
     }
-    verify_check(job.check_type, job.check_bytes, &decoded)?;
+    verify_check(job.check_type, &job.check_bytes, &decoded)?;
     Ok(decoded)
 }
 
 /// Decode a single XZ stream into a caller-provided sink. Each LZMA2 block is
 /// decoded to one bounded vector, checked, then written to the sink.
 fn decompress_xz_single_to_sink(
-    input: &[u8],
+    input: &dyn XzInput,
     max_output: u64,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<u64, XzError> {
-    if input.len() < 12 + 12 {
+    let input_len = input.len();
+    if input_len < 12 + 12 {
         return Err(XzError::Truncated);
     }
-    if input[..6] != XZ_MAGIC {
+    let stream_header = input.read_range(0, 12)?;
+    if stream_header[..6] != XZ_MAGIC {
         return Err(XzError::InvalidHeader("magic mismatch"));
     }
-    let header_flags = [input[6], input[7]];
+    let header_flags = [stream_header[6], stream_header[7]];
     if header_flags[0] != 0 {
         return Err(XzError::InvalidHeader("reserved stream flag is set"));
     }
     let check_type = header_flags[1];
     let check_len = check_size(check_type)?;
-    let header_crc = u32::from_le_bytes(input[8..12].try_into().unwrap());
+    let header_crc = u32::from_le_bytes(stream_header[8..12].try_into().unwrap());
     if crc32(&header_flags) != header_crc {
         return Err(XzError::ChecksumMismatch {
             kind: "stream header",
@@ -586,18 +615,19 @@ fn decompress_xz_single_to_sink(
         });
     }
 
-    let footer_start = input.len() - 12;
-    let mut footer_pos = footer_start;
-    let footer_crc = read_u32(input, &mut footer_pos)?;
-    let backward = read_u32(input, &mut footer_pos)?;
-    let footer_flags = [input[footer_pos], input[footer_pos + 1]];
-    if input[footer_pos + 2..footer_pos + 4] != FOOTER_MAGIC {
+    let footer_start = input_len - 12;
+    let footer = input.read_range(footer_start, 12)?;
+    let mut footer_pos = 0usize;
+    let footer_crc = read_u32(&footer, &mut footer_pos)?;
+    let backward = read_u32(&footer, &mut footer_pos)?;
+    let footer_flags = [footer[footer_pos], footer[footer_pos + 1]];
+    if footer[footer_pos + 2..footer_pos + 4] != FOOTER_MAGIC {
         return Err(XzError::InvalidHeader("footer magic mismatch"));
     }
     if footer_flags != header_flags {
         return Err(XzError::InvalidHeader("header/footer flags disagree"));
     }
-    let footer_crc_input = &input[footer_start + 4..footer_start + 10];
+    let footer_crc_input = &footer[4..10];
     if crc32(footer_crc_input) != footer_crc {
         return Err(XzError::ChecksumMismatch {
             kind: "stream footer",
@@ -613,17 +643,17 @@ fn decompress_xz_single_to_sink(
         return Err(XzError::InvalidData("invalid index size"));
     }
     let index_start = footer_start - index_size;
-    let index = &input[index_start..footer_start];
+    let index = input.read_range(index_start, index_size)?;
     let mut index_pos = 0usize;
     if index[index_pos] != 0x00 {
         return Err(XzError::InvalidData("missing index indicator"));
     }
     index_pos += 1;
-    let records = read_vint(index, &mut index_pos)?;
+    let records = read_vint(&index, &mut index_pos)?;
     let mut blocks = Vec::new();
     for _ in 0..records {
-        let unpadded = read_vint(index, &mut index_pos)?;
-        let uncompressed = read_vint(index, &mut index_pos)?;
+        let unpadded = read_vint(&index, &mut index_pos)?;
+        let uncompressed = read_vint(&index, &mut index_pos)?;
         blocks.push((unpadded, uncompressed));
     }
     while index_pos < index.len() - 4 {
@@ -644,7 +674,7 @@ fn decompress_xz_single_to_sink(
     // Compute the first block offset by walking the index records and headers.
     let mut block_start = 12usize;
     let mut produced_total = 0u64;
-    let mut jobs: Vec<XzBlockJob<'_>> = Vec::with_capacity(blocks.len());
+    let mut jobs: Vec<XzBlockJob> = Vec::with_capacity(blocks.len());
     for &(unpadded, uncompressed) in &blocks {
         if unpadded < 8 {
             return Err(XzError::InvalidData("block unpadded size is too small"));
@@ -652,11 +682,12 @@ fn decompress_xz_single_to_sink(
         if block_start + 2 > index_start {
             return Err(XzError::Truncated);
         }
-        let header_size = (usize::from(input[block_start]) + 1) * 4;
+        let first_byte = input.read_range(block_start, 1)?;
+        let header_size = (usize::from(first_byte[0]) + 1) * 4;
         if !(8..=1024).contains(&header_size) || block_start + header_size > index_start {
             return Err(XzError::InvalidData("invalid block header size"));
         }
-        let header = &input[block_start..block_start + header_size];
+        let header = input.read_range(block_start, header_size)?;
         let flags = header[1];
         if flags & 0x3C != 0 {
             return Err(XzError::InvalidData("reserved block flag is set"));
@@ -664,19 +695,19 @@ fn decompress_xz_single_to_sink(
         let filter_count = usize::from(flags & 0x03) + 1;
         let mut pos = 2usize;
         let header_compressed = if flags & 0x40 != 0 {
-            Some(read_vint(header, &mut pos)?)
+            Some(read_vint(&header, &mut pos)?)
         } else {
             None
         };
         let header_uncompressed = if flags & 0x80 != 0 {
-            Some(read_vint(header, &mut pos)?)
+            Some(read_vint(&header, &mut pos)?)
         } else {
             None
         };
         let mut filters: Vec<(u64, Vec<u8>)> = Vec::with_capacity(filter_count);
         for _ in 0..filter_count {
-            let filter_id = read_vint(header, &mut pos)?;
-            let props_len = read_vint(header, &mut pos)?;
+            let filter_id = read_vint(&header, &mut pos)?;
+            let props_len = read_vint(&header, &mut pos)?;
             let props_len = usize::try_from(props_len)
                 .map_err(|_| XzError::InvalidData("filter properties are too large"))?;
             let end = pos.checked_add(props_len).ok_or(XzError::Truncated)?;
@@ -749,20 +780,24 @@ fn decompress_xz_single_to_sink(
         let compressed_end = data_start
             .checked_add(usize::try_from(compressed_size).map_err(|_| XzError::Truncated)?)
             .ok_or(XzError::Truncated)?;
-        let compressed = input
-            .get(data_start..compressed_end)
-            .ok_or(XzError::Truncated)?;
+        if compressed_end > index_start {
+            return Err(XzError::Truncated);
+        }
+        let compressed = input.read_range(
+            data_start,
+            usize::try_from(compressed_size).map_err(|_| XzError::Truncated)?,
+        )?;
         let padding = (4 - ((header_size as u64 + compressed_size) % 4) as usize) % 4;
         let check_start = compressed_end + padding;
         let check_end = check_start + check_len;
         if check_end > index_start {
             return Err(XzError::Truncated);
         }
-        if input[compressed_end..check_start]
-            .iter()
-            .any(|&byte| byte != 0)
-        {
-            return Err(XzError::InvalidData("non-zero block padding"));
+        if padding > 0 {
+            let padding_bytes = input.read_range(compressed_end, padding)?;
+            if padding_bytes.iter().any(|&byte| byte != 0) {
+                return Err(XzError::InvalidData("non-zero block padding"));
+            }
         }
         let next_total = produced_total
             .checked_add(uncompressed)
@@ -771,12 +806,13 @@ fn decompress_xz_single_to_sink(
                 limit: max_output,
                 produced: produced_total,
             })?;
+        let check_bytes = input.read_range(check_start, check_len)?;
         jobs.push(XzBlockJob {
             compressed,
             property,
             filters,
             check_type,
-            check_bytes: &input[check_start..check_end],
+            check_bytes,
             uncompressed,
             max_output,
         });
@@ -859,18 +895,30 @@ pub fn decompress_xz_to_sink(
     }
     for &start in candidates.iter().rev() {
         let mut discarded = |_: &[u8]| -> Result<(), String> { Ok(()) };
-        if decompress_xz_single_to_sink(&input[start..], u64::MAX, &mut discarded).is_ok() {
+        if decompress_xz_single_to_sink(&SliceXzInput(&input[start..]), u64::MAX, &mut discarded)
+            .is_ok()
+        {
             let mut produced = decompress_xz_to_sink(&input[..start], max_output, sink)?;
             let remaining = max_output.saturating_sub(produced);
             let mut write = |chunk: &[u8]| sink(chunk);
             produced = produced.saturating_add(decompress_xz_single_to_sink(
-                &input[start..],
+                &SliceXzInput(&input[start..]),
                 remaining,
                 &mut write,
             )?);
             return Ok(produced);
         }
     }
+    decompress_xz_single_to_sink(&SliceXzInput(input), max_output, sink)
+}
+
+/// Decode one XZ stream using random-access compressed input. The footer,
+/// index, block headers, and each block payload are read only as needed.
+pub fn decompress_xz_input_to_sink(
+    input: &dyn XzInput,
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, XzError> {
     decompress_xz_single_to_sink(input, max_output, sink)
 }
 

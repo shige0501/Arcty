@@ -188,3 +188,41 @@ fn malformed_and_truncated_xz_inputs_never_panic_and_respect_limit() {
         }
     }
 }
+
+#[test]
+fn range_input_decodes_reference_streams() {
+    use arcty_codecs::xz::{decompress_xz_input_to_sink, XzInput};
+    struct Access<'a> {
+        data: &'a [u8],
+        reads: std::cell::Cell<usize>,
+    }
+    impl XzInput for Access<'_> {
+        fn len(&self) -> usize {
+            self.data.len()
+        }
+        fn read_range(&self, start: usize, len: usize) -> Result<Vec<u8>, XzError> {
+            self.reads.set(self.reads.get() + 1);
+            let end = start.checked_add(len).ok_or(XzError::Truncated)?;
+            self.data
+                .get(start..end)
+                .map(|bytes| bytes.to_vec())
+                .ok_or(XzError::Truncated)
+        }
+    }
+    for hex in [CRC64, CRC32, NONE] {
+        let bytes = decode(hex);
+        let access = Access {
+            data: &bytes,
+            reads: std::cell::Cell::new(0),
+        };
+        let mut output = Vec::new();
+        let written = decompress_xz_input_to_sink(&access, 1024, &mut |chunk| {
+            output.extend_from_slice(chunk);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(written as usize, PAYLOAD_LEN);
+        assert_eq!(output, PAYLOAD);
+        assert!(access.reads.get() >= 5);
+    }
+}

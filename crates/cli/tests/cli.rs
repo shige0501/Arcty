@@ -1338,3 +1338,35 @@ fn extract_and_probe_zstd_with_dictionary_option() {
         b"dictionary payload from zstd with dictionary\n".repeat(20)
     );
 }
+
+#[test]
+fn extract_deb_data_zst_member_with_dictionary() {
+    let temp = TestDir::new("deb-data-zst-dict");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/zstd");
+    let dict = base.join("dict");
+    let data_zst = fs::read(base.join("deb_data.tar.zst")).unwrap();
+    let deb_path = temp.path().join("sample.deb");
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.zst", &data_zst),
+        ]),
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--deb-data", "--zstd-dict"])
+        .arg(&dict)
+        .arg("-o")
+        .arg(&out)
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("z.txt")).unwrap(),
+        b"hello dict zstd deb tar\n"
+    );
+}

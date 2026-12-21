@@ -165,6 +165,7 @@ impl Archive {
         member: &'static str,
         limits: &IndexLimits,
         format: ArchiveFormat,
+        dictionary: Option<&[u8]>,
     ) -> Result<Self, ArchiveError> {
         if self.format != ArchiveFormat::Deb {
             return Err(adapters::format_data(
@@ -218,7 +219,15 @@ impl Archive {
                 })?
             }
             b".zst" => {
-                arcty_codecs::zstd::decompress_zstd(&compressed, u64::MAX).map_err(|error| {
+                let result = match dictionary {
+                    Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary(
+                        &compressed,
+                        u64::MAX,
+                        dict,
+                    ),
+                    None => arcty_codecs::zstd::decompress_zstd(&compressed, u64::MAX),
+                };
+                result.map_err(|error| {
                     adapters::format_data(ErrorStage::Open, format!("deb member zstd: {error}"))
                 })?
             }
@@ -291,12 +300,35 @@ impl Archive {
 
     /// Opt-in expansion of a `.deb` package's `control.tar` member.
     pub fn open_deb_control(&self, limits: &IndexLimits) -> Result<Self, ArchiveError> {
-        self.open_deb_member("control.tar", limits, ArchiveFormat::DebControl)
+        self.open_deb_member("control.tar", limits, ArchiveFormat::DebControl, None)
+    }
+
+    /// Expand `control.tar.*` using an optional Zstandard dictionary.
+    pub fn open_deb_control_with_zstd_dictionary(
+        &self,
+        limits: &IndexLimits,
+        dictionary: &[u8],
+    ) -> Result<Self, ArchiveError> {
+        self.open_deb_member(
+            "control.tar",
+            limits,
+            ArchiveFormat::DebControl,
+            Some(dictionary),
+        )
     }
 
     /// Opt-in expansion of a `.deb` package's `data.tar` member.
     pub fn open_deb_data(&self, limits: &IndexLimits) -> Result<Self, ArchiveError> {
-        self.open_deb_member("data.tar", limits, ArchiveFormat::DebData)
+        self.open_deb_member("data.tar", limits, ArchiveFormat::DebData, None)
+    }
+
+    /// Expand `data.tar.*` using an optional Zstandard dictionary.
+    pub fn open_deb_data_with_zstd_dictionary(
+        &self,
+        limits: &IndexLimits,
+        dictionary: &[u8],
+    ) -> Result<Self, ArchiveError> {
+        self.open_deb_member("data.tar", limits, ArchiveFormat::DebData, Some(dictionary))
     }
 
     /// Validate that `input` is a supported archive. The full index is checked.

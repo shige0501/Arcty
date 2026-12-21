@@ -68,7 +68,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（117 件。archive 75、CLI 42）
+### archive / CLI（119 件。archive 76、CLI 43）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -88,7 +88,7 @@
 | F12（CAB LZX） | `facade::supports_cab_lzx_folders_with_e8_and_multiple_blocks`（libarchive 由来の `lzx.cab` 4項目・33,000バイト零データ・複数 CFDATA ブロック、`lzx_e8.cab` の E8 翻訳を検証）、`facade::supports_multi_cabinet_sets_across_parts`（`multi_volume.p1/p2.cab` を順に開き、512バイトの `ones` を結合抽出、逆順を拒否）、`cli::extract_multi_cabinet_set_with_cab_part_option`（`--cab-part` で verify/extract し、逆順の拒否を確認） |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **431 件**（codecs 146、formats 127、extract 41、archive 75、CLI 42）。`--no-default-features` の Store のみビルドでも archive の 64 件が通過し、Deflate/Deflate64/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **433 件**（codecs 146、formats 127、extract 41、archive 76、CLI 43）。`--no-default-features` の Store のみビルドでも archive の 65 件が通過し、Deflate/Deflate64/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -168,8 +168,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 431 件成功 |
-| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 431 件成功（2026-12-22、LHA lh2 対応後。ruzstd 0.9.1 は MSRV 1.87、lzxd 0.2.7 はローカルパッチ版）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 433 件成功 |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 433 件成功（2026-12-22、RAR 圧縮複数ボリュームテスト追加後。ruzstd 0.9.1 は MSRV 1.87、lzxd 0.2.7 はローカルパッチ版）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認、2026-12-21 再確認） |
@@ -283,6 +283,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 
 - **CAB 複数キャビネット（タスク9）**: `Archive::open_cab_files(&paths, &limits)` を追加し、同一セットのキャビネットを順に読み込んで検証・抽出できるようにした。各パートのヘッダー、前後キャビネット名／ディスク名の NUL 終端、setID、iCabinet の連番、フォルダー数・圧縮設定の一致を検証し、パートをまたぐ CFDATA ブロックをフォルダー単位で連結して非圧縮・MSZIP・LZX を復号する。ファイル表中の folder index 0xFFFE（次キャビネットへ継続）と 0xFFFD（前キャビネットから継続）を扱い、継続ファイルを1項目としてスプールする。libarchive の `test_read_format_cab_multi.p1/p2.cab` 由来の `multi_volume.p1.cab`（512バイト）・`multi_volume.p2.cab`（216バイト）を追加し、facade テストで512バイトの `ones` が全バイト `0x01` として抽出されることと逆順指定の拒否を確認した。CLI では `--cab-part <FILE>` を繰り返し指定して主パートの後に順次渡せるようにし、`probe` / `list` / `verify` / `extract` で利用可能（`--deb-data` / `--deb-control` / `--zstd-dict` / バッチモードとの併用は拒否）。CLI テスト `extract_multi_cabinet_set_with_cab_part_option` で verify・extract と逆順拒否を確認した。インメモリ版 `Archive::open_cab_parts(&parts, &limits)` も追加し、`malformed_multi_cabinet_parts_never_panic` で両パートの全先頭切り詰め・全ビット反転を実行して、発見したキャビネット名オフセットと CFDATA／ファイルエントリーの範囲チェック漏れを修正した。CLI テスト `cab_part_option_lists_set_and_rejects_invalid_combinations` で `list --cab-part` の一覧表示と、`--deb-data`・複数主入力・`export` との不正な組み合わせが終了コード2で拒否されることを確認した。
 - **CAB LZX フォルダー対応（タスク9）**: `crates/archive/src/adapters/cab.rs` で CAB フォルダー圧縮方式3（LZX）を受理し、ウィンドウ bits 15〜25 を `lzxd::WindowSize` へ対応付けて、CFDATA ブロックごとに `Lzxd::decompress_next` で展開する。LZX の E8 翻訳は `vendor/lzxd` のローカルパッチで絶対オフセット0を正しく非負として扱うよう修正した。Quantum（方式2）と複数キャビネット、範囲外のウィンドウ bits は明示エラー。libarchive のテストフィクスチャ由来 `tests/corpus/cab/lzx.cab`（LZX:18、2 CFDATA ブロック、empty/dir1/file1/dir2/file2/zero の4項目・33,000バイト零データ）と `lzx_e8.cab`（LZX:15、E8 翻訳の6パターン30バイト）を追加し、facade テストで probe・verify・extract を確認した。期待内容は 7-Zip 25.01 の抽出結果と照合した。出典・ライセンス・SHA-256 は `tests/corpus/cab/README.md` と `THIRD_PARTY_NOTICES.md` に記録。
+- **圧縮マルチボリューム RAR の実フィクスチャ検証（タスク1/9）**: RAR 7.12 で `rar a -ma5 -m3 -v20k` により生成した `multi_compressed.part1.rar`（20,480バイト）と `part2.rar`（20,077バイト）を追加した。50000バイトの決定的ペイロードが2ボリュームに分割された圧縮 RAR5 を `Archive::open_rar_files` / CLI `--rar-part` で復号し、facade テスト `supports_compressed_multi_volume_rar_sets` と CLI テスト `extract_compressed_multi_volume_rar_with_rar_part` で検証・抽出内容の完全一致を確認した。生成コマンドと SHA-256 は RAR コーパス README に記録した。
 - **LHA `-lh2-` 方式対応（タスク9/10）**: `crates/codecs/Cargo.toml` に `compcol` 0.7.0（MIT、MSRV 1.88）の `alloc` + `lha` 機能を追加し、`LhaCodec::Lh2` / `LhaMethod::Lh2`（ID `-lh2-`、8 KiB 辞書）を追加した。`crates/codecs/src/lha.rs` の `decode_lh2` は宣言元サイズを出力上限で検査して確保し、`compcol::lha::Lh2` デコーダーへ `DecoderConfig::with_len` を渡して出力を宣言サイズちょうどに復号する。`compcol` のストリーミングデコーダーが入力をバッファするため、入力消費後に `finish` を呼び出して展開を完了する。`compcol` 0.7.0 のエンコーダーで `payload/repeat.txt` を圧縮した88バイトの `-lh2-` ペイロードを合成レベル2ヘッダー（共通ヘッダーCRC付き）で包んだ `level2_lh2.lzh` を追加し、formats テスト `level2_lh2_fixture_decodes_with_compcol` と CLI テスト `extract_lha_lh2_member` で3364バイト・CRC-16 0xf6bf の一致を確認した。
 - **CAB 複数ボリュームの一般フォルダー継続・分割 CFDATA 対応（タスク9）**: `crates/archive/src/adapters/cab.rs` の複数キャビネット処理を libmspack 互換のモデルへ書き換えた。各キャビネットのファイル表中の folder index `0xFFFE`（次へ継続）・`0xFFFD`（前から継続）・`0xFFFF`（前後へ継続）から、前キャビネット末尾フォルダーと次キャビネット先頭フォルダーの継続マージを判定し、継続フォルダーの CFDATA 断片（`cbUncomp=0`）を次キャビネット先頭のブロックへ連結して、非圧縮・MSZIP・LZX・Quantum の各デコーダーへ1ブロックとして渡す。継続マージ時に右側キャビネットの重複ファイルエントリーを除去し、ファイルの uoff/サイズを論理フォルダー全体へ解決する。libmspack/cabextract の `split-1.cab`〜`split-5.cab` を `split_mszip.part1..5.cab` として追加し、MSZip 5ボリューム・6ファイル（合計140,128バイト、8ブロック）を facade テスト `supports_split_cdata_blocks_and_merged_folders_across_cabinet_parts` と CLI テスト `extract_split_mszip_cabinet_parts_with_repeated_cab_part` で抽出し、7-Zip 25.01 の抽出結果と全件一致を確認した。既存の2ボリューム非圧縮フィクスチャ・逆順拒否・破損入力耐性テストも通過した。
 - **CAB Quantum フォルダー対応（タスク9）**: `crates/archive/Cargo.toml` に `compcol` 0.7.0（MIT、MSRV 1.88、`default-features = false`、`alloc` + `quantum`）を追加し、`crates/archive/src/adapters/cab.rs` で方式2（Quantum）を単一キャビネット・複数キャビネットの両経路で受理した。ウィンドウ bits は10〜21のみ受理し、`compcol::quantum::Decoder::with_window_bits` の状態をフォルダー内の複数 CFDATA ブロック・キャビネット間に保持、各ブロックの宣言展開サイズへ正確に復号して失敗時は明示エラーにする。libmspack の `mszip_lzx_qtm.cab` を `tests/corpus/cab/quantum_mixed.cab` として追加し、MSZIP/LZX/Quantum の3フォルダ混在を facade テスト `supports_cab_quantum_with_mszip_and_lzx_folders` で verify/extract し、7-Zip 25.01 の抽出結果と全件一致を確認した。
@@ -303,9 +304,9 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **ZIP 方法 9 / Deflate64（タスク10）**: `crates/codecs/src/deflate64.rs` で raw Deflate64 のストリーミングデコーダーを自前実装。64 KiB 履歴リング、距離コード 30/31（各 14 拡張ビット、最大距離 65,536）、長さコード 285 の 16 拡張ビット（基準長 3、最大長 65,538）、動的 Huffman ヘッダーの距離コード 32 個に対応する。`CompressionMethod::Deflate64` を追加し、計画で deflate feature 有効時に許可（無効時は `UnsupportedMethod(9)`）、展開エンジンの `stream_deflate64` が圧縮範囲を 16 KiB ずつ読み、展開チャンクを直接出力・進捗へ渡す。ZIP 方法 9 の参照 ZIP はテスト内のビットライターで生成し、codecs 7 テスト（固定／動的 Huffman、最大長、64 KiB 距離、出力上限、切り詰め、不正シンボル、再利用）、facade 1 テスト（一覧・verify・extract・破損ペイロード）、CLI 1 テスト（list/verify/extract）、Store のみビルドの明示拒否テストを追加。テスト生成ストリームは独立実装の `deflate64` 0.1.12 クレート（MIT、一時ハーネスのみで実行時依存には追加しない）でも復号一致を確認した。
 - **TAR GNU sparse（タスク10）**: `crates/formats/src/tar.rs` で旧 GNU `S`（ヘッダー内4件＋拡張ヘッダー）、pax 0.0（`GNU.sparse.offset` / `numbytes` の反復）、pax 0.1（`GNU.sparse.map`）、pax 1.0（データ先頭のブロック境界パディング付きマップ）を解析し、`TarSparseInfo` として正規化する。範囲の重複・逆順・実サイズ超過・格納長不一致・ブロック数不一致・非対応バージョン・切り詰め・非ゼロパディング・メタデータ上限超過は `InvalidSparse` / `LimitExceeded` で拒否する。`TarEntry::expand_sparse` は穴をゼロ埋めして論理内容を返し、アーカイブアダプターは sparse 項目だけを `max_normalized_bytes` 上限付きで追加バッファへ展開して通常の Store エンジンへ渡す（非 sparse 項目は元入力の遅延範囲を維持）。formats の単体テスト5件と facade の抽出・tar.gz 経由テスト2件を追加し、テスト内生成の4形式を独立実装の Python `tarfile` でも照合した。論理サイズが大きく展開結果がメモリに載らない sparse のストリーミングは未実装。
 
-## 8. ラウンド155時点の残課題（完了扱いにしない項目）
+## 8. ラウンド156時点の残課題（完了扱いにしない項目）
 
-2026-12-22 のラウンド155時点で、`./scripts/verify.sh` は成功し、Rust テスト **431 件**（codecs 146、formats 127、extract 41、archive 75、CLI 42）、Store のみビルドの archive テスト 64 件、MSRV 1.88.0 の 431 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
+2026-12-22 のラウンド156時点で、`./scripts/verify.sh` は成功し、Rust テスト **433 件**（codecs 146、formats 127、extract 41、archive 76、CLI 43）、Store のみビルドの archive テスト 65 件、MSRV 1.88.0 の 433 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
 
 - **タスク1**: RAR5 圧縮方式 1〜5、RAR4 LZSS/PPMd 圧縮（0x31〜0x35）は `rar-reader` により復号可能になった（RAR 1.5/2.x 旧圧縮・RAR4 ソリッド・RAR7 圧縮版1は未対応。複数ボリュームは順次指定で結合可能）。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ の圧縮入力は Read／レンジ読みへ移行し、legacy LZMA1 は既知・未知サイズとも sink への逐次出力、`.lzma` アダプターと `.deb` の全メンバーは圧縮入力の範囲読みとスプールへの直接書き込みへ移行した。XZ は単一ブロックで LZMA2 のみ、または対応する Delta/BCJ（x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64）の任意の連鎖+LZMA2 のストリーム（None/CRC32/CRC64/SHA-256）の出力を履歴リングから sink へ直接転送する（複数ブロックはブロック単位の `Vec` 経路）。LHA / 7z は開く段階でフォルダーを復号する。
 - **タスク3**: 単一ブロック／単一巨大 DEFLATE 項目や、履歴を共有する単一 Zstandard フレーム内ブロックはチャンク並列化していない。並列化は独立 ZIP 項目、XZ ブロック、LZ4 独立ブロック、Zstandard 連結フレーム、CAB 複数フォルダーに限られる。

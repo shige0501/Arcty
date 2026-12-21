@@ -2727,3 +2727,37 @@ fn supports_split_cdata_blocks_and_merged_folders_across_cabinet_parts() {
         assert_eq!(arcty_codecs::crc32::crc32(data), crc, "{name}");
     }
 }
+
+#[test]
+fn supports_compressed_multi_volume_rar_sets() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar");
+    let paths = [
+        base.join("multi_compressed.part1.rar"),
+        base.join("multi_compressed.part2.rar"),
+    ];
+    let archive = Archive::open_rar_files(&paths, &arcty_formats::IndexLimits::default()).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].name, "payload.bin");
+    assert_eq!(page.entries[0].uncompressed_size, Some(50000));
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    let mut expected = Vec::with_capacity(50000);
+    let mut x = 0x1234_5678u32;
+    for i in 0..50000u32 {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        expected.push(if i % 5 == 0 {
+            (i * 7) as u8
+        } else {
+            (x >> 24) as u8
+        });
+    }
+    assert_eq!(completed.workspace.files["payload.bin"], expected);
+}

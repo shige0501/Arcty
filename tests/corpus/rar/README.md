@@ -136,3 +136,21 @@ Recorded 2026-12-21 on macOS arm64:
   multi-volume flags. Header corruption, data corruption, truncation, vint
   truncation/overflow, limit handling, and extra-record edge cases are tested
   with mutated fixtures and spec-derived synthetic archives.
+
+
+## Compressed multi-volume fixture
+
+`multi_compressed.part1.rar` (20,480 bytes, SHA-256
+`11eee5bfd68b92b91f103eb8a7caa4538783528ffcbbe9e59a96f4ec9383e3b7`) and
+`multi_compressed.part2.rar` (20,077 bytes, SHA-256
+`4de1a1f20f62d713fcc478c9cf8194e80488cc3abc399c9414c818881e21d44d`)
+were generated with RAR 7.12:
+
+```sh
+rar a -ma5 -m3 -v20k multi_compressed.rar payload.bin
+```
+
+`payload.bin` is 50,000 bytes produced by a 32-bit LCG starting at
+`0x12345678` (`x = x * 1664525 + 1013904223`), emitting `(i * 7) & 0xff`
+when `i % 5 == 0` and `x >> 24` otherwise. It exercises compressed RAR5
+data split across two volumes.

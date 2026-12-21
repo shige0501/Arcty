@@ -2091,3 +2091,32 @@ fn extract_lha_lh2_member() {
         fs::read(base.join("payload/repeat.txt")).unwrap()
     );
 }
+
+#[test]
+fn extract_compressed_multi_volume_rar_with_rar_part() {
+    let temp = TestDir::new("rar-multi-compressed");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar");
+    let p1 = base.join("multi_compressed.part1.rar");
+    let p2 = base.join("multi_compressed.part2.rar");
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--rar-part"])
+        .arg(&p2)
+        .args(["-o"])
+        .arg(&out)
+        .arg(&p1)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    let mut expected = Vec::with_capacity(50000);
+    let mut x = 0x1234_5678u32;
+    for i in 0..50000u32 {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        expected.push(if i % 5 == 0 {
+            (i * 7) as u8
+        } else {
+            (x >> 24) as u8
+        });
+    }
+    assert_eq!(fs::read(out.join("payload.bin")).unwrap(), expected);
+}

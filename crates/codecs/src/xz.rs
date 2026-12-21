@@ -520,6 +520,71 @@ pub fn sparc_bcj_decode(data: &mut [u8], now_pos: u32) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum WordFilterKind {
+    Arm,
+    Arm64,
+    PowerPc,
+    Sparc,
+    RiscV,
+}
+
+impl WordFilterKind {
+    fn apply(self, data: &mut [u8], now_pos: u32) {
+        match self {
+            Self::Arm => arm_bcj_decode(data, now_pos),
+            Self::Arm64 => arm64_bcj_decode(data, now_pos),
+            Self::PowerPc => powerpc_bcj_decode(data, now_pos),
+            Self::Sparc => sparc_bcj_decode(data, now_pos),
+            Self::RiscV => riscv_bcj_decode(data, now_pos),
+        }
+    }
+}
+
+/// Streaming state for the fixed-width branch converters. Complete four-byte
+/// words are transformed as they arrive; up to three trailing bytes are kept
+/// until the next chunk or the end of the stream.
+struct StreamingWordFilter {
+    kind: WordFilterKind,
+    carry: Vec<u8>,
+    base_offset: u32,
+}
+
+impl StreamingWordFilter {
+    fn new(kind: WordFilterKind, now_pos: u32) -> Self {
+        Self {
+            kind,
+            carry: Vec::new(),
+            base_offset: now_pos,
+        }
+    }
+
+    fn process(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let mut buffer = std::mem::take(&mut self.carry);
+        buffer.extend_from_slice(chunk);
+        let complete = buffer.len() & !3usize;
+        if complete == 0 {
+            self.carry = buffer;
+            return Vec::new();
+        }
+        let mut output = buffer[..complete].to_vec();
+        self.kind.apply(&mut output, self.base_offset);
+        self.base_offset = self.base_offset.wrapping_add(complete as u32);
+        self.carry = buffer[complete..].to_vec();
+        output
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.carry)
+    }
+}
+
+enum StreamFilter {
+    None,
+    Delta(usize),
+    Words(StreamingWordFilter),
+}
+
 fn check_size(check_type: u8) -> Result<usize, XzError> {
     match check_type {
         0x00 => Ok(0),
@@ -886,24 +951,50 @@ fn decompress_xz_single_to_sink(
     if block_start != index_start {
         return Err(XzError::InvalidData("blocks do not end at the index"));
     }
-    // Single-block streams with only LZMA2, or LZMA2 plus the Delta filter,
-    // can forward decoded chunks directly to the caller's sink while updating
-    // the integrity check incrementally. Branch-converter filter chains keep
-    // the bounded per-block vector path.
+    // Single-block streams with only LZMA2, LZMA2+Delta, or LZMA2 plus one
+    // fixed-width branch converter can forward decoded chunks directly to the
+    // caller's sink while updating the integrity check incrementally. x86,
+    // ARMThumb, IA64 and multi-filter chains keep the bounded vector path.
     let stream_filter =
         if jobs.len() == 1 && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A) {
             match jobs[0].filters.as_slice() {
-                [(id, _)] if *id == FILTER_LZMA2 => Some(None),
+                [(id, _)] if *id == FILTER_LZMA2 => Some(StreamFilter::None),
                 [(FILTER_DELTA, props), (FILTER_LZMA2, _)] if props.len() == 1 => {
-                    Some(Some(usize::from(props[0]) + 1))
+                    Some(StreamFilter::Delta(usize::from(props[0]) + 1))
+                }
+                [(id, props), (FILTER_LZMA2, _)] => {
+                    let kind = match *id {
+                        FILTER_ARM => Some(WordFilterKind::Arm),
+                        FILTER_ARM64 => Some(WordFilterKind::Arm64),
+                        FILTER_POWERPC => Some(WordFilterKind::PowerPc),
+                        FILTER_SPARC => Some(WordFilterKind::Sparc),
+                        FILTER_RISCV => Some(WordFilterKind::RiscV),
+                        _ => None,
+                    };
+                    match kind {
+                        Some(kind) if props.is_empty() || props.len() == 4 => {
+                            let now_pos = if props.len() == 4 {
+                                u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                            } else {
+                                0
+                            };
+                            Some(StreamFilter::Words(StreamingWordFilter::new(kind, now_pos)))
+                        }
+                        _ => None,
+                    }
                 }
                 _ => None,
             }
         } else {
             None
         };
-    if let Some(delta_distance) = stream_filter {
+    if let Some(filter) = stream_filter {
         let job = &jobs[0];
+        let (delta_distance, mut word_filter) = match filter {
+            StreamFilter::None => (None, None),
+            StreamFilter::Delta(distance) => (Some(distance), None),
+            StreamFilter::Words(filter) => (None, Some(filter)),
+        };
         let mut delta_history = delta_distance.map(|distance| vec![0u8; distance]);
         let mut delta_position = 0usize;
         let limits = LzmaLimits {
@@ -914,6 +1005,23 @@ fn decompress_xz_single_to_sink(
         let mut crc64_state = u64::MAX;
         let mut sha256_state = Sha256::new();
         let check_type = job.check_type;
+        let mut update_checks = |data: &[u8]| match check_type {
+            0x01 => crc32_state.update(data),
+            0x04 => {
+                for &byte in data {
+                    crc64_state ^= u64::from(byte);
+                    for _ in 0..8 {
+                        crc64_state = if crc64_state & 1 != 0 {
+                            (crc64_state >> 1) ^ CRC64_POLY
+                        } else {
+                            crc64_state >> 1
+                        };
+                    }
+                }
+            }
+            0x0A => sha256_state.update(data),
+            _ => {}
+        };
         let mut sink_error: Option<String> = None;
         let mut forwarding = |chunk: &[u8]| -> Result<(), String> {
             let filtered_storage;
@@ -931,26 +1039,13 @@ fn decompress_xz_single_to_sink(
                 }
                 filtered_storage = transformed;
                 &filtered_storage
+            } else if let Some(word_filter) = word_filter.as_mut() {
+                filtered_storage = word_filter.process(chunk);
+                &filtered_storage
             } else {
                 chunk
             };
-            match check_type {
-                0x01 => crc32_state.update(filtered),
-                0x04 => {
-                    for &byte in filtered {
-                        crc64_state ^= u64::from(byte);
-                        for _ in 0..8 {
-                            crc64_state = if crc64_state & 1 != 0 {
-                                (crc64_state >> 1) ^ CRC64_POLY
-                            } else {
-                                crc64_state >> 1
-                            };
-                        }
-                    }
-                }
-                0x0A => sha256_state.update(filtered),
-                _ => {}
-            }
+            update_checks(filtered);
             match sink(filtered) {
                 Ok(()) => Ok(()),
                 Err(error) => {
@@ -970,6 +1065,16 @@ fn decompress_xz_single_to_sink(
             return Err(XzError::Sink(error));
         }
         result.map_err(XzError::Lzma)?;
+        let tail = word_filter
+            .as_mut()
+            .map(StreamingWordFilter::finish)
+            .unwrap_or_default();
+        if !tail.is_empty() {
+            update_checks(&tail);
+            if let Err(error) = sink(&tail) {
+                return Err(XzError::Sink(error));
+            }
+        }
         match check_type {
             0x01 => {
                 let expected =

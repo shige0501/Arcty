@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（102 件）
+### codecs（104 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **338 件**（codecs 102、formats 112、extract 41、archive 59、CLI 24）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **340 件**（codecs 104、formats 112、extract 41、archive 59、CLI 24）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 338 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 340 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 337 件成功（2026-12-21、ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 ruzstd 追加後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 ruzstd 追加後再確認） |
@@ -218,6 +218,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **DEFLATE マッチのチャンクコピー（タスク4/6）**: `HistoryWindow::copy_match_to` を追加し、DEFLATE の保留マッチをバイトごとの `byte_at_distance` + `push`（剰余演算付き）から、非重複はリングからの一括コピー、重複は `copy_within` による周期展開＋リングへのチャンク追加へ変更。既存の DEFLATE/GZIP/ZIP/7z 全 codecs テスト通過。SIMD 化は未実施。
 - **LZ4 マッチのチャンクコピー（タスク4/6）**: `decode_block` のバイトごとの `push` ループを、非重複は `copy_within` 一括コピー、重複は元パターンの繰り返しコピーへ変更。既存の LZ4 フレーム・並列独立ブロック・legacy テスト通過。SIMD 化は未実施。
 - **LZ4 ストリーミング経路のマッチコピー最適化（タスク4/6）**: `StreamOutput::copy_match` を追加し、`decode_block_stream` のバイト単位コピーをパターンチャンクの `extend_from_within` とリングへの一括追記へ変更。既存の LZ4 テスト通過。SIMD 化は未実施。
+- **履歴リング `copy_match_to` の境界テスト（タスク4/12）**: 重複マッチ（distance 3, length 10）、不正距離（0・履歴長超過）、リング折り返し、distance=32768 の長距離コピーを検証する単体テストを追加。
 - **XZ 複数ブロックの並列復号（タスク3/9）**: 単一 XZ ストリーム内の独立した LZMA2 ブロックをメタデータ検証後に `available_parallelism` に応じて並列デコードし、元の順序でチェック・sink 出力する経路を追加。`xz --block-size=256` 生成の4ブロック参照ベクターで順序・内容・出力上限を検証。
 - **XZ ARM64 BCJ フィルター（タスク9）**: `xz` 5.8.5 の `--arm64` で生成した参照ベクター（BL 命令 40 個）で、ARM64 の BL/ADRP 分岐先復元を検証。フィルター ID `0x0A`、開始オフセット 0 または 4 バイトに対応。
 - **XZ RISC-V BCJ フィルター（タスク9）**: `xz --riscv` 生成の参照ベクター（JAL と AUIPC+inst2 ペア）で、RISC-V の 32bit 命令復元を検証。フィルター ID `0x0B`、開始オフセット 0 または 4 バイトに対応。

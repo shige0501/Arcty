@@ -267,3 +267,38 @@ pub fn copy_match(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HistoryWindow;
+
+    #[test]
+    fn copy_match_to_handles_overlap_and_invalid_distance() {
+        let mut history = HistoryWindow::from_bytes(b"abc");
+        let mut out = [0u8; 10];
+        assert!(history.copy_match_to(3, &mut out));
+        assert_eq!(&out, b"abcabcabca");
+        assert_eq!(history.len(), 13);
+        assert_eq!(history.to_vec(), b"abcabcabcabca");
+        let mut bad = [0u8; 4];
+        assert!(!history.copy_match_to(0, &mut bad));
+        assert!(!history.copy_match_to(14, &mut bad));
+        assert_eq!(history.len(), 13);
+    }
+
+    #[test]
+    fn copy_match_to_handles_ring_wrap_and_long_distance() {
+        let input: Vec<u8> = (0..33_000u32).map(|i| (i % 251) as u8).collect();
+        let mut history = HistoryWindow::from_bytes(&input);
+        let mut out = [0u8; 100];
+        assert!(history.copy_match_to(32_768, &mut out));
+        for (index, byte) in out.iter().enumerate() {
+            assert_eq!(*byte, ((232 + index) % 251) as u8);
+        }
+        assert_eq!(history.len(), 32_768);
+        let mut overlap = [0u8; 17];
+        assert!(history.copy_match_to(1, &mut overlap));
+        let last = history.byte_at_distance(1).unwrap();
+        assert!(overlap.iter().all(|&byte| byte == last));
+    }
+}

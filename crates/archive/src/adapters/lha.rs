@@ -4,15 +4,18 @@ use std::path::Path;
 
 use arcty_codecs::crc32::crc32;
 use arcty_formats::{
-    CompressionMethod, EntryKind, IndexLimits, LhaArchive, LhaDecodeError, LhaError, LhaLimits,
+    ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
+    EntryId, EntryKind, IndexLimits, LhaArchive, LhaDecodeError, LhaError, LhaLimits,
+    UnicodePathState,
 };
 
 use super::{format_data, name_encoding, SliceInput};
 use crate::archive::ArchiveFormat;
 use crate::error::{ArchiveError, ErrorStage};
-use crate::normalized::{NormalizedArchive, NormalizedEntry};
+use crate::normalized::{NormalizedArchive, NormalizedEntry, NormalizedParts};
+use crate::spool;
 
-pub(super) fn looks_like_lha(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like_lha(bytes: &[u8]) -> bool {
     bytes.len() >= 22
         && bytes[2] == b'-'
         && bytes[6] == b'-'
@@ -20,7 +23,7 @@ pub(super) fn looks_like_lha(bytes: &[u8]) -> bool {
         && bytes[3..6].iter().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-pub(super) fn is_lha_name(path: &Path) -> bool {
+pub(crate) fn is_lha_name(path: &Path) -> bool {
     path.file_name()
         .map(|name| {
             let name = name.to_string_lossy().to_ascii_lowercase();
@@ -102,6 +105,119 @@ pub(super) fn normalize_lha(
         });
     }
     Ok((ArchiveFormat::Lha, NormalizedArchive { entries, warnings }))
+}
+
+/// Parse LHA headers directly from the input and decode each supported file
+/// entry on demand into a disk spool. No decoded payload stays in memory after
+/// its entry is written; selected extraction streams spool ranges.
+pub(crate) fn open_lha_spooled(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<crate::archive::Archive, ArchiveError> {
+    let lha_limits = LhaLimits {
+        max_entries: limits.max_entries,
+        max_metadata_bytes: limits.max_metadata_bytes,
+        max_name_bytes: limits.max_name_bytes,
+        ..LhaLimits::default()
+    };
+    let archive =
+        LhaArchive::parse(input, &lha_limits).map_err(|error| format_lha(stage, error))?;
+    let (mut spool_file, spool_path) = spool::create_spool()
+        .map_err(|error| format_data(stage, format!("could not create LHA spool: {error}")))?;
+    let mut spool_offset = 0u64;
+    let mut entries = Vec::with_capacity(archive.entries().len());
+    let mut warnings = Vec::new();
+    for (index, entry) in archive.entries().iter().enumerate() {
+        let raw_name: Vec<u8> = entry
+            .raw_name
+            .iter()
+            .map(|&byte| if byte == 0xFF { b'/' } else { byte })
+            .collect();
+        let mut method = CompressionMethod::Lha(entry.method.id());
+        let mut data_range = ByteRange::new(0, 0).expect("empty byte range");
+        let mut crc32_value = 0u32;
+        let mut has_integrity = false;
+        let mut uncompressed_size = entry.original_size;
+        if entry.kind == EntryKind::File && entry.method.is_supported() {
+            let compressed_len = usize::try_from(entry.data_range.len()).map_err(|_| {
+                format_data(stage, "LHA compressed range is not addressable".to_owned())
+            })?;
+            let mut compressed = vec![0u8; compressed_len];
+            input
+                .read_exact_at(entry.data_range.offset(), &mut compressed)
+                .map_err(|error| {
+                    format_data(stage, format!("could not read LHA entry data: {error}"))
+                })?;
+            match entry.decode_with_limit(&compressed, limits.max_normalized_bytes) {
+                Ok(decoded) => {
+                    use std::io::Write;
+                    spool_file.write_all(&decoded).map_err(|error| {
+                        format_data(stage, format!("could not write LHA spool: {error}"))
+                    })?;
+                    let len = decoded.len() as u64;
+                    data_range = ByteRange::new(spool_offset, len).ok_or_else(|| {
+                        format_data(stage, "LHA spool range overflows".to_owned())
+                    })?;
+                    spool_offset += len;
+                    uncompressed_size = len;
+                    crc32_value = crc32(&decoded);
+                    has_integrity = true;
+                    method = CompressionMethod::Store;
+                }
+                Err(LhaDecodeError::UnsupportedMethod(_)) => {
+                    warnings.push(format!("entry {}: unsupported LHA method", entry.id.0));
+                }
+                Err(error) => {
+                    spool::remove_spool_path(&spool_path);
+                    return Err(format_data(stage, format!("LHA: {error}")));
+                }
+            }
+        } else if entry.kind == EntryKind::File {
+            warnings.push(format!(
+                "entry {}: unsupported LHA method {}",
+                entry.id.0, entry.method
+            ));
+        }
+        entries.push(ArchiveEntry {
+            id: EntryId(index as u32),
+            raw_name: raw_name.clone(),
+            name_encoding: name_encoding(&raw_name),
+            unicode_path: UnicodePathState::Absent,
+            method,
+            flags: 0,
+            crc32: crc32_value,
+            compressed_size: uncompressed_size,
+            uncompressed_size,
+            local_header_offset: 0,
+            data_range,
+            descriptor_kind: DescriptorKind::None,
+            kind: entry.kind,
+            external_attributes: 0,
+            version_made_by: 0,
+            decoded: false,
+            has_integrity,
+            zip64: false,
+        });
+    }
+    let spool_input = match spool::finish_spool(spool_file, spool_path.clone()) {
+        Ok(input) => input,
+        Err(error) => {
+            spool::remove_spool_path(&spool_path);
+            return Err(format_data(
+                stage,
+                format!("could not seal LHA spool: {error}"),
+            ));
+        }
+    };
+    Ok(crate::archive::Archive::from_parts(
+        ArchiveFormat::Lha,
+        NormalizedParts {
+            input: spool_input,
+            index: ArchiveIndex::from_normalized_entries(entries),
+            warnings,
+        },
+    ))
 }
 
 fn format_lha(stage: ErrorStage, error: LhaError) -> ArchiveError {

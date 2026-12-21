@@ -4,14 +4,16 @@ use std::collections::HashMap;
 
 use arcty_codecs::crc32::crc32;
 use arcty_formats::{
-    CompressionMethod, EntryId, EntryKind, FormatError, FormatErrorKind, IndexLimits,
-    SevenZArchive, SevenZEntry, SevenZEntryKind, SevenZLimits, SevenZMethod,
+    ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
+    EntryId, EntryKind, FormatError, FormatErrorKind, IndexLimits, SevenZArchive, SevenZEntry,
+    SevenZEntryKind, SevenZLimits, SevenZMethod, UnicodePathState,
 };
 
-use super::{name_encoding, SliceInput};
+use super::{format_data, name_encoding, SliceInput};
 use crate::archive::ArchiveFormat;
 use crate::error::{ArchiveError, ErrorStage};
-use crate::normalized::{NormalizedArchive, NormalizedEntry};
+use crate::normalized::{NormalizedArchive, NormalizedEntry, NormalizedParts};
+use crate::spool;
 
 pub(super) fn normalize_sevenz(
     bytes: &[u8],
@@ -96,6 +98,197 @@ pub(super) fn normalize_sevenz(
     Ok((
         ArchiveFormat::SevenZ,
         NormalizedArchive { entries, warnings },
+    ))
+}
+
+/// Open 7z headers directly from the input, decode each folder once into a
+/// disk spool, and expose every file entry as a lazy spool range. The folder
+/// payload is the only in-memory decode buffer and is dropped after writing.
+pub(crate) fn open_sevenz_spooled(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<crate::archive::Archive, ArchiveError> {
+    let sevenz_limits = SevenZLimits {
+        max_entries: limits.max_entries,
+        max_packed_stream_size: limits.max_normalized_bytes,
+        max_unpacked_size: limits.max_normalized_bytes,
+        max_output_size: limits.max_normalized_bytes,
+        max_header_unpacked: SevenZLimits::default()
+            .max_header_unpacked
+            .min(limits.max_normalized_bytes),
+        ..SevenZLimits::default()
+    };
+    let archive = SevenZArchive::open(input, &sevenz_limits)
+        .map_err(|error| ArchiveError::from_format(stage, error))?;
+    let (mut spool_file, spool_path): (std::fs::File, std::path::PathBuf) =
+        spool::create_spool()
+            .map_err(|error| format_data(stage, format!("could not create 7z spool: {error}")))?;
+    let mut spool_offset = 0u64;
+    let mut folders: HashMap<usize, Result<(u64, u64), FormatError>> = HashMap::new();
+    let mut entries = Vec::with_capacity(archive.entries().len());
+    let mut warnings = Vec::new();
+    for entry in archive.entries() {
+        let kind = match entry.kind {
+            SevenZEntryKind::File => EntryKind::File,
+            SevenZEntryKind::Directory => EntryKind::Directory,
+            SevenZEntryKind::Anti => EntryKind::Special,
+        };
+        let raw_name = entry.name.as_bytes().to_vec();
+        let method: CompressionMethod;
+        let mut encrypted = false;
+        let mut data_range = ByteRange::new(0, 0).expect("empty byte range");
+        let mut crc32_value = 0u32;
+        let mut has_integrity = false;
+        let mut uncompressed_size = entry.size;
+        if kind == EntryKind::File && entry.has_stream {
+            let Some(folder_index) = entry.folder_index else {
+                return Err(ArchiveError::from_format(
+                    stage,
+                    entry_format_error(
+                        FormatErrorKind::InvalidData("7z file entry has no folder".to_owned()),
+                        entry.id,
+                    ),
+                ));
+            };
+            if let std::collections::hash_map::Entry::Vacant(slot) = folders.entry(folder_index) {
+                let result = match archive.decode_folder_with_budget(
+                    input,
+                    folder_index,
+                    limits.max_normalized_bytes,
+                ) {
+                    Ok(full) => {
+                        use std::io::Write;
+                        if let Err(error) = spool_file.write_all(&full) {
+                            spool::remove_spool_path(&spool_path);
+                            return Err(format_data(
+                                stage,
+                                format!("could not write 7z spool: {error}"),
+                            ));
+                        }
+                        let len = full.len() as u64;
+                        let base = spool_offset;
+                        spool_offset += len;
+                        Ok((base, len))
+                    }
+                    Err(error) => Err(error),
+                };
+                slot.insert(result);
+            }
+            match &folders[&folder_index] {
+                Ok((base, folder_len)) => {
+                    let Some(end_offset) = entry.offset_in_folder.checked_add(entry.size) else {
+                        return Err(ArchiveError::from_format(
+                            stage,
+                            entry_format_error(
+                                FormatErrorKind::InvalidData("7z entry range overflows".to_owned()),
+                                entry.id,
+                            ),
+                        ));
+                    };
+                    if end_offset > *folder_len {
+                        return Err(ArchiveError::from_format(
+                            stage,
+                            entry_format_error(
+                                FormatErrorKind::InvalidData(
+                                    "7z entry range lies outside its folder output".to_owned(),
+                                ),
+                                entry.id,
+                            ),
+                        ));
+                    }
+                    let base_offset =
+                        base.checked_add(entry.offset_in_folder).ok_or_else(|| {
+                            ArchiveError::from_format(
+                                stage,
+                                entry_format_error(
+                                    FormatErrorKind::InvalidData(
+                                        "7z spool offset overflows".to_owned(),
+                                    ),
+                                    entry.id,
+                                ),
+                            )
+                        })?;
+                    data_range = ByteRange::new(base_offset, entry.size).ok_or_else(|| {
+                        ArchiveError::from_format(
+                            stage,
+                            entry_format_error(
+                                FormatErrorKind::InvalidData("7z spool range overflows".to_owned()),
+                                entry.id,
+                            ),
+                        )
+                    })?;
+                    method = CompressionMethod::Store;
+                    has_integrity = entry.crc32.is_some();
+                    crc32_value = entry.crc32.unwrap_or(0);
+                    uncompressed_size = entry.size;
+                }
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        FormatErrorKind::UnsupportedMethod(_)
+                            | FormatErrorKind::UnsupportedFeature(_)
+                            | FormatErrorKind::MissingVolume
+                            | FormatErrorKind::Encrypted
+                    ) =>
+                {
+                    encrypted = matches!(error.kind, FormatErrorKind::Encrypted);
+                    warnings.push(format!("entry {}: {error}", entry.id.0));
+                    method = CompressionMethod::Other(u16::MAX);
+                    has_integrity = false;
+                    crc32_value = 0;
+                }
+                Err(error) => {
+                    spool::remove_spool_path(&spool_path);
+                    return Err(ArchiveError::from_format(stage, error.clone()));
+                }
+            }
+        } else if kind == EntryKind::File {
+            method = CompressionMethod::Store;
+            has_integrity = entry.crc32.is_some();
+            crc32_value = entry.crc32.unwrap_or(0);
+        } else {
+            method = CompressionMethod::Store;
+            uncompressed_size = entry.size;
+        }
+        entries.push(ArchiveEntry {
+            id: entry.id,
+            raw_name: raw_name.clone(),
+            name_encoding: name_encoding(&raw_name),
+            unicode_path: UnicodePathState::Absent,
+            method,
+            flags: 0x0800 | if encrypted { 0x0001 } else { 0 },
+            crc32: crc32_value,
+            compressed_size: uncompressed_size,
+            uncompressed_size,
+            local_header_offset: 0,
+            data_range,
+            descriptor_kind: DescriptorKind::None,
+            kind,
+            external_attributes: 0,
+            version_made_by: 0,
+            decoded: false,
+            has_integrity,
+            zip64: false,
+        });
+    }
+    let spool_input = match spool::finish_spool(spool_file, spool_path.clone()) {
+        Ok(input) => input,
+        Err(error) => {
+            spool::remove_spool_path(&spool_path);
+            return Err(format_data(
+                stage,
+                format!("could not seal 7z spool: {error}"),
+            ));
+        }
+    };
+    Ok(crate::archive::Archive::from_parts(
+        ArchiveFormat::SevenZ,
+        NormalizedParts {
+            input: spool_input,
+            index: ArchiveIndex::from_normalized_entries(entries),
+            warnings,
+        },
     ))
 }
 

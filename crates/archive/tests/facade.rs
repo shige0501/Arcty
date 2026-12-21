@@ -1432,3 +1432,26 @@ fn tar_gz_and_tar_lz4_stream_their_tar_index_beyond_normalized_limit() {
         assert_eq!(completed.workspace.files["streamed.bin"], payload);
     }
 }
+
+#[test]
+fn lha_spool_allows_total_payload_beyond_normalized_limit() {
+    let limits = arcty_formats::IndexLimits {
+        max_normalized_bytes: 4000,
+        ..arcty_formats::IndexLimits::default()
+    };
+    let archive =
+        Archive::open_bytes_with_index_limits(lha_fixture("level2_lh5.lzh"), &limits).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Lha);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    assert_eq!(plan.entries().len(), 4);
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["repeat.txt"].len(), 3364);
+    assert_eq!(completed.workspace.files["sub/random.bin"].len(), 1500);
+}

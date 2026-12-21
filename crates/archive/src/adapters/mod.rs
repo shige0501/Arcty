@@ -13,10 +13,10 @@ use crate::normalized::NormalizedArchive;
 mod ar;
 mod cpio;
 pub(super) mod gzip;
-mod lha;
+pub(super) mod lha;
 pub(super) mod lz4;
 mod rar;
-mod sevenz;
+pub(super) mod sevenz;
 pub(super) mod tar;
 
 pub(crate) fn looks_like_zip(prefix: &[u8]) -> bool {

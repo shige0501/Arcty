@@ -1881,3 +1881,27 @@ fn supports_zstd_single_tar_and_cpio() {
         .unwrap();
     assert_eq!(completed.workspace.files["hello.txt"], b"hi zstd\n");
 }
+
+#[test]
+fn supports_zip_zstd_method_93() {
+    let bytes = decode_hex("50 4b 03 04 14 00 00 00 5d 00 00 00 00 00 78 82 ac 85 29 00 00 00 a4 01 00 00 05 00 00 00 61 2e 74 78 74 28 b5 2f fd 04 58 e5 00 00 a8 68 65 6c 6c 6f 20 7a 69 70 20 7a 73 74 64 20 77 6f 72 6c 64 0a 01 00 19 51 9d 4c 30 60 76 96 50 4b 01 02 14 00 14 00 00 00 5d 00 00 00 00 00 78 82 ac 85 29 00 00 00 a4 01 00 00 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 61 2e 74 78 74 50 4b 05 06 00 00 00 00 01 00 01 00 33 00 00 00 4c 00 00 00 00 00");
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(
+        page.entries[0].method,
+        arcty_archive::CompressionMethod::Zstd
+    );
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified(), "{report:?}");
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["a.txt"],
+        b"hello zip zstd world\n".repeat(20)
+    );
+}

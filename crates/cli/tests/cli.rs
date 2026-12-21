@@ -1280,3 +1280,28 @@ fn probe_deb_data_and_extract_deb_control() {
     assert!(extract.status.success(), "{}", stderr(&extract));
     assert_eq!(fs::read(out.join("control")).unwrap(), b"Package: hello\n");
 }
+
+#[test]
+fn extract_deb_data_zst_member() {
+    let temp = TestDir::new("deb-data-zst");
+    let deb_path = temp.path().join("sample.deb");
+    let data_zst: Vec<u8> = "28 b5 2f fd 04 58 95 02 00 74 03 7a 2e 74 78 74 00 30 30 30 30 36 34 34 30 30 30 30 30 31 37 00 00 30 30 36 37 35 35 00 20 30 00 75 73 74 61 72 00 30 68 65 6c 6c 6f 20 7a 73 74 64 20 74 61 72 0a 00 09 00 da 0b e0 17 02 14 10 6f 48 0d 00 c9 01 06 d0 6a 80 63 e5 32 3b 81 22 09 25 da 26".split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.zst", &data_zst),
+        ]),
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--deb-data", "-o"])
+        .arg(&out)
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("z.txt")).unwrap(), b"hello zstd tar\n");
+}

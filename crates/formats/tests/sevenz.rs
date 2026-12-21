@@ -987,3 +987,12 @@ fn decodes_7z_ia64_bcj_filter() {
     let archive = open(bytes);
     assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), expected);
 }
+
+#[test]
+fn decodes_7z_zstd_coder() {
+    let payload = b"hello 7z zstd coder\n".repeat(60);
+    let bytes = fixture("zstd.7z");
+    let input = BytesInput::new(bytes.clone());
+    let archive = open(bytes);
+    assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), payload);
+}

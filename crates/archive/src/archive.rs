@@ -178,7 +178,12 @@ impl Archive {
                 let suffix = entry.raw_name.strip_prefix(member.as_bytes());
                 matches!(
                     suffix,
-                    Some(b"") | Some(b".gz") | Some(b".xz") | Some(b".bz2") | Some(b".lzma")
+                    Some(b"")
+                        | Some(b".gz")
+                        | Some(b".xz")
+                        | Some(b".bz2")
+                        | Some(b".lzma")
+                        | Some(b".zst")
                 )
             })
             .ok_or_else(|| {
@@ -208,6 +213,11 @@ impl Archive {
             b".bz2" => {
                 arcty_codecs::bzip2::decompress_bzip2(&compressed, u64::MAX).map_err(|error| {
                     adapters::format_data(ErrorStage::Open, format!("deb data bzip2: {error}"))
+                })?
+            }
+            b".zst" => {
+                arcty_codecs::zstd::decompress_zstd(&compressed, u64::MAX).map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb member zstd: {error}"))
                 })?
             }
             b".lzma" => {

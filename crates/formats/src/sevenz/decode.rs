@@ -121,6 +121,15 @@ pub(super) fn decode_folder(
                     ));
                 }
             }
+            SevenZMethod::Zstd => {
+                arcty_codecs::zstd::decompress_zstd(&current, expected).map_err(|error| {
+                    FormatError::new(
+                        FormatErrorKind::InvalidData(format!("invalid 7z zstd stream: {error}")),
+                        None,
+                        None,
+                    )
+                })?
+            }
             SevenZMethod::Delta => {
                 let distance = usize::from(step.props[0]) + 1;
                 let mut data = current;

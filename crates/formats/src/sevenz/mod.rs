@@ -131,6 +131,8 @@ pub enum SevenZMethod {
     Bzip2,
     /// Method ID `04 01 08`: raw Deflate.
     Deflate,
+    /// Method ID `04 f7 11 01`: Zstandard.
+    Zstd,
 }
 
 impl SevenZMethod {
@@ -148,6 +150,7 @@ impl SevenZMethod {
             Self::Delta => "delta",
             Self::Bzip2 => "bzip2",
             Self::Deflate => "deflate",
+            Self::Zstd => "zstd",
         }
     }
 }

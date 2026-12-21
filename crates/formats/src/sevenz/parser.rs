@@ -245,6 +245,7 @@ pub(super) fn validate_coder_props(
                 ))
             }
         }
+        SevenZMethod::Zstd => Ok(()),
         SevenZMethod::Delta => {
             if props.len() == 1 {
                 Ok(())

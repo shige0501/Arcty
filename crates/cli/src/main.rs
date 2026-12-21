@@ -30,7 +30,7 @@ COMMANDS:
 OPTIONS:
   --entry <ID>       Select an entry ID from `list`; may be repeated or comma-separated. Default: all files.
   --legacy <ENC>     Explicitly decode unflagged non-ASCII names. Supported: windows-31j.
-  --output <DIR>     External destination for `extract`. Existing files are never overwritten.
+  --output <DIR>     External destination for `extract` or `export`. Existing files are never overwritten.
   --work-dir <DIR>   Base for the private extraction workspace (default: system temporary directory).
   --workspace <DIR>  Retained workspace path printed by an incomplete `extract` (for `export`).
   --page-size <N>    Entries per list page (default: 100, maximum: 500).

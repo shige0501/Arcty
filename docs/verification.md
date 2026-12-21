@@ -152,7 +152,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 追加で 10,000 件の ZIP_DEFLATED 項目（各約 1KiB の反復テキスト、約 1.47MB）を計測した: verify auto 0.089s / jobs1 0.101s、extract auto 2.507s（10,000 ファイル）。DEFLATE では自動並列が逐次よりわずかに速い結果だった。これは単一実行のスモーク計測であり、DEFLATE 圧縮項目中心・大容量ファイル中心・異なるストレージでのベンチマークはまだない。数値は環境依存であるため、CI では `ARCTY_BENCH_CHECK=1` の緩い上限（probe/list/verify は 5〜30 秒、10k extract は 90 秒）だけをスモーク回帰チェックとして使い、厳密な性能目標にはしていない。
 
-**複数回統計と大容量単一ファイル（タスク6の拡張）**: `ARCTY_BENCH_RUNS=N` で各計測を N 回繰り返し、中央値・最小・最大を出力する（抽出は各回前に出力/work ディレクトリを掃除）。`ARCTY_BENCH_RUNS=3 ARCTY_BENCH_CHECK=1` の Darwin 27.2.0 arm64 実測（release、中央値）は、10k Store: probe 0.036s / list 0.054s / verify auto 0.065s / jobs1 0.071s / extract auto 5.778s、100k Store: probe 0.615s / list 1.258s / verify auto 1.417s / jobs1 1.234s、10k DEFLATE: verify auto 0.115s / jobs1 0.112s / extract auto 2.735s、新設の 32MiB 単一 Store 項目（33,554,564 bytes ZIP）: probe 0.006s / verify auto 0.076s / extract auto 0.112s（展開 33,554,432 bytes 一致）。同一ホストでも他負荷により実行間のばらつきが大きく、これは単一ホストのスモーク計測であり、複数ホスト・実ストレージ別の統計は引き続き未整備。
+**複数回統計と大容量単一ファイル（タスク6の拡張）**: `ARCTY_BENCH_RUNS=N` で各計測を N 回繰り返し、中央値・最小・最大を出力する（抽出は各回前に出力/work ディレクトリを掃除）。`ARCTY_BENCH_RUNS=3 ARCTY_BENCH_CHECK=1` の Darwin 27.2.0 arm64 実測（release、中央値、2026-12-21 再計測）は、10k Store: probe 0.029s / list 0.044s / verify auto 0.053s / jobs1 0.052s / extract auto 2.429s、100k Store: probe 0.237s / list 0.433s / verify auto 0.539s / jobs1 0.508s、10k DEFLATE: verify auto 0.085s / jobs1 0.080s / extract auto 2.358s、32MiB 単一 Store 項目（33,554,564 bytes ZIP）: probe 0.007s / verify auto 0.074s / extract auto 0.111s（展開 33,554,432 bytes 一致）。前回計測より DEFLATE verify/extract が改善したが、同一ホストでも他負荷により実行間のばらつきが大きく、これは単一ホストのスモーク計測であり、複数ホスト・実ストレージ別の統計は引き続き未整備。
 
 ## 6. プラットフォーム検証
 

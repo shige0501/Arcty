@@ -526,7 +526,7 @@ enum WordFilterKind {
     Arm64,
     PowerPc,
     Sparc,
-    RiscV,
+    Ia64,
 }
 
 impl WordFilterKind {
@@ -536,7 +536,14 @@ impl WordFilterKind {
             Self::Arm64 => arm64_bcj_decode(data, now_pos),
             Self::PowerPc => powerpc_bcj_decode(data, now_pos),
             Self::Sparc => sparc_bcj_decode(data, now_pos),
-            Self::RiscV => riscv_bcj_decode(data, now_pos),
+            Self::Ia64 => ia64_bcj_decode(data, now_pos),
+        }
+    }
+
+    const fn block_size(self) -> usize {
+        match self {
+            Self::Ia64 => 16,
+            _ => 4,
         }
     }
 }
@@ -562,7 +569,8 @@ impl StreamingWordFilter {
     fn process(&mut self, chunk: &[u8]) -> Vec<u8> {
         let mut buffer = std::mem::take(&mut self.carry);
         buffer.extend_from_slice(chunk);
-        let complete = buffer.len() & !3usize;
+        let block_size = self.kind.block_size();
+        let complete = buffer.len() / block_size * block_size;
         if complete == 0 {
             self.carry = buffer;
             return Vec::new();
@@ -954,7 +962,7 @@ fn decompress_xz_single_to_sink(
     // Single-block streams with only LZMA2, LZMA2+Delta, or LZMA2 plus one
     // fixed-width branch converter can forward decoded chunks directly to the
     // caller's sink while updating the integrity check incrementally. x86,
-    // ARMThumb, IA64 and multi-filter chains keep the bounded vector path.
+    // RISC-V, ARMThumb and multi-filter chains keep the bounded vector path.
     let stream_filter =
         if jobs.len() == 1 && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A) {
             match jobs[0].filters.as_slice() {
@@ -968,7 +976,7 @@ fn decompress_xz_single_to_sink(
                         FILTER_ARM64 => Some(WordFilterKind::Arm64),
                         FILTER_POWERPC => Some(WordFilterKind::PowerPc),
                         FILTER_SPARC => Some(WordFilterKind::Sparc),
-                        FILTER_RISCV => Some(WordFilterKind::RiscV),
+                        FILTER_IA64 => Some(WordFilterKind::Ia64),
                         _ => None,
                     };
                     match kind {

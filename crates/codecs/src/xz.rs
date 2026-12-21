@@ -411,6 +411,57 @@ fn verify_check(check_type: u8, expected_bytes: &[u8], decoded: &[u8]) -> Result
     }
 }
 
+type XzBlockResultSlot = std::sync::Mutex<Option<Result<Vec<u8>, XzError>>>;
+
+struct XzBlockJob<'a> {
+    compressed: &'a [u8],
+    property: u8,
+    filters: Vec<(u64, Vec<u8>)>,
+    check_type: u8,
+    check_bytes: &'a [u8],
+    uncompressed: u64,
+    max_output: u64,
+}
+
+fn decode_xz_block(job: &XzBlockJob<'_>) -> Result<Vec<u8>, XzError> {
+    let limits = LzmaLimits {
+        max_output_size: job.max_output,
+        ..LzmaLimits::default()
+    };
+    let mut decoded = decompress_lzma2(job.compressed, job.property, job.uncompressed, limits)
+        .map_err(XzError::Lzma)?;
+    for (filter_id, props) in job.filters[..job.filters.len() - 1].iter().rev() {
+        match *filter_id {
+            FILTER_DELTA => {
+                let distance = usize::from(props[0]) + 1;
+                for index in distance..decoded.len() {
+                    decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
+                }
+            }
+            FILTER_ARM | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86 | FILTER_POWERPC
+            | FILTER_SPARC => {
+                let now_pos = if props.len() == 4 {
+                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                } else {
+                    0
+                };
+                match *filter_id {
+                    FILTER_ARM => arm_bcj_decode(&mut decoded, now_pos),
+                    FILTER_ARMTHUMB => armthumb_bcj_decode(&mut decoded, now_pos),
+                    FILTER_IA64 => ia64_bcj_decode(&mut decoded, now_pos),
+                    FILTER_X86 => x86_bcj_decode(&mut decoded, now_pos),
+                    FILTER_POWERPC => powerpc_bcj_decode(&mut decoded, now_pos),
+                    FILTER_SPARC => sparc_bcj_decode(&mut decoded, now_pos),
+                    _ => unreachable!(),
+                }
+            }
+            other => return Err(XzError::UnsupportedFilter(other)),
+        }
+    }
+    verify_check(job.check_type, job.check_bytes, &decoded)?;
+    Ok(decoded)
+}
+
 /// Decode a single XZ stream into a caller-provided sink. Each LZMA2 block is
 /// decoded to one bounded vector, checked, then written to the sink.
 fn decompress_xz_single_to_sink(
@@ -497,6 +548,7 @@ fn decompress_xz_single_to_sink(
     // Compute the first block offset by walking the index records and headers.
     let mut block_start = 12usize;
     let mut produced_total = 0u64;
+    let mut jobs: Vec<XzBlockJob<'_>> = Vec::with_capacity(blocks.len());
     for &(unpadded, uncompressed) in &blocks {
         if unpadded < 8 {
             return Err(XzError::InvalidData("block unpadded size is too small"));
@@ -623,49 +675,68 @@ fn decompress_xz_single_to_sink(
                 limit: max_output,
                 produced: produced_total,
             })?;
-        let limits = LzmaLimits {
-            max_output_size: max_output,
-            ..LzmaLimits::default()
-        };
-        let mut decoded =
-            decompress_lzma2(compressed, property, uncompressed, limits).map_err(XzError::Lzma)?;
-        // Filters are listed outermost-first; undo them in reverse order after
-        // the final LZMA2 filter has produced the bytes.
-        for (filter_id, props) in filters[..filters.len() - 1].iter().rev() {
-            match *filter_id {
-                FILTER_DELTA => {
-                    let distance = usize::from(props[0]) + 1;
-                    for index in distance..decoded.len() {
-                        decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
-                    }
-                }
-                FILTER_ARM | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86 | FILTER_POWERPC
-                | FILTER_SPARC => {
-                    let now_pos = if props.len() == 4 {
-                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                    } else {
-                        0
-                    };
-                    match *filter_id {
-                        FILTER_ARM => arm_bcj_decode(&mut decoded, now_pos),
-                        FILTER_ARMTHUMB => armthumb_bcj_decode(&mut decoded, now_pos),
-                        FILTER_IA64 => ia64_bcj_decode(&mut decoded, now_pos),
-                        FILTER_X86 => x86_bcj_decode(&mut decoded, now_pos),
-                        FILTER_POWERPC => powerpc_bcj_decode(&mut decoded, now_pos),
-                        FILTER_SPARC => sparc_bcj_decode(&mut decoded, now_pos),
-                        _ => unreachable!(),
-                    }
-                }
-                other => return Err(XzError::UnsupportedFilter(other)),
-            }
-        }
-        verify_check(check_type, &input[check_start..check_end], &decoded)?;
-        sink(&decoded).map_err(XzError::Sink)?;
+        jobs.push(XzBlockJob {
+            compressed,
+            property,
+            filters,
+            check_type,
+            check_bytes: &input[check_start..check_end],
+            uncompressed,
+            max_output,
+        });
         produced_total = next_total;
         block_start = check_end;
     }
     if block_start != index_start {
         return Err(XzError::InvalidData("blocks do not end at the index"));
+    }
+    let decoded_blocks = if jobs.len() > 1 {
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(jobs.len());
+        if workers > 1 {
+            let results: Vec<XzBlockResultSlot> = (0..jobs.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= jobs.len() {
+                            break;
+                        }
+                        let result = decode_xz_block(&jobs[index]);
+                        *results[index].lock().unwrap() = Some(result);
+                    });
+                }
+            });
+            let mut decoded = Vec::with_capacity(jobs.len());
+            for slot in results {
+                let result = slot
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .ok_or(XzError::InvalidData("XZ block worker produced no result"))?;
+                decoded.push(result?);
+            }
+            decoded
+        } else {
+            let mut decoded = Vec::with_capacity(jobs.len());
+            for job in &jobs {
+                decoded.push(decode_xz_block(job)?);
+            }
+            decoded
+        }
+    } else {
+        let mut decoded = Vec::with_capacity(jobs.len());
+        for job in &jobs {
+            decoded.push(decode_xz_block(job)?);
+        }
+        decoded
+    };
+    for decoded in decoded_blocks {
+        sink(&decoded).map_err(XzError::Sink)?;
     }
     Ok(produced_total)
 }

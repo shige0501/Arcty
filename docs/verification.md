@@ -161,9 +161,9 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
 | ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 365 件成功 |
-| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 364 件成功（2026-12-21、Read ベース入力ストリーミング・XZ レンジ読み・連結 XZ レンジ読み・ZIP XZ 出力ストリーミング後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
-| Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 XZ レンジ読み・ZIP XZ ストリーミング追加後再確認） |
-| Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 XZ レンジ読み・ZIP XZ ストリーミング追加後再確認） |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 365 件成功（2026-12-21、CAB 複数フォルダー並列復号・境界チェック修正・複数フォルダー MSZIP フィクスチャ検証後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
+| Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 CAB 複数フォルダー対応後再確認） |
+| Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 CAB 複数フォルダー対応後再確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認、2026-12-21 再確認） |
 
 Linux/Windows/WASM は交差コンパイル確認であり、実機でのファイル権限・リンク・文書プロバイダー・モバイル FFI の結合テストではない。UniFFI / Swift / Kotlin / Flutter バインディングは未実装。実機性能とキャンセル遅延も未測定。

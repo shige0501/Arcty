@@ -984,8 +984,38 @@ fn lha_fixture(name: &str) -> Vec<u8> {
     fs::read(path).expect("read LHA fixture")
 }
 
+/// Minimal level-0 LHA member with an explicit method ID.
+fn lha_level0_member(method: &[u8; 5], name: &[u8], data: &[u8]) -> Vec<u8> {
+    lha_level0_member_compressed(method, name, data, data)
+}
+
+fn lha_level0_member_compressed(
+    method: &[u8; 5],
+    name: &[u8],
+    uncompressed: &[u8],
+    compressed: &[u8],
+) -> Vec<u8> {
+    let total = 24 + name.len();
+    assert!(total - 2 <= 255);
+    let mut bytes = vec![0u8; total];
+    bytes[0] = (total - 2) as u8;
+    bytes[2..7].copy_from_slice(method);
+    bytes[7..11].copy_from_slice(&(compressed.len() as u32).to_le_bytes());
+    bytes[11..15].copy_from_slice(&(uncompressed.len() as u32).to_le_bytes());
+    bytes[19] = 0x20;
+    bytes[21] = name.len() as u8;
+    bytes[22..22 + name.len()].copy_from_slice(name);
+    let crc = arcty_codecs::crc16::crc16(uncompressed);
+    bytes[22 + name.len()..24 + name.len()].copy_from_slice(&crc.to_le_bytes());
+    bytes[1] = bytes[2..]
+        .iter()
+        .fold(0u8, |sum, &byte| sum.wrapping_add(byte));
+    bytes.extend_from_slice(compressed);
+    bytes
+}
+
 #[test]
-fn supports_lha_levels_0_to_2_and_lh0_lh5_lh6_lh7() {
+fn supports_lha_levels_0_to_2_and_lh0_lh1_lh5_lh6_lh7() {
     for (fixture, expected_entries) in [
         ("level0_lh0.lzh", 3),
         ("level0_lh5.lzh", 4),
@@ -993,6 +1023,7 @@ fn supports_lha_levels_0_to_2_and_lh0_lh5_lh6_lh7() {
         ("level2_lh5.lzh", 4),
         ("level2_lh6.lzh", 4),
         ("level2_lh7.lzh", 4),
+        ("level2_lh1.lzh", 3),
     ] {
         let bytes = lha_fixture(fixture);
         let probe = Archive::probe_bytes(&bytes).unwrap();
@@ -1068,9 +1099,13 @@ fn lha_links_directories_and_unsupported_methods_are_explicit() {
         ErrorKind::Plan(PlanErrorKind::UnsupportedEntryKind(_))
     ));
 
-    let unsupported = Archive::open_bytes(lha_fixture("level2_lh1.lzh")).unwrap();
+    let mut synthetic = lha_level0_member(b"-lh2-", b"mystery.txt", b"opaque");
+    synthetic.extend_from_slice(&lha_level0_member(b"-lh0-", b"empty.txt", b""));
+    synthetic.push(0);
+    let unsupported = Archive::open_bytes(synthetic).unwrap();
     let page = unsupported.list(0, 10);
-    assert_eq!(page.entries.len(), 3);
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[0].name, "mystery.txt");
     let error = unsupported
         .plan(Selection::All, &PlanOptions::default())
         .unwrap_err();
@@ -2325,4 +2360,38 @@ fn supports_cab_multiple_folders_in_order() {
         assert_eq!(completed.workspace.files["a.txt"], b"hello folder a\n");
         assert_eq!(completed.workspace.files["b.txt"], b"hello folder b\n");
     }
+}
+
+#[test]
+fn legacy_lha_lzs_and_lz5_members_extract_through_the_facade() {
+    let lzs_payload = b"ABCABCAB";
+    let lz5_payload = b"ABCDEFGH";
+    let mut archive = lha_level0_member_compressed(
+        b"-lzs-",
+        b"legacy.lzs",
+        lzs_payload,
+        &[160, 208, 168, 111, 222, 96],
+    );
+    archive.extend_from_slice(&lha_level0_member_compressed(
+        b"-lz5-",
+        b"legacy.lz5",
+        lz5_payload,
+        &[255, 65, 66, 67, 68, 69, 70, 71, 72],
+    ));
+    archive.push(0);
+    let probe = Archive::probe_bytes(&archive).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Lha);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_bytes(archive).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["legacy.lzs"], lzs_payload);
+    assert_eq!(completed.workspace.files["legacy.lz5"], lz5_payload);
 }

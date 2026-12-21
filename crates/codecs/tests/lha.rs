@@ -5,7 +5,8 @@
 //! are decoded end-to-end in `crates/formats/tests/lha.rs`.
 
 use arcty_codecs::lha::{
-    decode, decode_lh5, decode_lh6, decode_lh7, decode_stored, LhaCodec, LhaDecodeError,
+    decode, decode_lh1, decode_lh4, decode_lh5, decode_lh6, decode_lh7, decode_lz5, decode_lzs,
+    decode_stored, LhaCodec, LhaDecodeError,
 };
 
 const LH5_OFFSET_BITS: u32 = 4;
@@ -174,24 +175,52 @@ fn literal_stream(offset_bits: u32, bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn codec_ids_and_dictionary_sizes() {
     assert_eq!(LhaCodec::from_method_id(b"-lh0-"), Some(LhaCodec::Stored));
+    assert_eq!(LhaCodec::from_method_id(b"-lh1-"), Some(LhaCodec::Lh1));
+    assert_eq!(LhaCodec::from_method_id(b"-lh4-"), Some(LhaCodec::Lh4));
     assert_eq!(LhaCodec::from_method_id(b"-lh5-"), Some(LhaCodec::Lh5));
     assert_eq!(LhaCodec::from_method_id(b"-lh6-"), Some(LhaCodec::Lh6));
     assert_eq!(LhaCodec::from_method_id(b"-lh7-"), Some(LhaCodec::Lh7));
+    assert_eq!(LhaCodec::from_method_id(b"-lz5-"), Some(LhaCodec::Lz5));
+    assert_eq!(LhaCodec::from_method_id(b"-lzs-"), Some(LhaCodec::Lzs));
     assert_eq!(LhaCodec::from_method_id(b"-lhd-"), None);
-    assert_eq!(LhaCodec::from_method_id(b"-lh1-"), None);
-    assert_eq!(LhaCodec::from_method_id(b"-lzs-"), None);
+    assert_eq!(LhaCodec::from_method_id(b"-lh2-"), None);
     for codec in [
         LhaCodec::Stored,
+        LhaCodec::Lh1,
+        LhaCodec::Lh4,
         LhaCodec::Lh5,
         LhaCodec::Lh6,
         LhaCodec::Lh7,
+        LhaCodec::Lz5,
+        LhaCodec::Lzs,
     ] {
         assert_eq!(LhaCodec::from_method_id(codec.method_id()), Some(codec));
     }
     assert_eq!(LhaCodec::Stored.dictionary_size(), 0);
+    assert_eq!(LhaCodec::Lh1.dictionary_size(), 4 * 1024);
+    assert_eq!(LhaCodec::Lh4.dictionary_size(), 8 * 1024);
     assert_eq!(LhaCodec::Lh5.dictionary_size(), 8 * 1024);
     assert_eq!(LhaCodec::Lh6.dictionary_size(), 32 * 1024);
     assert_eq!(LhaCodec::Lh7.dictionary_size(), 64 * 1024);
+    assert_eq!(LhaCodec::Lz5.dictionary_size(), 4 * 1024);
+    assert_eq!(LhaCodec::Lzs.dictionary_size(), 2 * 1024);
+}
+
+#[test]
+fn lh1_enforces_output_limits_and_reports_truncation() {
+    assert_eq!(decode_lh1(&[], 0, 0).unwrap(), b"");
+    assert_eq!(
+        decode_lh1(&[], 1, 0).unwrap_err(),
+        LhaDecodeError::OutputLimitExceeded {
+            limit: 0,
+            declared: 1
+        }
+    );
+    assert_eq!(
+        decode_lh1(&[], 1, 10).unwrap_err(),
+        LhaDecodeError::UnexpectedEof
+    );
+    assert_eq!(decode(LhaCodec::Lh1, &[], 0, 0).unwrap(), Vec::<u8>::new());
 }
 
 #[test]
@@ -485,4 +514,105 @@ fn trailing_bytes_after_the_last_needed_command_are_ignored() {
     assert_eq!(decode_lh5(&trailing, 5, 100).unwrap(), b"hello");
     // The original stream still decodes identically.
     assert_eq!(decode_lh5(&original, 5, 100).unwrap(), b"hello");
+}
+
+#[test]
+fn lh4_decodes_with_the_lh5_static_huffman_layout() {
+    let data = b"lh4 uses the lh5 layout";
+    let stream = literal_stream(LH5_OFFSET_BITS, data);
+    assert_eq!(decode_lh4(&stream, data.len() as u64, 1024).unwrap(), data);
+    assert_eq!(
+        decode(LhaCodec::Lh4, &stream, data.len() as u64, 1024).unwrap(),
+        data
+    );
+    assert!(matches!(
+        decode_lh4(&stream, data.len() as u64, 4),
+        Err(LhaDecodeError::OutputLimitExceeded { .. })
+    ));
+}
+
+#[test]
+fn lzs_decodes_literals_copy_commands_and_initial_history() {
+    // Literal commands: one bit set followed by the byte.
+    let mut writer = BitWriter::new();
+    for &byte in b"ABC" {
+        writer.write_bits(1, 1);
+        writer.write_bits(u32::from(byte), 8);
+    }
+    // Copy five bytes starting at ring position 2031, where "ABC" was
+    // written after the initial 17-byte space prehistory.
+    writer.write_bits(0, 1);
+    writer.write_bits(2031, 11);
+    writer.write_bits(3, 4); // length 3 + threshold 2 = 5
+    let stream = writer.finish();
+    assert_eq!(decode_lzs(&stream, 8, 100).unwrap(), b"ABCABCAB");
+    assert_eq!(decode(LhaCodec::Lzs, &stream, 8, 100).unwrap(), b"ABCABCAB");
+    assert!(matches!(
+        decode_lzs(&stream, 8, 7),
+        Err(LhaDecodeError::OutputLimitExceeded { .. })
+    ));
+    assert!(matches!(
+        decode_lzs(&stream, 4, 100),
+        Err(LhaDecodeError::OutputOverrun {
+            produced: 3,
+            requested: 5,
+            declared: 4
+        })
+    ));
+    assert_eq!(
+        decode_lzs(&stream[..stream.len() - 1], 8, 100),
+        Err(LhaDecodeError::UnexpectedEof)
+    );
+
+    // A copy at ring position zero reads the space-filled initial history.
+    let mut spaces = BitWriter::new();
+    spaces.write_bits(0, 1);
+    spaces.write_bits(0, 11);
+    spaces.write_bits(0, 4); // two spaces
+    assert_eq!(decode_lzs(&spaces.finish(), 2, 100).unwrap(), b"  ");
+}
+
+#[test]
+fn lz5_decodes_run_bitmaps_literals_prefilled_history_and_errors() {
+    // Eight literals in one run.
+    let mut literals = vec![0xFFu8];
+    literals.extend_from_slice(b"ABCDEFGH");
+    assert_eq!(decode_lz5(&literals, 8, 100).unwrap(), b"ABCDEFGH");
+    assert_eq!(
+        decode(LhaCodec::Lz5, &literals, 8, 100).unwrap(),
+        b"ABCDEFGH"
+    );
+    // The decoder stops once the declared size is reached.
+    assert_eq!(decode_lz5(&literals, 5, 100).unwrap(), b"ABCDE");
+    assert!(matches!(
+        decode_lz5(&literals, 8, 7),
+        Err(LhaDecodeError::OutputLimitExceeded { .. })
+    ));
+
+    // Bit 0 clear: copy from the pre-filled run of seven 'A' bytes at
+    // ring position 13 * 65 = 845 (0x34D).
+    assert_eq!(decode_lz5(&[0x00, 0x4D, 0x34], 7, 100).unwrap(), b"AAAAAAA");
+    // Literal 'x' followed by five 'Z' bytes from position 13 * 90 = 1170.
+    assert_eq!(
+        decode_lz5(&[0x01, b'x', 0x92, 0x42], 6, 100).unwrap(),
+        b"xZZZZZ"
+    );
+    assert!(matches!(
+        decode_lz5(&[0x00, 0x4D, 0x34], 6, 100),
+        Err(LhaDecodeError::OutputOverrun {
+            produced: 0,
+            requested: 7,
+            declared: 6
+        })
+    ));
+    assert_eq!(decode_lz5(&[], 1, 100), Err(LhaDecodeError::UnexpectedEof));
+    assert_eq!(
+        decode_lz5(&[0x00, 0x4D], 7, 100),
+        Err(LhaDecodeError::UnexpectedEof)
+    );
+    assert_eq!(
+        decode_lz5(&[0xFF, b'A'], 2, 100),
+        Err(LhaDecodeError::UnexpectedEof)
+    );
+    assert_eq!(decode_lz5(&literals, 0, 0).unwrap(), b"");
 }

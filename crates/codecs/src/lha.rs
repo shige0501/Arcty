@@ -1,6 +1,11 @@
 //! Self-contained decoders for the LHA/LZH methods used by Arcty.
 //!
-//! Supported methods are `-lh0-` (stored), `-lh5-`, `-lh6-` and `-lh7-`.
+//! Supported methods are `-lh0-` (stored), `-lh1-`, `-lh4-`, `-lh5-`, `-lh6-`,
+//! `-lh7-`, `-lz5-` and `-lzs-`. `-lh1-` is the legacy LHarc adaptive-Huffman
+//! method with a 4 KiB history ring; its code tree is reordered after every
+//! decoded symbol and rebuilt periodically. `-lz5-` and `-lzs-` are the old
+//! LArc block-copy methods. `-lh4-` shares the static Huffman layout of
+//! `-lh5-`. The static-Huffman methods use:
 //! The three compressed methods share one static-Huffman LZSS algorithm and
 //! differ only in dictionary size and offset-code alphabet:
 //!
@@ -31,12 +36,20 @@ use std::fmt;
 pub enum LhaCodec {
     /// `-lh0-`: stored bytes.
     Stored,
+    /// `-lh1-`: legacy LHarc adaptive Huffman with a 4 KiB dictionary.
+    Lh1,
+    /// `-lh4-`: static Huffman using the `-lh5-` layout.
+    Lh4,
     /// `-lh5-`: 8 KiB dictionary.
     Lh5,
     /// `-lh6-`: 32 KiB dictionary.
     Lh6,
     /// `-lh7-`: 64 KiB dictionary.
     Lh7,
+    /// `-lz5-`: legacy LArc run-of-eight block copy with a 4 KiB ring.
+    Lz5,
+    /// `-lzs-`: legacy LArc block copy with a 2 KiB ring.
+    Lzs,
 }
 
 impl LhaCodec {
@@ -48,9 +61,13 @@ impl LhaCodec {
     pub fn from_method_id(method: &[u8; 5]) -> Option<Self> {
         match method {
             b"-lh0-" => Some(Self::Stored),
+            b"-lh1-" => Some(Self::Lh1),
+            b"-lh4-" => Some(Self::Lh4),
             b"-lh5-" => Some(Self::Lh5),
             b"-lh6-" => Some(Self::Lh6),
             b"-lh7-" => Some(Self::Lh7),
+            b"-lz5-" => Some(Self::Lz5),
+            b"-lzs-" => Some(Self::Lzs),
             _ => None,
         }
     }
@@ -59,9 +76,13 @@ impl LhaCodec {
     pub const fn method_id(self) -> &'static [u8; 5] {
         match self {
             Self::Stored => b"-lh0-",
+            Self::Lh1 => b"-lh1-",
+            Self::Lh4 => b"-lh4-",
             Self::Lh5 => b"-lh5-",
             Self::Lh6 => b"-lh6-",
             Self::Lh7 => b"-lh7-",
+            Self::Lz5 => b"-lz5-",
+            Self::Lzs => b"-lzs-",
         }
     }
 
@@ -69,9 +90,13 @@ impl LhaCodec {
     pub const fn dictionary_size(self) -> usize {
         match self {
             Self::Stored => 0,
+            Self::Lh1 => 1 << 12,
+            Self::Lh4 => 1 << 13,
             Self::Lh5 => 1 << 13,
             Self::Lh6 => 1 << 15,
             Self::Lh7 => 1 << 16,
+            Self::Lz5 => 1 << 12,
+            Self::Lzs => 1 << 11,
         }
     }
 }
@@ -220,6 +245,212 @@ pub fn decode_lh7(
     decode_lh(LhParams::LH7, compressed, original_size, max_output)
 }
 
+/// Decode `-lh1-` compressed bytes (legacy LHarc adaptive Huffman, 4 KiB
+/// dictionary).
+pub fn decode_lh1(
+    compressed: &[u8],
+    original_size: u64,
+    max_output: u64,
+) -> Result<Vec<u8>, LhaDecodeError> {
+    if original_size > max_output {
+        return Err(LhaDecodeError::OutputLimitExceeded {
+            limit: max_output,
+            declared: original_size,
+        });
+    }
+    let target =
+        usize::try_from(original_size).map_err(|_| LhaDecodeError::OutputLimitExceeded {
+            limit: max_output,
+            declared: original_size,
+        })?;
+    let mut output: Vec<u8> = Vec::new();
+    output
+        .try_reserve_exact(target)
+        .map_err(|_| LhaDecodeError::Allocation)?;
+    let mut decoder = Lh1Decoder::new();
+    let mut bits = BitReader::new(compressed);
+    while output.len() < target {
+        let code = decoder.read_code(&mut bits)?;
+        if code < 0x100 {
+            let byte = code as u8;
+            decoder.push(byte);
+            output.push(byte);
+            continue;
+        }
+        let offset = decoder.read_offset(&mut bits)?;
+        let count = usize::from(code - 0x100) + LH1_COPY_THRESHOLD;
+        let produced = output.len() as u64;
+        if count as u64 > original_size - produced {
+            return Err(LhaDecodeError::OutputOverrun {
+                produced,
+                requested: count as u64,
+                declared: original_size,
+            });
+        }
+        let mut source =
+            (decoder.ring_pos + LH1_RING_SIZE - offset + LH1_RING_SIZE - 1) % LH1_RING_SIZE;
+        for _ in 0..count {
+            let byte = decoder.ring[source];
+            decoder.push(byte);
+            output.push(byte);
+            source += 1;
+            if source == LH1_RING_SIZE {
+                source = 0;
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// Decode `-lh4-` compressed bytes. Its bitstream layout is the same as
+/// `-lh5-`; only the encoder's block sizing differs.
+pub fn decode_lh4(
+    compressed: &[u8],
+    original_size: u64,
+    max_output: u64,
+) -> Result<Vec<u8>, LhaDecodeError> {
+    decode_lh(LhParams::LH5, compressed, original_size, max_output)
+}
+
+fn lha_output_buffer(
+    original_size: u64,
+    max_output: u64,
+) -> Result<(usize, Vec<u8>), LhaDecodeError> {
+    if original_size > max_output {
+        return Err(LhaDecodeError::OutputLimitExceeded {
+            limit: max_output,
+            declared: original_size,
+        });
+    }
+    let target =
+        usize::try_from(original_size).map_err(|_| LhaDecodeError::OutputLimitExceeded {
+            limit: max_output,
+            declared: original_size,
+        })?;
+    let mut output: Vec<u8> = Vec::new();
+    output
+        .try_reserve_exact(target)
+        .map_err(|_| LhaDecodeError::Allocation)?;
+    Ok((target, output))
+}
+
+/// Decode `-lzs-` compressed bytes (old LArc block copy, 2 KiB ring).
+pub fn decode_lzs(
+    compressed: &[u8],
+    original_size: u64,
+    max_output: u64,
+) -> Result<Vec<u8>, LhaDecodeError> {
+    const RING_SIZE: usize = 2048;
+    const START_OFFSET: usize = 17;
+    const THRESHOLD: usize = 2;
+    let (target, mut output) = lha_output_buffer(original_size, max_output)?;
+    let mut ring = vec![b' '; RING_SIZE];
+    let mut ring_pos = RING_SIZE - START_OFFSET;
+    let mut bits = BitReader::new(compressed);
+    while output.len() < target {
+        let literal = bits.read_bits(1)? != 0;
+        if literal {
+            let byte = bits.read_bits(8)? as u8;
+            ring[ring_pos] = byte;
+            ring_pos = (ring_pos + 1) % RING_SIZE;
+            output.push(byte);
+            continue;
+        }
+        let start = bits.read_bits(11)? as usize;
+        let count = bits.read_bits(4)? as usize + THRESHOLD;
+        let produced = output.len() as u64;
+        if count as u64 > original_size - produced {
+            return Err(LhaDecodeError::OutputOverrun {
+                produced,
+                requested: count as u64,
+                declared: original_size,
+            });
+        }
+        for index in 0..count {
+            let byte = ring[(start + index) % RING_SIZE];
+            ring[ring_pos] = byte;
+            ring_pos = (ring_pos + 1) % RING_SIZE;
+            output.push(byte);
+        }
+    }
+    Ok(output)
+}
+
+fn lz5_initial_ring() -> Vec<u8> {
+    let mut ring = Vec::with_capacity(4096);
+    for value in 0..=255u8 {
+        ring.extend(std::iter::repeat_n(value, 13));
+    }
+    ring.extend(0..=255u8);
+    ring.extend((0..=255u8).rev());
+    ring.extend(std::iter::repeat_n(0u8, 128));
+    ring.extend(std::iter::repeat_n(b' ', 110));
+    ring.extend(std::iter::repeat_n(0u8, 18));
+    debug_assert_eq!(ring.len(), 4096);
+    ring
+}
+
+/// Decode `-lz5-` compressed bytes (old LArc run-of-eight block copy, 4 KiB
+/// ring with a pre-filled history).
+pub fn decode_lz5(
+    compressed: &[u8],
+    original_size: u64,
+    max_output: u64,
+) -> Result<Vec<u8>, LhaDecodeError> {
+    const RING_SIZE: usize = 4096;
+    const START_OFFSET: usize = 18;
+    const THRESHOLD: usize = 3;
+    let (target, mut output) = lha_output_buffer(original_size, max_output)?;
+    let mut ring = lz5_initial_ring();
+    let mut ring_pos = RING_SIZE - START_OFFSET;
+    let mut cursor = 0usize;
+    while output.len() < target {
+        let Some(&bitmap) = compressed.get(cursor) else {
+            return Err(LhaDecodeError::UnexpectedEof);
+        };
+        cursor += 1;
+        for bit in 0..8 {
+            if output.len() >= target {
+                break;
+            }
+            if bitmap & (1 << bit) != 0 {
+                let Some(&byte) = compressed.get(cursor) else {
+                    return Err(LhaDecodeError::UnexpectedEof);
+                };
+                cursor += 1;
+                ring[ring_pos] = byte;
+                ring_pos = (ring_pos + 1) % RING_SIZE;
+                output.push(byte);
+            } else {
+                let Some(&low) = compressed.get(cursor) else {
+                    return Err(LhaDecodeError::UnexpectedEof);
+                };
+                let Some(&high) = compressed.get(cursor + 1) else {
+                    return Err(LhaDecodeError::UnexpectedEof);
+                };
+                cursor += 2;
+                let start = ((usize::from(high) & 0xf0) << 4) | usize::from(low);
+                let count = (usize::from(high) & 0x0f) + THRESHOLD;
+                let produced = output.len() as u64;
+                if count as u64 > original_size - produced {
+                    return Err(LhaDecodeError::OutputOverrun {
+                        produced,
+                        requested: count as u64,
+                        declared: original_size,
+                    });
+                }
+                for index in 0..count {
+                    let byte = ring[(start + index) % RING_SIZE];
+                    ring[ring_pos] = byte;
+                    ring_pos = (ring_pos + 1) % RING_SIZE;
+                    output.push(byte);
+                }
+            }
+        }
+    }
+    Ok(output)
+}
+
 /// Decode one supported LHA method.
 pub fn decode(
     codec: LhaCodec,
@@ -229,9 +460,13 @@ pub fn decode(
 ) -> Result<Vec<u8>, LhaDecodeError> {
     match codec {
         LhaCodec::Stored => decode_stored(compressed, original_size, max_output),
+        LhaCodec::Lh1 => decode_lh1(compressed, original_size, max_output),
+        LhaCodec::Lh4 => decode_lh4(compressed, original_size, max_output),
         LhaCodec::Lh5 => decode_lh5(compressed, original_size, max_output),
         LhaCodec::Lh6 => decode_lh6(compressed, original_size, max_output),
         LhaCodec::Lh7 => decode_lh7(compressed, original_size, max_output),
+        LhaCodec::Lz5 => decode_lz5(compressed, original_size, max_output),
+        LhaCodec::Lzs => decode_lzs(compressed, original_size, max_output),
     }
 }
 
@@ -288,11 +523,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    fn read_bits(&mut self, count: u32) -> Result<u32, LhaDecodeError> {
-        debug_assert!(count <= 32);
-        if count == 0 {
-            return Ok(0);
-        }
+    fn ensure(&mut self, count: u32) -> Result<(), LhaDecodeError> {
         while self.available < count {
             let Some(&byte) = self.data.get(self.next_byte) else {
                 return Err(LhaDecodeError::UnexpectedEof);
@@ -301,6 +532,26 @@ impl<'a> BitReader<'a> {
             self.buffer = (self.buffer << 8) | u64::from(byte);
             self.available += 8;
         }
+        Ok(())
+    }
+
+    fn peek_bits(&mut self, count: u32) -> Result<u32, LhaDecodeError> {
+        debug_assert!(count <= 32);
+        if count == 0 {
+            return Ok(0);
+        }
+        self.ensure(count)?;
+        let remaining = self.available - count;
+        let value = (self.buffer >> remaining) & ((1u64 << count) - 1);
+        Ok(value as u32)
+    }
+
+    fn read_bits(&mut self, count: u32) -> Result<u32, LhaDecodeError> {
+        debug_assert!(count <= 32);
+        if count == 0 {
+            return Ok(0);
+        }
+        self.ensure(count)?;
         let remaining = self.available - count;
         let value = (self.buffer >> remaining) & ((1u64 << count) - 1);
         self.available = remaining;
@@ -310,6 +561,284 @@ impl<'a> BitReader<'a> {
             (1u64 << remaining) - 1
         };
         Ok(value as u32)
+    }
+}
+
+const LH1_RING_SIZE: usize = 4096;
+const LH1_COPY_THRESHOLD: usize = 3;
+const LH1_NUM_CODES: usize = 314;
+const LH1_NUM_TREE_NODES: usize = LH1_NUM_CODES * 2 - 1;
+const LH1_NUM_OFFSETS: usize = 64;
+const LH1_TREE_REORDER_LIMIT: u16 = 32 * 1024;
+const LH1_OFFSET_FDIST: [usize; 6] = [1, 3, 8, 12, 24, 16];
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Lh1Node {
+    leaf: bool,
+    child_index: u16,
+    parent: u16,
+    freq: u16,
+    group: u16,
+}
+
+/// Legacy LHarc `-lh1-` adaptive Huffman decoder state.
+struct Lh1Decoder {
+    nodes: Box<[Lh1Node]>,
+    leaf_nodes: [u16; LH1_NUM_CODES],
+    groups: [u16; LH1_NUM_TREE_NODES],
+    num_groups: usize,
+    group_leader: [u16; LH1_NUM_TREE_NODES],
+    offset_lookup: [u8; 256],
+    offset_lengths: [u8; LH1_NUM_OFFSETS],
+    ring: [u8; LH1_RING_SIZE],
+    ring_pos: usize,
+}
+
+impl Lh1Decoder {
+    fn new() -> Self {
+        let mut decoder = Self {
+            nodes: vec![Lh1Node::default(); LH1_NUM_TREE_NODES].into_boxed_slice(),
+            leaf_nodes: [0; LH1_NUM_CODES],
+            groups: [0; LH1_NUM_TREE_NODES],
+            num_groups: 0,
+            group_leader: [0; LH1_NUM_TREE_NODES],
+            offset_lookup: [0; 256],
+            offset_lengths: [0; LH1_NUM_OFFSETS],
+            ring: [b' '; LH1_RING_SIZE],
+            ring_pos: 0,
+        };
+        decoder.init_groups();
+        decoder.init_tree();
+        decoder.init_offset_table();
+        decoder
+    }
+
+    fn init_groups(&mut self) {
+        for (index, group) in self.groups.iter_mut().enumerate() {
+            *group = index as u16;
+        }
+        self.num_groups = 0;
+    }
+
+    fn alloc_group(&mut self) -> u16 {
+        debug_assert!(self.num_groups < LH1_NUM_TREE_NODES);
+        let group = self.groups[self.num_groups];
+        self.num_groups += 1;
+        group
+    }
+
+    fn free_group(&mut self, group: u16) {
+        debug_assert!(self.num_groups > 0);
+        self.num_groups -= 1;
+        self.groups[self.num_groups] = group;
+    }
+
+    fn init_tree(&mut self) {
+        let mut node_index = LH1_NUM_TREE_NODES as isize - 1;
+        let leaf_group = self.alloc_group();
+        for code in 0..LH1_NUM_CODES {
+            let index = node_index as usize;
+            let node = &mut self.nodes[index];
+            node.leaf = true;
+            node.child_index = code as u16;
+            node.freq = 1;
+            node.group = leaf_group;
+            self.group_leader[leaf_group as usize] = node_index as u16;
+            self.leaf_nodes[code] = node_index as u16;
+            node_index -= 1;
+        }
+        let mut child = LH1_NUM_TREE_NODES - 1;
+        while node_index >= 0 {
+            let index = node_index as usize;
+            let freq = u32::from(self.nodes[child].freq) + u32::from(self.nodes[child - 1].freq);
+            let group = if freq == u32::from(self.nodes[index + 1].freq) {
+                self.nodes[index + 1].group
+            } else {
+                self.alloc_group()
+            };
+            self.nodes[index].leaf = false;
+            self.nodes[index].child_index = child as u16;
+            self.nodes[index].freq = freq as u16;
+            self.nodes[index].group = group;
+            self.nodes[child].parent = node_index as u16;
+            self.nodes[child - 1].parent = node_index as u16;
+            self.group_leader[group as usize] = node_index as u16;
+            node_index -= 1;
+            child -= 2;
+        }
+    }
+
+    fn init_offset_table(&mut self) {
+        let mut code = 0u8;
+        let mut offset = 0usize;
+        for (index, &count) in LH1_OFFSET_FDIST.iter().enumerate() {
+            let len = (index + 3) as u8;
+            let iterbit = 1u8 << (8 - len);
+            let mask = iterbit - 1;
+            for _ in 0..count {
+                for low in 0..=mask {
+                    self.offset_lookup[usize::from(code | low)] = offset as u8;
+                }
+                self.offset_lengths[offset] = len;
+                code = code.wrapping_add(iterbit);
+                offset += 1;
+            }
+        }
+        debug_assert_eq!(offset, LH1_NUM_OFFSETS);
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.ring[self.ring_pos] = byte;
+        self.ring_pos += 1;
+        if self.ring_pos == LH1_RING_SIZE {
+            self.ring_pos = 0;
+        }
+    }
+
+    fn read_code(&mut self, bits: &mut BitReader<'_>) -> Result<u16, LhaDecodeError> {
+        let mut node_index = 0usize;
+        while !self.nodes[node_index].leaf {
+            let bit = bits.read_bits(1)? as usize;
+            let child = usize::from(self.nodes[node_index].child_index);
+            node_index = child - bit;
+        }
+        let code = self.nodes[node_index].child_index;
+        self.increment_for_code(code);
+        Ok(code)
+    }
+
+    fn read_offset(&mut self, bits: &mut BitReader<'_>) -> Result<usize, LhaDecodeError> {
+        let future = bits.peek_bits(8)? as usize;
+        let offset = usize::from(self.offset_lookup[future]);
+        let length = u32::from(self.offset_lengths[offset]);
+        bits.read_bits(length)?;
+        let low = bits.read_bits(6)? as usize;
+        Ok((offset << 6) | low)
+    }
+
+    fn make_group_leader(&mut self, node_index: u16) -> u16 {
+        let group = self.nodes[usize::from(node_index)].group;
+        let leader_index = self.group_leader[usize::from(group)];
+        if leader_index == node_index {
+            return node_index;
+        }
+        let node = usize::from(node_index);
+        let leader = usize::from(leader_index);
+        let node_leaf = self.nodes[node].leaf;
+        let node_child = self.nodes[node].child_index;
+        let leader_leaf = self.nodes[leader].leaf;
+        let leader_child = self.nodes[leader].child_index;
+        self.nodes[leader].leaf = node_leaf;
+        self.nodes[leader].child_index = node_child;
+        self.nodes[node].leaf = leader_leaf;
+        self.nodes[node].child_index = leader_child;
+        if self.nodes[node].leaf {
+            let code = usize::from(self.nodes[node].child_index);
+            self.leaf_nodes[code] = node_index;
+        } else {
+            let child = usize::from(self.nodes[node].child_index);
+            self.nodes[child].parent = node_index;
+            self.nodes[child - 1].parent = node_index;
+        }
+        if self.nodes[leader].leaf {
+            let code = usize::from(self.nodes[leader].child_index);
+            self.leaf_nodes[code] = leader_index;
+        } else {
+            let child = usize::from(self.nodes[leader].child_index);
+            self.nodes[child].parent = leader_index;
+            self.nodes[child - 1].parent = leader_index;
+        }
+        leader_index
+    }
+
+    fn increment_node_freq(&mut self, node_index: u16) {
+        let index = usize::from(node_index);
+        debug_assert!(index > 0);
+        let freq = self.nodes[index].freq.wrapping_add(1);
+        self.nodes[index].freq = freq;
+        let group = self.nodes[index].group;
+        if index < LH1_NUM_TREE_NODES - 1 && group == self.nodes[index + 1].group {
+            self.group_leader[usize::from(group)] += 1;
+            if freq == self.nodes[index - 1].freq {
+                self.nodes[index].group = self.nodes[index - 1].group;
+            } else {
+                let new_group = self.alloc_group();
+                self.nodes[index].group = new_group;
+                self.group_leader[usize::from(new_group)] = node_index;
+            }
+        } else if freq == self.nodes[index - 1].freq {
+            self.free_group(group);
+            self.nodes[index].group = self.nodes[index - 1].group;
+        }
+    }
+
+    fn reconstruct_tree(&mut self) {
+        let mut leaf_count = 0usize;
+        for index in 0..LH1_NUM_TREE_NODES {
+            let source = self.nodes[index];
+            if source.leaf {
+                let destination = &mut self.nodes[leaf_count];
+                destination.leaf = true;
+                destination.child_index = source.child_index;
+                destination.freq = source.freq.div_ceil(2);
+                leaf_count += 1;
+            }
+        }
+        debug_assert_eq!(leaf_count, LH1_NUM_CODES);
+        let mut leaf = LH1_NUM_CODES as isize - 1;
+        let mut child = LH1_NUM_TREE_NODES - 1;
+        let mut index = LH1_NUM_TREE_NODES as isize - 1;
+        while index >= 0 {
+            while child as isize - index < 2 {
+                let source = self.nodes[leaf as usize];
+                self.nodes[index as usize] = source;
+                self.leaf_nodes[usize::from(source.child_index)] = index as u16;
+                index -= 1;
+                leaf -= 1;
+            }
+            let freq = u32::from(self.nodes[child].freq) + u32::from(self.nodes[child - 1].freq);
+            while leaf >= 0 && freq >= u32::from(self.nodes[leaf as usize].freq) {
+                let source = self.nodes[leaf as usize];
+                self.nodes[index as usize] = source;
+                self.leaf_nodes[usize::from(source.child_index)] = index as u16;
+                index -= 1;
+                leaf -= 1;
+            }
+            let position = index as usize;
+            self.nodes[position].leaf = false;
+            self.nodes[position].freq = freq as u16;
+            self.nodes[position].child_index = child as u16;
+            self.nodes[child].parent = index as u16;
+            self.nodes[child - 1].parent = index as u16;
+            index -= 1;
+            child -= 2;
+        }
+        self.init_groups();
+        let group = self.alloc_group();
+        self.nodes[0].group = group;
+        self.group_leader[usize::from(group)] = 0;
+        for position in 1..LH1_NUM_TREE_NODES {
+            if self.nodes[position].freq == self.nodes[position - 1].freq {
+                self.nodes[position].group = self.nodes[position - 1].group;
+            } else {
+                let group = self.alloc_group();
+                self.nodes[position].group = group;
+                self.group_leader[usize::from(group)] = position as u16;
+            }
+        }
+    }
+
+    fn increment_for_code(&mut self, code: u16) {
+        if self.nodes[0].freq >= LH1_TREE_REORDER_LIMIT {
+            self.reconstruct_tree();
+        }
+        self.nodes[0].freq = self.nodes[0].freq.wrapping_add(1);
+        let mut node_index = self.leaf_nodes[usize::from(code)];
+        while node_index != 0 {
+            node_index = self.make_group_leader(node_index);
+            self.increment_node_freq(node_index);
+            node_index = self.nodes[usize::from(node_index)].parent;
+        }
     }
 }
 

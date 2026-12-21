@@ -1575,3 +1575,34 @@ fn extract_and_verify_zip_deflate64_entry_through_cli() {
     assert!(extract.status.success(), "{}", stderr(&extract));
     assert_eq!(fs::read(out.join("a100.txt")).unwrap(), data);
 }
+
+#[test]
+fn extract_lha_lh1_fixture_through_cli() {
+    let temp = TestDir::new("lha-lh1");
+    let base =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/formats/tests/fixtures/lha");
+    let archive_path = base.join("level2_lh1.lzh");
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&archive_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&out)
+        .arg(&archive_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("hello.txt")).unwrap(),
+        fs::read(base.join("payload/hello.txt")).unwrap()
+    );
+    assert_eq!(
+        fs::read(out.join("repeat.txt")).unwrap(),
+        fs::read(base.join("payload/repeat.txt")).unwrap()
+    );
+    assert!(fs::read(out.join("empty.txt")).unwrap().is_empty());
+}

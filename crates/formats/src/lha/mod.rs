@@ -58,12 +58,20 @@ const MAX_HEADER_LEVEL_0_1: usize = 255 + 2;
 pub enum LhaMethod {
     /// `-lh0-`: stored.
     Stored,
+    /// `-lh1-`: legacy LHarc adaptive Huffman with a 4 KiB dictionary.
+    Lh1,
+    /// `-lh4-`: static Huffman using the `-lh5-` layout.
+    Lh4,
     /// `-lh5-`: 8 KiB dictionary.
     Lh5,
     /// `-lh6-`: 32 KiB dictionary.
     Lh6,
     /// `-lh7-`: 64 KiB dictionary.
     Lh7,
+    /// `-lz5-`: legacy LArc run-of-eight block copy with a 4 KiB ring.
+    Lz5,
+    /// `-lzs-`: legacy LArc block copy with a 2 KiB ring.
+    Lzs,
     /// `-lhd-`: directory marker (also used for Unix symlinks).
     Directory,
     /// Any other method ID, including unknown, non-standard or encrypted
@@ -76,9 +84,13 @@ impl LhaMethod {
     pub fn from_id(id: [u8; LHA_METHOD_ID_LEN]) -> Self {
         match &id {
             b"-lh0-" => Self::Stored,
+            b"-lh1-" => Self::Lh1,
+            b"-lh4-" => Self::Lh4,
             b"-lh5-" => Self::Lh5,
             b"-lh6-" => Self::Lh6,
             b"-lh7-" => Self::Lh7,
+            b"-lz5-" => Self::Lz5,
+            b"-lzs-" => Self::Lzs,
             b"-lhd-" => Self::Directory,
             _ => Self::Unsupported(id),
         }
@@ -88,18 +100,32 @@ impl LhaMethod {
     pub const fn id(self) -> [u8; LHA_METHOD_ID_LEN] {
         match self {
             Self::Stored => *b"-lh0-",
+            Self::Lh1 => *b"-lh1-",
+            Self::Lh4 => *b"-lh4-",
             Self::Lh5 => *b"-lh5-",
             Self::Lh6 => *b"-lh6-",
             Self::Lh7 => *b"-lh7-",
+            Self::Lz5 => *b"-lz5-",
+            Self::Lzs => *b"-lzs-",
             Self::Directory => *b"-lhd-",
             Self::Unsupported(raw) => raw,
         }
     }
 
-    /// True for the methods this workspace can decode (`-lh0-`, `-lh5-`,
-    /// `-lh6-`, `-lh7-`).
+    /// True for the methods this workspace can decode (`-lh0-`, `-lh1-`,
+    /// `-lh4-`, `-lh5-`, `-lh6-`, `-lh7-`, `-lz5-`, `-lzs-`).
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::Stored | Self::Lh5 | Self::Lh6 | Self::Lh7)
+        matches!(
+            self,
+            Self::Stored
+                | Self::Lh1
+                | Self::Lh4
+                | Self::Lh5
+                | Self::Lh6
+                | Self::Lh7
+                | Self::Lz5
+                | Self::Lzs
+        )
     }
 }
 
@@ -209,9 +235,13 @@ impl LhaEntry {
     pub fn codec(&self) -> Option<LhaCodec> {
         match self.method {
             LhaMethod::Stored => Some(LhaCodec::Stored),
+            LhaMethod::Lh1 => Some(LhaCodec::Lh1),
+            LhaMethod::Lh4 => Some(LhaCodec::Lh4),
             LhaMethod::Lh5 => Some(LhaCodec::Lh5),
             LhaMethod::Lh6 => Some(LhaCodec::Lh6),
             LhaMethod::Lh7 => Some(LhaCodec::Lh7),
+            LhaMethod::Lz5 => Some(LhaCodec::Lz5),
+            LhaMethod::Lzs => Some(LhaCodec::Lzs),
             LhaMethod::Directory | LhaMethod::Unsupported(_) => None,
         }
     }

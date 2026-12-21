@@ -39,8 +39,8 @@ $LHA aq -o1 -2 $OUT/level2_lh1.lzh hello.txt empty.txt repeat.txt
 ```
 
 `-z` stores without compression (`-o0` is not a valid LHa option and falls back
-to another method). `-o1` is used deliberately for `level2_lh1.lzh` so that an
-unsupported method is present in an otherwise valid archive. `link.txt` is a
+to another method). `-o1` is used deliberately for `level2_lh1.lzh` to exercise
+the legacy LHarc adaptive-Huffman `-lh1-` decoder on a real archive. `link.txt` is a
 symbolic link to `hello.txt`; `emptydir` and `sub` are directories. `dict.bin`
 is 8,191 deterministic pseudo-random bytes followed by a copy of the first
 2,048 bytes, so the `-lh5-` encoder emits a long-distance back-reference.
@@ -155,9 +155,12 @@ incompressible stored members). Those temporary archives are not committed.
 
 * Supported header levels: 0, 1, 2. Level 3 and split/multi-volume archives
   are not supported.
-* Decodable methods: `-lh0-` (stored), `-lh5-` (8 KiB dictionary), `-lh6-`
-  (32 KiB dictionary), `-lh7-` (64 KiB dictionary). Other methods such as
-  `-lh1-` are listed with their raw five-byte ID and fail decoding with
+* Decodable methods: `-lh0-` (stored), `-lh1-` (4 KiB dictionary, legacy
+  adaptive Huffman), `-lh4-` (same static-Huffman layout as `-lh5-`),
+  `-lh5-` (8 KiB dictionary), `-lh6-`
+  (32 KiB dictionary), `-lh7-` (64 KiB dictionary), `-lz5-` (legacy LArc
+  4 KiB ring) and `-lzs-` (legacy LArc 2 KiB ring). Other methods such as
+  `-lh2-` or `-lh3-` are listed with their raw five-byte ID and fail decoding with
   `UnsupportedMethod`; they are never skipped. LHA has no standard encrypted
   method ID, so any non-standard/encrypted method likewise remains unsupported
   and fails explicitly (or fails the CRC check if it masquerades as a known

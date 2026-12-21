@@ -1798,3 +1798,40 @@ fn supports_zip_xz_method_95() {
         b"hello zip xz world\n".repeat(20)
     );
 }
+
+#[test]
+fn supports_legacy_lz4_single_file_and_tar() {
+    let single = decode_hex("02 21 4c 18 2a 00 00 00 ff 08 68 65 6c 6c 6f 20 6c 7a 34 20 6c 65 67 61 63 79 20 66 72 61 6d 65 0a 17 00 ff ff ff ff ff ff ff ff d5 50 72 61 6d 65 0a");
+    let probe = Archive::probe_bytes(&single).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Lz4);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(single).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["data"],
+        b"hello lz4 legacy frame\n".repeat(100)
+    );
+
+    let tar_lz4 = decode_hex("02 21 4c 18 91 00 00 00 bf 6c 65 67 61 63 79 2e 74 78 74 00 01 00 46 71 30 30 30 30 36 34 34 08 00 3c 30 30 30 08 00 44 30 30 32 35 14 00 00 01 00 af 00 30 30 37 37 34 37 00 20 30 92 00 46 07 58 00 7f 75 73 74 61 72 00 30 6c 00 52 06 76 00 0f 09 00 76 62 68 65 6c 6c 6f 20 06 02 9f 20 6c 7a 34 20 74 61 72 0a 9e 00 76 0f 88 00 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 6f 50 00 00 00 00 00");
+    let probe = Archive::probe_bytes(&tar_lz4).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::TarLz4);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(tar_lz4).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["legacy.txt"],
+        b"hello legacy lz4 tar\n"
+    );
+}

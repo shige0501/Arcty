@@ -32,7 +32,7 @@
 | `.ar` / `.a` | Unix ar（SysV/GNU/BSD） | 通常メンバー、GNU `//` 長名テーブル、`/offset` 名、BSD `#1/length` 名、記号表のスキップ。Store 相当で CRC なし | 特殊なメンバー種別・暗号化・壊れた数値フィールド。`.a` のリンカ解釈はしない |
 | `.deb` | Debian ar コンテナ | `debian-binary` メンバーを持つ ar を Deb と構造分類。`control.tar.*` / `data.tar.*` はメンバーとして一覧・選択展開（内部の tar は再帰展開しない） | ar の未対応構造、ネストしたアーカイブの自動展開、署名検証 |
 | `.cpio` / `.newc` / `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` | SVR4 newc / crc / POSIX odc / old binary | 通常ファイル・ディレクトリ・シンボリックリンク、4 バイト整列、`TRAILER!!!`。crc 形式はバイトサムを検証 | 暗号化、特殊ノードの復元、gz 圧縮 initramfs の自動複合展開 |
-| `.lz4` / `.tar.lz4` / `.tlz4` | LZ4 frame（legacy 含む） | 独立・連鎖ブロック、Store/圧縮ブロック、ヘッダー・ブロック・コンテンツの xxHash32、複数フレーム・スキップ可能フレーム。tar を含めば TAR.LZ4 として項目展開 | プリセット辞書 ID、LZ4 legacy 形式、壊れた checksum、`.lz4` 内の非 tar 複合形式 |
+| `.lz4` / `.tar.lz4` / `.tlz4` | LZ4 frame（legacy 含む（アーカイブ検出・TAR 含む）） | 独立・連鎖ブロック、Store/圧縮ブロック、ヘッダー・ブロック・コンテンツの xxHash32、複数フレーム・スキップ可能フレーム。tar を含めば TAR.LZ4 として項目展開 | プリセット辞書 ID、LZ4 legacy 形式、壊れた checksum、`.lz4` 内の非 tar 複合形式 |
 | `.xz` / `.tar.xz` / `.txz` | XZ single stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、単一ストリームのヘッダー・index・footer 検証。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター、legacy `.lzma`、legacy `.lzma`、マルチスレッド XZ ブロック並列化 |
 | `.bz2` / `.tar.bz2` / `.tbz2` | bzip2 | Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック／結合 CRC32。`.tar.bz2` はスプールから遅延 TAR 索引化 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
 | `.Z` / `.tar.Z` | Unix compress LZW | LZW 9..16bit 可変幅コード、block mode CLEAR、`.tar.Z` は遅延 TAR 索引化 | 連結ストリーム、旧 compress の一部非標準変種、並列復号 |

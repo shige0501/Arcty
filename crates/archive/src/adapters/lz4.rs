@@ -20,7 +20,7 @@ pub(crate) fn looks_like_lz4(bytes: &[u8]) -> bool {
         return false;
     }
     let magic = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    magic == 0x184D_2204 || (0x184D_2A50..=0x184D_2A5F).contains(&magic)
+    magic == 0x184D_2204 || magic == 0x184C_2102 || (0x184D_2A50..=0x184D_2A5F).contains(&magic)
 }
 
 pub(super) fn is_lz4_name(path: &Path) -> bool {

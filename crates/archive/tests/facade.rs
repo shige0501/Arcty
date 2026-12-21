@@ -1954,3 +1954,20 @@ fn supports_cab_uncompressed_and_mszip_folders() {
     corrupted[92] ^= 0xFF;
     assert!(Archive::open_bytes(corrupted).is_err());
 }
+
+#[test]
+fn malformed_and_truncated_cab_inputs_never_panic() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab/plain.cab");
+    let good = fs::read(path).unwrap();
+    for length in 0..good.len() {
+        let _ = Archive::open_bytes(good[..length].to_vec());
+    }
+    for index in 0..good.len().min(96) {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_bytes(mutated);
+        }
+    }
+}

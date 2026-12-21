@@ -28,13 +28,45 @@ fn parses_the_design_corpus_without_trusting_extensions_or_prefixes() {
     let index = parse(&bytes).unwrap();
     assert_eq!(index.entries().len(), 5);
     let expected = [
-        ("archive-design-examples/README.md", 0u64, 1138u64, 1791u64, 0x4E7A_3A31u32),
-        ("archive-design-examples/Backref.lean", 1201, 919, 2111, 0x1A9F_39BE),
-        ("archive-design-examples/extraction.qnt", 2186, 496, 1463, 0xC0B8_7E84),
-        ("archive-design-examples/backref.rs", 2750, 881, 2483, 0x67EE_C247),
-        ("archive-design-examples/overlap.zip", 3695, 61, 113, 0xB18E_E14F),
+        (
+            "archive-design-examples/README.md",
+            0u64,
+            1138u64,
+            1791u64,
+            0x4E7A_3A31u32,
+        ),
+        (
+            "archive-design-examples/Backref.lean",
+            1201,
+            919,
+            2111,
+            0x1A9F_39BE,
+        ),
+        (
+            "archive-design-examples/extraction.qnt",
+            2186,
+            496,
+            1463,
+            0xC0B8_7E84,
+        ),
+        (
+            "archive-design-examples/backref.rs",
+            2750,
+            881,
+            2483,
+            0x67EE_C247,
+        ),
+        (
+            "archive-design-examples/overlap.zip",
+            3695,
+            61,
+            113,
+            0xB18E_E14F,
+        ),
     ];
-    for (position, (name, offset, compressed, uncompressed, crc)) in expected.into_iter().enumerate() {
+    for (position, (name, offset, compressed, uncompressed, crc)) in
+        expected.into_iter().enumerate()
+    {
         let entry = index.entry(EntryId(position as u32)).unwrap();
         assert_eq!(entry.id, EntryId(position as u32));
         assert_eq!(entry.raw_name, name.as_bytes());
@@ -51,7 +83,10 @@ fn parses_the_design_corpus_without_trusting_extensions_or_prefixes() {
             entry.data_range.offset(),
             offset + 30 + entry.raw_name.len() as u64
         );
-        assert_eq!(entry.data_range.end(), entry.data_range.offset() + compressed);
+        assert_eq!(
+            entry.data_range.end(),
+            entry.data_range.offset() + compressed
+        );
         assert!(entry.data_range.end() <= 4227);
         assert_eq!(entry.unicode_path, UnicodePathState::Absent);
     }
@@ -70,13 +105,13 @@ fn byte_range_uses_checked_arithmetic_and_half_open_overlap() {
     assert!(range.contains(14));
     assert!(!range.contains(15));
     let adjacent = ByteRange::new(15, 5).unwrap();
-    assert!(!range.overlaps(adjacent));
+    assert!(!range.overlaps(&adjacent));
     let overlapping = ByteRange::new(14, 5).unwrap();
-    assert!(range.overlaps(overlapping));
-    assert!(overlapping.overlaps(range));
+    assert!(range.overlaps(&overlapping));
+    assert!(overlapping.overlaps(&range));
     let empty = ByteRange::new(12, 0).unwrap();
-    assert!(!range.overlaps(empty));
-    assert!(!empty.overlaps(range));
+    assert!(!range.overlaps(&empty));
+    assert!(!empty.overlaps(&range));
 }
 
 #[test]
@@ -109,7 +144,11 @@ fn parses_store_and_directory_entries_and_classifies_unix_modes() {
 fn parses_utf8_names_and_classifies_unknown_legacy_names_without_decoding() {
     let mut utf8 = Entry::new("日本語/予定表.csv".as_bytes().to_vec(), b"a,b\n".to_vec()).store();
     utf8.flags = 0x0800;
-    let legacy = Entry::new(vec![0x97, 0x5C, 0x92, 0x63, 0x95, 0x5C, b'.', b'c', b's', b'v'], b"x".to_vec()).store();
+    let legacy = Entry::new(
+        vec![0x97, 0x5C, 0x92, 0x63, 0x95, 0x5C, b'.', b'c', b's', b'v'],
+        b"x".to_vec(),
+    )
+    .store();
     let built = build_zip(&[utf8, legacy], b"");
     let index = parse(&built.bytes).unwrap();
     assert_eq!(index.entries()[0].name_encoding, NameEncoding::Utf8);
@@ -120,7 +159,10 @@ fn parses_utf8_names_and_classifies_unknown_legacy_names_without_decoding() {
 
 #[test]
 fn empty_archive_is_valid_and_a_comment_is_included_in_the_eocd_search() {
-    let built = build_zip(&[], b"a comment with PK\x05\x06 inside but not matching length");
+    let built = build_zip(
+        &[],
+        b"a comment with PK\x05\x06 inside but not matching length",
+    );
     let index = parse(&built.bytes).unwrap();
     assert!(index.entries().is_empty());
 
@@ -128,11 +170,17 @@ fn empty_archive_is_valid_and_a_comment_is_included_in_the_eocd_search() {
     without_comment.extend_from_slice(b"trailing garbage");
     assert!(matches!(
         parse(&without_comment),
-        Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
     ));
     assert!(matches!(
         parse(&[0u8; 21]),
-        Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
     ));
 }
 
@@ -150,7 +198,11 @@ fn rejects_ambiguous_eocd_candidates_and_comment_length_mismatch() {
     comment[fake_relative + 4..fake_relative + 20].fill(0);
     comment[fake_relative + 20..fake_relative + 22]
         .copy_from_slice(&fake_comment_len.to_le_bytes());
-    write_u16(&mut built.bytes, built.eocd_offset + 20, comment.len() as u16);
+    write_u16(
+        &mut built.bytes,
+        built.eocd_offset + 20,
+        comment.len() as u16,
+    );
     built.bytes.extend_from_slice(&comment);
     assert!(matches!(
         parse(&built.bytes),
@@ -161,7 +213,10 @@ fn rejects_ambiguous_eocd_candidates_and_comment_length_mismatch() {
     write_u16(&mut built.bytes, built.eocd_offset + 20, 5);
     assert!(matches!(
         parse(&built.bytes),
-        Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
     ));
 }
 
@@ -174,23 +229,53 @@ fn rejects_eocd_counts_ranges_and_gaps() {
     let mut bad = built.bytes.clone();
     write_u16(&mut bad, eocd + 10, 2);
     write_u16(&mut bad, eocd + 8, 2);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, eocd + 12, built.cd_size as u32 + 1);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, eocd + 16, built.cd_offset as u32 + 1);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, eocd + 16, 0);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
-    write_u32(&mut bad, eocd + 12, u32::MAX);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    write_u32(&mut bad, eocd + 12, built.cd_size as u32 + 1000);
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -201,26 +286,56 @@ fn identifies_zip64_and_multi_disk_as_unsupported() {
     for field in [12usize, 16] {
         let mut bad = built.bytes.clone();
         write_u32(&mut bad, eocd + field, u32::MAX);
-        assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::UnsupportedZip64, .. })));
+        assert!(matches!(
+            parse(&bad),
+            Err(FormatError {
+                kind: FormatErrorKind::UnsupportedZip64,
+                ..
+            })
+        ));
     }
     for field in [10usize, 8] {
         let mut bad = built.bytes.clone();
         write_u16(&mut bad, eocd + field, 0xFFFF);
-        assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::UnsupportedZip64, .. })));
+        assert!(matches!(
+            parse(&bad),
+            Err(FormatError {
+                kind: FormatErrorKind::UnsupportedZip64,
+                ..
+            })
+        ));
     }
     for field in [4usize, 6] {
         let mut bad = built.bytes.clone();
         write_u16(&mut bad, eocd + field, 1);
-        assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::MultiDiskUnsupported, .. })));
+        assert!(matches!(
+            parse(&bad),
+            Err(FormatError {
+                kind: FormatErrorKind::MultiDiskUnsupported,
+                ..
+            })
+        ));
     }
     let mut bad = built.bytes.clone();
     write_u16(&mut bad, eocd + 8, 0);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::MultiDiskUnsupported, .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::MultiDiskUnsupported,
+            ..
+        })
+    ));
 
     let mut entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     entry.disk_start = 1;
     let built = build_zip(&[entry], b"");
-    assert!(matches!(parse(&built.bytes), Err(FormatError { kind: FormatErrorKind::MultiDiskUnsupported, .. })));
+    assert!(matches!(
+        parse(&built.bytes),
+        Err(FormatError {
+            kind: FormatErrorKind::MultiDiskUnsupported,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -228,17 +343,35 @@ fn rejects_zip64_extra_fields_and_entry_size_sentinels() {
     let mut entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     entry.central_extra = vec![0x01, 0x00, 0x00, 0x00];
     let built = build_zip(&[entry], b"");
-    assert!(matches!(parse(&built.bytes), Err(FormatError { kind: FormatErrorKind::UnsupportedZip64, .. })));
+    assert!(matches!(
+        parse(&built.bytes),
+        Err(FormatError {
+            kind: FormatErrorKind::UnsupportedZip64,
+            ..
+        })
+    ));
 
     let mut entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     entry.local_extra = vec![0x01, 0x00, 0x00, 0x00];
     let built = build_zip(&[entry], b"");
-    assert!(matches!(parse(&built.bytes), Err(FormatError { kind: FormatErrorKind::UnsupportedZip64, .. })));
+    assert!(matches!(
+        parse(&built.bytes),
+        Err(FormatError {
+            kind: FormatErrorKind::UnsupportedZip64,
+            ..
+        })
+    ));
 
     let mut entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     entry.compressed_size = u32::MAX;
     let built = build_zip(&[entry], b"");
-    assert!(matches!(parse(&built.bytes), Err(FormatError { kind: FormatErrorKind::UnsupportedZip64, .. })));
+    assert!(matches!(
+        parse(&built.bytes),
+        Err(FormatError {
+            kind: FormatErrorKind::UnsupportedZip64,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -251,32 +384,73 @@ fn rejects_local_header_name_method_flags_and_size_mismatches() {
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, local, 0xDEAD_BEEF);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     bad[name_start] = b'X';
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u16(&mut bad, local + 8, 8);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u16(&mut bad, local + 6, 0x0800);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, local + 14, 123);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, local + 18, 4);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, central, 0xDEAD_BEEF);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
-
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -285,19 +459,38 @@ fn rejects_truncated_and_overlapping_ranges_and_management_overlap() {
     let second = Entry::new(b"b.txt".to_vec(), b"BBBB".to_vec()).store();
     let built = build_zip(&[first, second], b"");
     let central = built.cd_offset;
+    let second_central = central + 46 + 5;
     let second_local = built.local_offsets[1] as u32;
 
     let mut bad = built.bytes.clone();
-    write_u32(&mut bad, central + 46 + 42, built.local_offsets[0] as u32);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    write_u32(&mut bad, second_central + 42, built.local_offsets[0] as u32);
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, central + 20, 100);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let mut bad = built.bytes.clone();
-    write_u32(&mut bad, central + 46 + 42, second_local + 1);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    write_u32(&mut bad, second_central + 42, second_local + 1);
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     // A central-directory record overlapping another local record's data is
     // already impossible by construction; move the second local header into
@@ -307,8 +500,14 @@ fn rejects_truncated_and_overlapping_ranges_and_management_overlap() {
     let second_record_len = built.cd_offset - built.local_offsets[1];
     bad[first_data..first_data + second_record_len]
         .copy_from_slice(&built.bytes[built.local_offsets[1]..built.cd_offset]);
-    write_u32(&mut bad, central + 46 + 42, first_data as u32);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    write_u32(&mut bad, second_central + 42, first_data as u32);
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -316,7 +515,13 @@ fn store_requires_equal_compressed_and_uncompressed_sizes() {
     let mut entry = Entry::new(b"a".to_vec(), b"hello".to_vec()).store();
     entry.compressed_size = 4;
     let built = build_zip(&[entry], b"");
-    assert!(matches!(parse(&built.bytes), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&built.bytes),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -334,21 +539,45 @@ fn data_descriptors_with_and_without_signature_are_fully_checked() {
     assert_eq!(index.entries()[0].compressed_size, 5);
     assert_eq!(index.entries()[1].compressed_size, 6);
     assert!(built.descriptor_offsets[0].unwrap() + 16 <= built.local_offsets[1]);
-    assert_eq!(index.entries()[1].data_range.end(), built.descriptor_offsets[1].unwrap());
+    assert_eq!(
+        index.entries()[1].data_range.end(),
+        built.descriptor_offsets[1].unwrap() as u64
+    );
 
     // A wrong CRC in either descriptor form is rejected.
-    for (descriptor_pos, descriptor_len) in [(built.descriptor_offsets[0].unwrap(), 16), (built.descriptor_offsets[1].unwrap(), 12)] {
+    for (descriptor_pos, descriptor_len) in [
+        (built.descriptor_offsets[0].unwrap(), 16),
+        (built.descriptor_offsets[1].unwrap(), 12),
+    ] {
         let mut bad = built.bytes.clone();
         let crc_offset = descriptor_pos + if descriptor_len == 16 { 4 } else { 0 };
         write_u32(&mut bad, crc_offset, 0xDEAD_BEEF);
-        assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+        assert!(matches!(
+            parse(&bad),
+            Err(FormatError {
+                kind: FormatErrorKind::InvalidHeader(_),
+                ..
+            })
+        ));
     }
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, built.descriptor_offsets[0].unwrap() + 8, 4);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
     let mut bad = built.bytes.clone();
     write_u32(&mut bad, built.descriptor_offsets[1].unwrap() + 8, 7);
-    assert!(matches!(parse(&bad), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&bad),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -398,7 +627,13 @@ fn descriptor_must_not_extend_into_central_directory() {
     write_u32(&mut built.bytes, eocd - 1 + 16, (cd - 1) as u32);
     // The CD content itself now starts one byte earlier and the descriptor is
     // truncated, so either overlap or a short descriptor must be rejected.
-    assert!(matches!(parse(&built.bytes), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&built.bytes),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -415,7 +650,10 @@ fn parses_and_marks_unicode_path_extra_fields() {
     entry.central_extra = extra.clone();
     let built = build_zip(&[entry], b"");
     let index = parse(&built.bytes).unwrap();
-    assert_eq!(index.entries()[0].unicode_path, UnicodePathState::Valid(utf8.to_vec()));
+    assert_eq!(
+        index.entries()[0].unicode_path,
+        UnicodePathState::Valid(utf8.to_vec())
+    );
 
     // Bad CRC, bad version, invalid UTF-8 and a malformed inner length all
     // become Invalid states, not silent acceptance or replacement characters.
@@ -426,12 +664,20 @@ fn parses_and_marks_unicode_path_extra_fields() {
     let mut bad_utf8 = extra.clone();
     let last = bad_utf8.len() - 1;
     bad_utf8[last] = 0xFF;
-    for bad_extra in [bad_crc, bad_version, bad_utf8, vec![0x75, 0x70, 0x02, 0x00, 1, 0]] {
+    for bad_extra in [
+        bad_crc,
+        bad_version,
+        bad_utf8,
+        vec![0x75, 0x70, 0x02, 0x00, 1, 0],
+    ] {
         let mut entry = Entry::new(raw.to_vec(), b"x".to_vec()).store();
         entry.central_extra = bad_extra;
         let built = build_zip(&[entry], b"");
         let index = parse(&built.bytes).unwrap();
-        assert!(matches!(index.entries()[0].unicode_path, UnicodePathState::Invalid(_)));
+        assert!(matches!(
+            index.entries()[0].unicode_path,
+            UnicodePathState::Invalid(_)
+        ));
     }
 }
 
@@ -440,24 +686,66 @@ fn rejects_malformed_extra_structure_and_enforces_index_limits() {
     let mut entry = Entry::new(b"a.txt".to_vec(), b"hello".to_vec()).store();
     entry.central_extra = vec![0x34, 0x12, 0x10, 0x00, 0x01];
     let built = build_zip(&[entry], b"");
-    assert!(matches!(parse(&built.bytes), Err(FormatError { kind: FormatErrorKind::InvalidHeader(_), .. })));
+    assert!(matches!(
+        parse(&built.bytes),
+        Err(FormatError {
+            kind: FormatErrorKind::InvalidHeader(_),
+            ..
+        })
+    ));
 
     let entry = Entry::new(b"a.txt".to_vec(), b"hello".to_vec()).store();
     let built = build_zip(&[entry.clone(), entry.clone()], b"");
-    let limits = IndexLimits { max_entries: 1, ..IndexLimits::default() };
+    let limits = IndexLimits {
+        max_entries: 1,
+        ..IndexLimits::default()
+    };
     let result = ArchiveIndex::parse_zip(&BytesInput::new(built.bytes.clone()), &limits);
-    assert!(matches!(result, Err(FormatError { kind: FormatErrorKind::LimitExceeded { resource: "entries", .. }, .. })));
+    assert!(matches!(
+        result,
+        Err(FormatError {
+            kind: FormatErrorKind::LimitExceeded {
+                resource: "entries",
+                ..
+            },
+            ..
+        })
+    ));
 
-    let limits = IndexLimits { max_metadata_bytes: 10, ..IndexLimits::default() };
+    let limits = IndexLimits {
+        max_metadata_bytes: 10,
+        ..IndexLimits::default()
+    };
     let result = ArchiveIndex::parse_zip(&BytesInput::new(built.bytes), &limits);
-    assert!(matches!(result, Err(FormatError { kind: FormatErrorKind::LimitExceeded { resource: "metadata", .. }, .. })));
+    assert!(matches!(
+        result,
+        Err(FormatError {
+            kind: FormatErrorKind::LimitExceeded {
+                resource: "metadata",
+                ..
+            },
+            ..
+        })
+    ));
 
     let mut entry = Entry::new(b"a.txt".to_vec(), b"hello".to_vec()).store();
     entry.central_extra = vec![0x34, 0x12, 0x04, 0x00, 0x01, 0x02, 0x03, 0x04];
     let built = build_zip(&[entry], b"");
-    let limits = IndexLimits { max_extra_bytes: 7, ..IndexLimits::default() };
+    let limits = IndexLimits {
+        max_extra_bytes: 7,
+        ..IndexLimits::default()
+    };
     let result = ArchiveIndex::parse_zip(&BytesInput::new(built.bytes), &limits);
-    assert!(matches!(result, Err(FormatError { kind: FormatErrorKind::LimitExceeded { resource: "extra", .. }, .. })));
+    assert!(matches!(
+        result,
+        Err(FormatError {
+            kind: FormatErrorKind::LimitExceeded {
+                resource: "extra",
+                ..
+            },
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -483,11 +771,20 @@ fn input_failures_are_reported_as_io_errors() {
             100
         }
         fn read_exact_at(&self, offset: u64, _buf: &mut [u8]) -> Result<(), InputError> {
-            Err(InputError { offset, message: "simulated device loss".to_owned() })
+            Err(InputError {
+                offset,
+                message: "simulated device loss".to_owned(),
+            })
         }
     }
     let result = ArchiveIndex::parse_zip(&FailingInput, &IndexLimits::default());
-    assert!(matches!(result, Err(FormatError { kind: FormatErrorKind::Io { .. }, .. })));
+    assert!(matches!(
+        result,
+        Err(FormatError {
+            kind: FormatErrorKind::Io { .. },
+            ..
+        })
+    ));
 
     let input = BytesInput::new(vec![1, 2, 3]);
     let mut buf = [0u8; 2];

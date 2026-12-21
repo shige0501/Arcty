@@ -369,6 +369,7 @@ pub(super) fn sevenz_method(method: SevenZMethod) -> CompressionMethod {
         SevenZMethod::BcjArmThumb => CompressionMethod::SevenZip(0x03_03_07_01),
         SevenZMethod::BcjPowerPc => CompressionMethod::SevenZip(0x03_03_02_05),
         SevenZMethod::BcjSparc => CompressionMethod::SevenZip(0x03_03_08_05),
+        SevenZMethod::BcjIa64 => CompressionMethod::SevenZip(0x03_03_04_01),
         SevenZMethod::Delta => CompressionMethod::SevenZip(0x03),
         SevenZMethod::Bzip2 => CompressionMethod::SevenZip(0x04_02_02),
         SevenZMethod::Deflate => CompressionMethod::SevenZip(0x04_01_08),

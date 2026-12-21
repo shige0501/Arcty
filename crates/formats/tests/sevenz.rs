@@ -969,3 +969,21 @@ fn decodes_7z_bzip2_and_deflate_coders() {
     let archive = open(bytes);
     assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), payload);
 }
+
+#[test]
+fn decodes_7z_ia64_bcj_filter() {
+    let mut expected = Vec::new();
+    for i in 0..40u32 {
+        let mut bundle = [0u8; 16];
+        bundle[0] = 0x10;
+        let src = ((i * 13 + 7) & 0xFFFFF) | (((i * 7) & 1) << 20);
+        let inst = (5u64 << 37) | (u64::from(src) << 13);
+        let raw = (inst << 7) & ((1u64 << 48) - 1);
+        bundle[10..16].copy_from_slice(&raw.to_le_bytes()[..6]);
+        expected.extend_from_slice(&bundle);
+    }
+    let bytes = fixture("ia64.7z");
+    let input = BytesInput::new(bytes.clone());
+    let archive = open(bytes);
+    assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), expected);
+}

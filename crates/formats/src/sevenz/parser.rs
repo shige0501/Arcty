@@ -224,7 +224,8 @@ pub(super) fn validate_coder_props(
         | SevenZMethod::BcjArm
         | SevenZMethod::BcjArmThumb
         | SevenZMethod::BcjPowerPc
-        | SevenZMethod::BcjSparc => {
+        | SevenZMethod::BcjSparc
+        | SevenZMethod::BcjIa64 => {
             if props.is_empty() || props.len() == 4 {
                 Ok(())
             } else {

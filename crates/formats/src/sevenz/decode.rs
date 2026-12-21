@@ -70,7 +70,8 @@ pub(super) fn decode_folder(
             | SevenZMethod::BcjArm
             | SevenZMethod::BcjArmThumb
             | SevenZMethod::BcjPowerPc
-            | SevenZMethod::BcjSparc => {
+            | SevenZMethod::BcjSparc
+            | SevenZMethod::BcjIa64 => {
                 let now_pos = if step.props.len() == 4 {
                     u32::from_le_bytes(step.props.as_slice().try_into().unwrap())
                 } else {
@@ -89,6 +90,7 @@ pub(super) fn decode_folder(
                     SevenZMethod::BcjSparc => {
                         arcty_codecs::xz::sparc_bcj_decode(&mut data, now_pos)
                     }
+                    SevenZMethod::BcjIa64 => arcty_codecs::xz::ia64_bcj_decode(&mut data, now_pos),
                     _ => unreachable!(),
                 }
                 data

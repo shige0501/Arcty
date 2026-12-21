@@ -19,10 +19,21 @@ pub use verify::{verify, verify_parallel, verify_with_progress};
 /// Integrity or decompression failure for one entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntegrityFailure {
-    ChecksumMismatch { expected: u32, actual: u32 },
-    SizeMismatch { expected: u64, actual: u64 },
-    SizeLimitExceeded { expected: u64, limit: u64 },
+    ChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
+    SizeMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    SizeLimitExceeded {
+        expected: u64,
+        limit: u64,
+    },
     InvalidCompressedData(CodecError),
+    /// A non-DEFLATE codec (for example bzip2 or LZMA1) rejected the data.
+    InvalidCompressedDataText(String),
 }
 
 impl fmt::Display for IntegrityFailure {
@@ -47,6 +58,9 @@ impl fmt::Display for IntegrityFailure {
                 )
             }
             Self::InvalidCompressedData(error) => write!(f, "invalid compressed data: {error}"),
+            Self::InvalidCompressedDataText(message) => {
+                write!(f, "invalid compressed data: {message}")
+            }
         }
     }
 }
@@ -243,6 +257,7 @@ enum DecodeFailure {
     Codec(CodecError),
     Sink(ExtractError),
     Unsupported(u16),
+    Data(String),
 }
 
 /// Per-job scratch storage reused across entries. The 32 KiB DEFLATE history
@@ -323,6 +338,10 @@ fn decode_failure(entry: &PlannedEntry, failure: DecodeFailure) -> ExtractError 
             entry: entry.id,
             method,
         },
+        DecodeFailure::Data(message) => ExtractError::Integrity {
+            entry: entry.id,
+            failure: IntegrityFailure::InvalidCompressedDataText(message),
+        },
     }
 }
 
@@ -360,6 +379,8 @@ where
                 return Err(DecodeFailure::Unsupported(8));
             }
         }
+        CompressionMethod::Bzip2 => stream_bzip2(input, entry, cancel, on_output)?,
+        CompressionMethod::Lzma => stream_lzma(input, entry, cancel, on_output)?,
         CompressionMethod::Other(method) => return Err(DecodeFailure::Unsupported(method)),
         CompressionMethod::Gzip
         | CompressionMethod::Lha(_)
@@ -370,6 +391,89 @@ where
         return Err(DecodeFailure::Cancelled);
     }
     Ok(())
+}
+
+fn read_entry_bytes(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+) -> Result<Vec<u8>, DecodeFailure> {
+    let length = usize::try_from(entry.data_range.len())
+        .map_err(|_| DecodeFailure::Data("compressed range is not addressable".to_owned()))?;
+    let mut compressed = vec![0u8; length];
+    input
+        .read_exact_at(entry.data_range.offset(), &mut compressed)
+        .map_err(|error| DecodeFailure::Input {
+            offset: error.offset,
+            message: error.message,
+        })?;
+    Ok(compressed)
+}
+
+fn emit_decoded<F>(
+    output: &[u8],
+    cancel: &CancelToken,
+    on_output: &mut F,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    for chunk in output.chunks(65_536) {
+        if cancel.is_cancelled() {
+            return Err(DecodeFailure::Cancelled);
+        }
+        on_output(chunk).map_err(DecodeFailure::Sink)?;
+    }
+    Ok(())
+}
+
+fn stream_bzip2<F>(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+    cancel: &CancelToken,
+    on_output: &mut F,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    let compressed = read_entry_bytes(input, entry)?;
+    let output = arcty_codecs::bzip2::decompress_bzip2(&compressed, entry.uncompressed_size)
+        .map_err(|error| DecodeFailure::Data(format!("bzip2: {error}")))?;
+    emit_decoded(&output, cancel, on_output)
+}
+
+fn stream_lzma<F>(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+    cancel: &CancelToken,
+    on_output: &mut F,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    let compressed = read_entry_bytes(input, entry)?;
+    if compressed.len() < 9 {
+        return Err(DecodeFailure::Data(
+            "ZIP LZMA header is truncated".to_owned(),
+        ));
+    }
+    let properties_size = u16::from_le_bytes([compressed[2], compressed[3]]) as usize;
+    if properties_size != 5 {
+        return Err(DecodeFailure::Data(format!(
+            "unsupported ZIP LZMA properties size {properties_size}"
+        )));
+    }
+    let limits = arcty_codecs::lzma::LzmaLimits {
+        max_output_size: entry.uncompressed_size,
+        ..arcty_codecs::lzma::LzmaLimits::default()
+    };
+    let output = arcty_codecs::lzma::decompress_lzma(
+        &compressed[9..],
+        &compressed[4..9],
+        entry.uncompressed_size,
+        limits,
+    )
+    .map_err(|error| DecodeFailure::Data(format!("lzma: {error}")))?;
+    emit_decoded(&output, cancel, on_output)
 }
 
 fn stream_store<F>(

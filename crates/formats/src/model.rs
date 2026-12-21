@@ -21,6 +21,8 @@ impl fmt::Display for EntryId {
 pub enum CompressionMethod {
     Store,
     Deflate,
+    Bzip2,
+    Lzma,
     Gzip,
     Lha([u8; 5]),
     SevenZip(u64),
@@ -33,6 +35,8 @@ impl CompressionMethod {
         match raw {
             0 => Self::Store,
             8 => Self::Deflate,
+            12 => Self::Bzip2,
+            14 => Self::Lzma,
             other => Self::Other(other),
         }
     }
@@ -41,6 +45,8 @@ impl CompressionMethod {
         match self {
             Self::Store => 0,
             Self::Deflate => 8,
+            Self::Bzip2 => 12,
+            Self::Lzma => 14,
             Self::Gzip | Self::Lha(_) | Self::SevenZip(_) | Self::Rar(_) => u16::MAX,
             Self::Other(other) => other,
         }
@@ -52,6 +58,8 @@ impl fmt::Display for CompressionMethod {
         match self {
             Self::Store => f.write_str("store"),
             Self::Deflate => f.write_str("deflate"),
+            Self::Bzip2 => f.write_str("bzip2"),
+            Self::Lzma => f.write_str("lzma"),
             Self::Gzip => f.write_str("gzip"),
             Self::Lha(method) => write!(f, "{}", String::from_utf8_lossy(method)),
             Self::SevenZip(0) => f.write_str("copy"),
@@ -204,13 +212,13 @@ mod tests {
     fn method_display_and_zip_numeric_mapping() {
         assert_eq!(CompressionMethod::from_u16(0), CompressionMethod::Store);
         assert_eq!(CompressionMethod::from_u16(8), CompressionMethod::Deflate);
-        assert_eq!(
-            CompressionMethod::from_u16(12),
-            CompressionMethod::Other(12)
-        );
+        assert_eq!(CompressionMethod::from_u16(12), CompressionMethod::Bzip2);
+        assert_eq!(CompressionMethod::from_u16(14), CompressionMethod::Lzma);
         assert_eq!(CompressionMethod::Store.as_u16(), 0);
         assert_eq!(CompressionMethod::Deflate.as_u16(), 8);
         assert_eq!(CompressionMethod::Other(12).as_u16(), 12);
+        assert_eq!(CompressionMethod::Bzip2.as_u16(), 12);
+        assert_eq!(CompressionMethod::Lzma.as_u16(), 14);
         assert_eq!(CompressionMethod::Lha(*b"-lh5-").to_string(), "-lh5-");
         assert_eq!(CompressionMethod::SevenZip(0).to_string(), "copy");
         assert_eq!(CompressionMethod::SevenZip(0x21).to_string(), "7z-21");

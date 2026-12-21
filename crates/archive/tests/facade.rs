@@ -1674,3 +1674,28 @@ fn supports_binary_cpio_through_facade() {
         .unwrap();
     assert_eq!(completed.workspace.files["a.txt"], b"bin cpio\n");
 }
+
+#[test]
+fn supports_zip_bzip2_and_lzma_methods() {
+    let bz = decode_hex("50 4b 03 04 2e 00 00 00 0c 00 f1 7e 95 5d f6 4f 19 0d 4f 00 00 00 e0 01 00 00 05 00 00 00 61 2e 74 78 74 42 5a 68 39 31 41 59 26 53 59 89 26 df b4 00 00 63 d1 80 00 10 40 00 2e 64 d8 90 20 00 70 53 00 00 14 aa 8c 8c 7a a6 6a 6e 4c 27 44 c2 61 3a 26 c4 dc 98 4e 09 84 d1 3f 13 b2 72 4e 44 d1 30 9a 27 64 d1 57 f1 77 24 53 85 09 08 92 6d fb 40 50 4b 01 02 2e 03 2e 00 00 00 0c 00 f1 7e 95 5d f6 4f 19 0d 4f 00 00 00 e0 01 00 00 05 00 00 00 00 00 00 00 00 00 00 00 80 01 00 00 00 00 61 2e 74 78 74 50 4b 05 06 00 00 00 00 01 00 01 00 33 00 00 00 72 00 00 00 00 00");
+    let lz = decode_hex("50 4b 03 04 3f 00 02 00 0e 00 f1 7e 95 5d f6 4f 19 0d 30 00 00 00 e0 01 00 00 05 00 00 00 61 2e 74 78 74 09 04 05 00 5d 00 00 80 00 00 34 19 49 ee 8d e9 18 59 cc 25 09 e3 ec 77 9e 01 f6 1d ef e1 10 b9 04 9f 54 70 da ca 5a 1e 47 2b ff ff e2 7d 00 00 50 4b 01 02 3f 03 3f 00 02 00 0e 00 f1 7e 95 5d f6 4f 19 0d 30 00 00 00 e0 01 00 00 05 00 00 00 00 00 00 00 00 00 00 00 80 01 00 00 00 00 61 2e 74 78 74 50 4b 05 06 00 00 00 00 01 00 01 00 33 00 00 00 53 00 00 00 00 00");
+    let expected = b"hello zip special world\n".repeat(20);
+    for (bytes, method) in [
+        (bz, arcty_archive::CompressionMethod::Bzip2),
+        (lz, arcty_archive::CompressionMethod::Lzma),
+    ] {
+        let archive = Archive::open_bytes(bytes).unwrap();
+        let page = archive.list(0, 10);
+        assert_eq!(page.entries[0].method, method);
+        let plan = archive
+            .plan(Selection::All, &PlanOptions::default())
+            .unwrap();
+        let report = archive.verify(&plan).unwrap();
+        assert!(report.is_all_verified(), "{report:?}");
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(completed.workspace.files["a.txt"], expected);
+    }
+}

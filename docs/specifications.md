@@ -50,7 +50,7 @@
 
 | ID | 仕様 | 受け入れる例 | 拒否・境界 |
 | --- | --- | --- | --- |
-| F01 | ZIP 系コンテナを構造で分類する。ルート `AndroidManifest.xml` があれば APK、ルート `META-INF/MANIFEST.MF` があれば JAR、それ以外は ZIP。APK v2 署名ブロックのようなローカル記録と中央ディレクトリ間の非重複ギャップを許容する。ZIP32/ZIP64 の Store/Deflate を共通範囲とする | 最小 JAR、`classes.dex`/`resources.arsc`/`lib/*.so` を含む APK、ギャップ付き APK、ZIP64 の選択展開 | 暗号化、未対応方式、重複・管理領域と重なるギャップ。署名検証はしない |
+| F01 | ZIP 系コンテナを構造で分類する。ルート `AndroidManifest.xml` があれば APK、ルート `META-INF/MANIFEST.MF` があれば JAR、それ以外は ZIP。APK v2 署名ブロックのようなローカル記録と中央ディレクトリ間の非重複ギャップを許容する。ZIP32/ZIP64 の Store/Deflate に加えて ZIP 方法 12 (bzip2) / 14 (LZMA) を扱う | 最小 JAR、`classes.dex`/`resources.arsc`/`lib/*.so` を含む APK、ギャップ付き APK、ZIP64 の選択展開 | 暗号化、未対応方式、重複・管理領域と重なるギャップ。署名検証はしない |
 | F02 | TAR は ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサムを検証し、通常ファイル・ディレクトリ・シンボリックリンク・特殊項目を分類する。TAR 項目に CRC はないため検証結果は `NoIntegrityInformation` | ustar、GNU、pax、空アーカイブ、切り詰め、不正チェックサム | 壊れたヘッダー、データ範囲外、GNU base-256、sparse。リンクは復元しない |
 | F03 | GZIP は RFC 1952 のヘッダーフラグ、複数メンバー連結、CRC-32、ISIZE を検証する。単体 GZIP は FNAME またはファイル名由来の 1 論理出力、GZIP+TAR は複合アーカイブとして TAR 項目を公開する | 複数メンバー、FEXTRA/FNAME/FCOMMENT/FHCRC、tar.gz、tgz | 不正ヘッダー、FHCRC/CRC/ISIZE 不一致、途中終端、末尾ゴミ、出力上限 |
 | F04 | LHA はヘッダーレベル 0〜2、レベル別チェックサム、拡張ヘッダー、CRC-16、データ範囲を検証し、`-lh0-` / `-lh5-` / `-lh6-` / `-lh7-` を復号する。旧ヘッダーの 0xFF 区切りを `/` に正規化する | レベル 0/1/2、lh0/lh5/lh6/lh7、辞書境界、ディレクトリ、シンボリックリンク、未対応 lh1 | レベル 3、lh1〜lh4、lzs 等、分割・SFX。非対応方式は列挙しても展開時に明示エラー |

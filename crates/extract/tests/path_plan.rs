@@ -353,12 +353,12 @@ fn plan_rejects_encrypted_unknown_method_and_unrecognized_flags() {
         }
     );
     let mut unknown = Entry::store("opaque", b"x").deflated();
-    unknown.method = 12;
+    unknown.method = 99;
     assert_eq!(
         run_plan(&[unknown], Selection::All, &options).unwrap_err(),
         PlanError {
             entry: Some(EntryId(0)),
-            kind: PlanErrorKind::UnsupportedMethod(12)
+            kind: PlanErrorKind::UnsupportedMethod(99)
         }
     );
 }

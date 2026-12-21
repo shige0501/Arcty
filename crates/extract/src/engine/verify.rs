@@ -94,6 +94,9 @@ pub fn verify_with_progress(
                 Err(DecodeFailure::Unsupported(method)) => VerificationOutcome::NotChecked {
                     reason: format!("compression method {method} is unsupported"),
                 },
+                Err(DecodeFailure::Data(message)) => VerificationOutcome::Mismatch {
+                    failure: IntegrityFailure::InvalidCompressedDataText(message),
+                },
             }
         };
         results.push(EntryVerification {
@@ -227,6 +230,9 @@ fn verify_entry(
             Err(DecodeFailure::Sink(error)) => return Err(error),
             Err(DecodeFailure::Unsupported(method)) => VerificationOutcome::NotChecked {
                 reason: format!("compression method {method} is unsupported"),
+            },
+            Err(DecodeFailure::Data(message)) => VerificationOutcome::Mismatch {
+                failure: IntegrityFailure::InvalidCompressedDataText(message),
             },
         }
     };

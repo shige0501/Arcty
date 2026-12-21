@@ -768,14 +768,14 @@ fn rejects_malformed_extra_structure_and_enforces_index_limits() {
 #[test]
 fn preserves_unknown_methods_and_encryption_flags_for_planning_to_reject() {
     let mut unknown = Entry::new(b"method12".to_vec(), b"opaque".to_vec()).store();
-    unknown.method = 12;
+    unknown.method = 99;
     let mut encrypted = Entry::new(b"secret".to_vec(), b"cipher".to_vec()).store();
     encrypted.flags = 0x0001;
     let mut strong = Entry::new(b"strong".to_vec(), b"cipher".to_vec()).store();
     strong.flags = 0x0041;
     let built = build_zip(&[unknown, encrypted, strong], b"");
     let index = parse(&built.bytes).unwrap();
-    assert_eq!(index.entries()[0].method, CompressionMethod::Other(12));
+    assert_eq!(index.entries()[0].method, CompressionMethod::Other(99));
     assert_eq!(index.entries()[1].flags & 1, 1);
     assert_eq!(index.entries()[2].flags & 0x41, 0x41);
 }

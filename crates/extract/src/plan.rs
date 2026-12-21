@@ -323,6 +323,7 @@ fn validate_capabilities(entry: &ArchiveEntry) -> Result<(), PlanError> {
     }
     match entry.method {
         CompressionMethod::Store => Ok(()),
+        CompressionMethod::Bzip2 | CompressionMethod::Lzma => Ok(()),
         CompressionMethod::Deflate => {
             #[cfg(feature = "deflate")]
             {

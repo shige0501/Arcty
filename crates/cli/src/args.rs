@@ -43,7 +43,8 @@ OPTIONS:
 FORMATS:
   .zip .jar .apk     ZIP32/ZIP64 Store/Deflate (JAR/APK are classified ZIP containers)
   .tar               ustar, GNU longname/longlink, pax path/size
-  .gz .tar.gz .tgz   GZIP members; tar.gz/tgz are decoded as TAR inside GZIP
+  .gz .tar.gz .tgz   GZIP members; tar.gz/tgz are decoded as TAR inside GZIP;
+                     cpio.gz initramfs is decoded as CPIO inside GZIP
   .lzh .lha          LHA header levels 0-2, methods -lh0-, -lh5-, -lh6-, -lh7-
   .7z                Copy, LZMA and LZMA2, plain/encoded headers, solid folders
   .rar .partNN.rar   RAR5 plaintext headers and Store entries only; compressed,

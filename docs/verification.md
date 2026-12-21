@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（66 件。archive 47、CLI 19）
+### archive / CLI（67 件。archive 48、CLI 19）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **299 件**（codecs 87、formats 105、extract 41、archive 47、CLI 19）。`--no-default-features` の Store のみビルドでも archive の 40 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **300 件**（codecs 87、formats 105、extract 41、archive 48、CLI 19）。`--no-default-features` の Store のみビルドでも archive の 40 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -155,7 +155,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 299 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 300 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -194,6 +194,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **XZ / TAR.XZ 対応（タスク9）**: `crates/codecs/src/xz.rs` で単一 XZ ストリームのヘッダー・footer・index・ブロックヘッダー・LZMA2 ブロック・None/CRC32/CRC64/SHA-256 チェックを自前実装。`.xz` はスプールされた単一ファイル、`.tar.xz` はスプールから遅延 TAR 索引として扱う。参照 liblzma 生成ベクター（CRC64/CRC32/None/SHA-256、Delta(dist 1/4)+LZMA2 のフィルターチェーン）で一致を確認し、破損 CRC・SHA-256 不一致・切り詰め・出力上限の拒否をテスト。BCJ/x86/ARM 等の他フィルター、legacy `.lzma` は明示エラー。連結 XZ ストリーム（CRC64+CRC32 混在）の参照ベクターも復号でき、出力上限が連結後の合計に効くことを確認。
 - **bzip2 / TAR.BZ2 対応（タスク9）**: `crates/codecs/src/bzip2.rs` で bzip2 の Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック CRC・結合 CRC を自前実装。`.bz2` はスプールされた単一ファイル、`.tar.bz2` / `.tbz2` はスプールから遅延 TAR 索引として扱う。libbz2 生成の参照ベクターで通常・空ストリーム・CRC 破損・切り詰め・出力上限を検証。ランダム化ブロックは未対応/明示エラー。連結 bzip2 ストリームも復号でき、出力上限は連結後の合計に適用。
 - **legacy `.lzma` 対応（タスク9）**: `decompress_lzma_unknown_size` を追加し、ヘッダーの unpacked size が `0xFFFFFFFFFFFFFFFF` の LZMA1-alone ストリームを EOS マーカーまで上限付きで復号する。`.lzma` は拡張子で選択し、スプール経由で単一ファイル／TAR.LZMA の遅延範囲として扱う。liblzma `FORMAT_ALONE` 参照ベクターで内容一致と出力上限をテスト。
+- **`.cpio.gz` 自動複合展開（タスク10）**: GZIP スプールの先頭が CPIO `newc`/`crc` マジックなら、追加展開なしで CPIO 項目として遅延索引化し `ArchiveFormat::GzipCpio` を返す。`.cpio.gz` initramfs の facade テストを追加。
 - **DEFLATE 動的 Huffman 表の再利用（タスク4）**: `HuffmanTable::rebuild_from_lengths` / `clear_reusable` を追加し、シンボル配列と 9bit 高速ルックアップ表のバッファを動的ブロック・項目間で再利用する（固定表キャッシュと共有中の場合は新しいバッファへフォールバック）。不正なヘッダーでは既存表を変更しない。ポインタ再利用の単体テストを追加。SIMD 化は未実施。
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5 の圧縮項目は未対応のまま。GZIP/LZ4 の圧縮入力自体は `read_all_bounded` でメモリへ読むため、入力側を含む完全な逐次読みは未完了。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

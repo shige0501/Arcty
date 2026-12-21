@@ -1551,3 +1551,37 @@ fn supports_legacy_lzma_file_through_spool() {
         b"hello lzma world\n".repeat(20)
     );
 }
+
+#[cfg(feature = "deflate")]
+#[test]
+fn detects_and_extracts_gzip_compressed_cpio_initramfs() {
+    let cpio = build_cpio_fixture("070701", false);
+    let bytes = build_gzip_compat(&cpio);
+    let probe = Archive::probe_bytes(&bytes).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::GzipCpio);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::GzipCpio);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hello cpio");
+}
+
+#[cfg(feature = "deflate")]
+fn build_gzip_compat(data: &[u8]) -> Vec<u8> {
+    // GZIP stored-block wrapper matching the test helper in this file.
+    let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    gz.push(0x01);
+    let len = data.len() as u16;
+    gz.extend_from_slice(&len.to_le_bytes());
+    gz.extend_from_slice(&(!len).to_le_bytes());
+    gz.extend_from_slice(data);
+    gz.extend_from_slice(&crc32(data).to_le_bytes());
+    gz.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    gz
+}

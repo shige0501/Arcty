@@ -10,6 +10,7 @@
 pub mod error;
 pub mod input;
 pub mod lha;
+pub mod model;
 pub mod range;
 pub mod rar;
 pub mod sevenz;
@@ -22,6 +23,10 @@ pub use lha::{
     LhaArchive, LhaDecodeError, LhaEntry, LhaError, LhaErrorKind, LhaExtraHeader, LhaLimits,
     LhaMethod, LhaTimestamp,
 };
+pub use model::{
+    ArchiveEntry, ArchiveIndex, CompressionMethod, DescriptorKind, EntryId, EntryKind, IndexLimits,
+    NameEncoding, UnicodePathIssue, UnicodePathState,
+};
 pub use range::ByteRange;
 pub use rar::{
     detect_signature, RarArchive, RarCompressionInfo, RarEncryption, RarEntry, RarEntryId,
@@ -31,7 +36,3 @@ pub use rar::{
 };
 pub use sevenz::{SevenZArchive, SevenZEntry, SevenZEntryKind, SevenZLimits, SevenZMethod};
 pub use tar::{TarArchive, TarEntry, TarError, TarLimits, TarResource};
-pub use zip::{
-    ArchiveEntry, ArchiveIndex, CompressionMethod, DescriptorKind, EntryId, EntryKind, IndexLimits,
-    NameEncoding, UnicodePathIssue, UnicodePathState,
-};

@@ -115,3 +115,19 @@ fn reader_streaming_matches_slice_decoder() {
     .unwrap();
     assert_eq!(output, expected);
 }
+
+#[test]
+fn malformed_reader_bzip2_inputs_never_panic() {
+    use arcty_codecs::bzip2::decompress_bzip2_reader_to_sink;
+    let good = decode("42 5a 68 39 31 41 59 26 53 59 da 82 d9 fc 00 00 4f d9 80 00 10 40 00 10 00 16 64 d0 90 20 00 50 80 00 01 4a a0 0d 0d 37 26 09 b9 3c 27 04 f0 98 27 44 c9 3e 27 a4 e0 4c 93 24 f4 98 26 49 f8 bb 92 29 c2 84 86 d4 16 cf e0");
+    for length in 0..good.len() {
+        let _ = decompress_bzip2_reader_to_sink(&good[..length], 4096, &mut |_| Ok(()));
+    }
+    for index in 0..good.len().min(16) {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = decompress_bzip2_reader_to_sink(&mutated[..], 4096, &mut |_| Ok(()));
+        }
+    }
+}

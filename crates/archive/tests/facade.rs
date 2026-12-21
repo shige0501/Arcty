@@ -2270,7 +2270,13 @@ fn supports_cab_uncompressed_and_mszip_folders() {
 
 #[test]
 fn malformed_and_truncated_cab_inputs_never_panic() {
-    for fixture in ["plain.cab", "multi_folder.cab", "multi_folder_mszip.cab"] {
+    for fixture in [
+        "plain.cab",
+        "multi_folder.cab",
+        "multi_folder_mszip.cab",
+        "lzx.cab",
+        "lzx_e8.cab",
+    ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/cab")
             .join(fixture);
@@ -2516,4 +2522,32 @@ fn supports_multi_cabinet_sets_across_parts() {
     assert_eq!(completed.workspace.files["ones"], vec![1u8; 512]);
     let reversed = [paths[1].clone(), paths[0].clone()];
     assert!(Archive::open_cab_files(&reversed, &arcty_formats::IndexLimits::default()).is_err());
+}
+
+#[test]
+fn malformed_multi_cabinet_parts_never_panic() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let p1 = fs::read(base.join("multi_volume.p1.cab")).unwrap();
+    let p2 = fs::read(base.join("multi_volume.p2.cab")).unwrap();
+    let limits = arcty_formats::IndexLimits::default();
+    for length in 0..p1.len() {
+        let _ = Archive::open_cab_parts(&[p1[..length].to_vec(), p2.clone()], &limits);
+    }
+    for length in 0..p2.len() {
+        let _ = Archive::open_cab_parts(&[p1.clone(), p2[..length].to_vec()], &limits);
+    }
+    for index in 0..p1.len() {
+        for bit in 0..8u8 {
+            let mut mutated = p1.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_cab_parts(&[mutated, p2.clone()], &limits);
+        }
+    }
+    for index in 0..p2.len() {
+        for bit in 0..8u8 {
+            let mut mutated = p2.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_cab_parts(&[p1.clone(), mutated], &limits);
+        }
+    }
 }

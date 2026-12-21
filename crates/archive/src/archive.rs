@@ -586,7 +586,17 @@ impl Archive {
                 ErrorStage::Open,
             )?);
         }
-        adapters::cab::open_cab_multi_spooled(&cabinets, limits, ErrorStage::Open)
+        Self::open_cab_parts(&cabinets, limits)
+    }
+
+    /// Open an in-memory multi-cabinet set in cabinet order. This is the
+    /// byte-slice equivalent of [`Archive::open_cab_files`] for embedders
+    /// that already hold the cabinet parts in memory.
+    pub fn open_cab_parts(
+        cabinets: &[Vec<u8>],
+        limits: &IndexLimits,
+    ) -> Result<Self, ArchiveError> {
+        adapters::cab::open_cab_multi_spooled(cabinets, limits, ErrorStage::Open)
     }
 
     /// Build a session from any repeatable input adapter.

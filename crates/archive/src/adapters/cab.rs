@@ -419,7 +419,9 @@ struct MultiCabinet<'a> {
 }
 
 fn skip_c_string(bytes: &[u8], start: usize, stage: ErrorStage) -> Result<usize, ArchiveError> {
-    bytes[start..]
+    bytes
+        .get(start..)
+        .ok_or_else(|| format_data(stage, "CAB cabinet name offset is out of range".to_owned()))?
         .iter()
         .position(|&byte| byte == 0)
         .map(|offset| start + offset + 1)
@@ -506,6 +508,12 @@ fn parse_multi_cabinet<'a>(
     let mut folders = Vec::with_capacity(folders_count);
     for folder_index in 0..folders_count {
         let entry_pos = pos + folder_index * (8 + cf_folder_reserve);
+        if entry_pos + 8 + cf_folder_reserve > bytes.len() {
+            return Err(format_data(
+                stage,
+                "CAB folder entry is truncated".to_owned(),
+            ));
+        }
         let coff_cab_start = u32_at(bytes, entry_pos)
             .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?
             as usize;
@@ -563,6 +571,12 @@ fn decode_multi_cab_folder(
         let (coff_cab_start, c_cf_data, _) = cabinet.folders[folder_index];
         let mut pos = coff_cab_start;
         for _ in 0..c_cf_data {
+            if pos + 8 > cabinet.bytes.len() {
+                return Err(format_data(
+                    stage,
+                    "CAB data block header is truncated".to_owned(),
+                ));
+            }
             let checksum = u32_at(cabinet.bytes, pos).ok_or_else(|| {
                 format_data(stage, "CAB data block header is truncated".to_owned())
             })?;
@@ -708,6 +722,9 @@ pub(crate) fn open_cab_multi_spooled(
             let cb_file = u32_at(cabinet.bytes, pos)
                 .ok_or_else(|| format_data(stage, "CAB file entry is truncated".to_owned()))?
                 as usize;
+            if pos + 16 > cabinet.bytes.len() {
+                return Err(format_data(stage, "CAB file entry is truncated".to_owned()));
+            }
             let uoff = u32_at(cabinet.bytes, pos + 4).unwrap() as usize;
             let folder_index = u16_at(cabinet.bytes, pos + 8).unwrap() as usize;
             let attribs = u16_at(cabinet.bytes, pos + 14).unwrap();

@@ -6,12 +6,18 @@ use std::path::Path;
 use arcty_codecs::crc32::crc32;
 #[cfg(feature = "deflate")]
 use arcty_codecs::gzip::gunzip_with_info;
-use arcty_formats::{CompressionMethod, EntryKind, IndexLimits};
+use arcty_formats::IndexLimits;
+#[cfg(feature = "deflate")]
+use arcty_formats::{CompressionMethod, EntryKind};
 
-use super::{format_data, name_encoding};
+use super::format_data;
+#[cfg(feature = "deflate")]
+use super::name_encoding;
 use crate::archive::ArchiveFormat;
 use crate::error::{ArchiveError, ErrorStage};
-use crate::normalized::{NormalizedArchive, NormalizedEntry};
+use crate::normalized::NormalizedArchive;
+#[cfg(feature = "deflate")]
+use crate::normalized::NormalizedEntry;
 
 #[cfg(feature = "deflate")]
 pub(super) fn normalize_gzip(
@@ -95,7 +101,7 @@ pub(super) fn is_tar_gz_name(path: &Path) -> bool {
     name.ends_with(".tar.gz") || name.ends_with(".tgz") || name.ends_with(".taz")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "deflate"))]
 mod tests {
     use super::*;
 
@@ -113,9 +119,12 @@ mod tests {
             );
             assert_eq!(default_gzip_name(None), None);
         }
-        assert!(is_tar_gz_name(Path::new("archive.tar.gz")));
-        assert!(is_tar_gz_name(Path::new("archive.TGZ")));
-        assert!(is_tar_gz_name(Path::new("archive.taz")));
-        assert!(!is_tar_gz_name(Path::new("archive.gz")));
+        #[cfg(feature = "deflate")]
+        {
+            assert!(is_tar_gz_name(Path::new("archive.tar.gz")));
+            assert!(is_tar_gz_name(Path::new("archive.TGZ")));
+            assert!(is_tar_gz_name(Path::new("archive.taz")));
+            assert!(!is_tar_gz_name(Path::new("archive.gz")));
+        }
     }
 }

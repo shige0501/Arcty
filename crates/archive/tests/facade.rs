@@ -1,0 +1,335 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use arcty_archive::{
+    Archive, ArchiveError, ArchiveFormat, CompressionMethod, EntryId, EntryKind, ErrorKind,
+    ErrorStage, ExportStatus, ExtractionControl, FileInput, MemoryWorkspace, PathError,
+    PlanErrorKind, PlanOptions, Selection,
+};
+use arcty_codecs::crc32::crc32;
+use arcty_formats::{ArchiveInput, FormatErrorKind};
+
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+struct TestDir {
+    path: PathBuf,
+}
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "arcty-test-{label}-{}-{nanos}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn sample_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/archive-design-examples.zip")
+}
+
+#[test]
+fn probe_list_verify_extract_export_and_close_the_corpus_end_to_end() {
+    let path = sample_path();
+    let bytes = fs::read(&path).unwrap();
+    let probe = Archive::probe_file(&path).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Zip);
+    assert_eq!(probe.entry_count, 5);
+    assert!(probe.warnings.is_empty());
+    assert_eq!(Archive::probe_bytes(&bytes).unwrap(), probe);
+
+    let archive = Archive::open_file(&path).unwrap();
+    let first_page = archive.list(0, 2);
+    assert_eq!(first_page.total, 5);
+    assert_eq!(first_page.offset, 0);
+    assert_eq!(first_page.entries.len(), 2);
+    assert_eq!(first_page.next_offset, Some(2));
+    let first = &first_page.entries[0];
+    assert_eq!(first.id, EntryId(0));
+    assert_eq!(first.name, "archive-design-examples/README.md");
+    assert_eq!(first.method, CompressionMethod::Deflate);
+    assert_eq!(first.kind, EntryKind::File);
+    assert_eq!(first.compressed_size, Some(1138));
+    assert_eq!(first.uncompressed_size, Some(1791));
+    assert_eq!(first.crc32, Some(0x4E7A_3A31));
+    assert!(!first.encrypted);
+    let last_page = archive.list(4, 10);
+    assert_eq!(last_page.entries.len(), 1);
+    assert_eq!(last_page.next_offset, None);
+    assert_eq!(last_page.entries[0].id, EntryId(4));
+    assert!(archive.list(99, 10).entries.is_empty());
+
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    assert_eq!(plan.entries().len(), 5);
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    assert_eq!(report.entries.len(), 5);
+
+    let temp = TestDir::new("end-to-end");
+    let work = temp.path().join("work");
+    let destination = temp.path().join("exported");
+    let result = archive.extract(&plan, &work).unwrap();
+    assert_eq!(result.files().len(), 5);
+    let workspace_root = result.workspace().path().to_path_buf();
+    assert!(workspace_root.starts_with(&work));
+    assert!(workspace_root.is_dir());
+    assert_eq!(
+        fs::read(workspace_root.join("archive-design-examples/overlap.zip")).unwrap().len(),
+        113
+    );
+    assert!(fs::read_to_string(workspace_root.join("archive-design-examples/README.md"))
+        .unwrap()
+        .starts_with("# 解凍ライブラリ設計の検証例"));
+
+    let export = result.export_to(&destination);
+    assert!(export.is_complete());
+    assert_eq!(export.saved_count(), 5);
+    assert!(matches!(export.items[0].status, ExportStatus::Saved));
+    assert_eq!(
+        fs::read(destination.join("archive-design-examples/overlap.zip")).unwrap(),
+        fs::read(workspace_root.join("archive-design-examples/overlap.zip")).unwrap()
+    );
+    // Exporting again is idempotent for this completed result and does not
+    // re-extract or overwrite files.
+    let again = result.export_to(&destination);
+    assert!(again.is_complete());
+    assert_eq!(again.saved_count(), 5);
+
+    drop(result);
+    assert!(!workspace_root.exists(), "closing the result must release its private workspace");
+    assert!(destination.join("archive-design-examples/README.md").is_file());
+}
+
+#[test]
+fn export_refuses_to_overwrite_and_retries_only_unsaved_items_without_reextracting() {
+    let bytes = build_store_zip(&[
+        ("a.txt", b"alpha", None),
+        ("dir/b.txt", b"beta", None),
+    ]);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let temp = TestDir::new("export-retry");
+    let work = temp.path().join("work");
+    let destination = temp.path().join("dest");
+    fs::create_dir_all(destination.join("a.txt")).unwrap();
+    fs::write(destination.join("a.txt").join("keep"), b"keep").unwrap();
+    let result = archive.extract(&plan, &work).unwrap();
+    let workspace_root = result.workspace().path().to_path_buf();
+
+    let first = result.export_to(&destination);
+    assert!(!first.is_complete());
+    assert_eq!(first.saved_count(), 1);
+    assert!(matches!(first.items[0].status, ExportStatus::NotSaved { .. }));
+    assert!(matches!(first.items[1].status, ExportStatus::Saved));
+    assert_eq!(fs::read(destination.join("a.txt/keep")).unwrap(), b"keep");
+    assert_eq!(fs::read(destination.join("dir/b.txt")).unwrap(), b"beta");
+    let source_before = fs::read(workspace_root.join("a.txt")).unwrap();
+    assert_eq!(source_before, b"alpha");
+
+    fs::remove_dir_all(destination.join("a.txt")).unwrap();
+    let second = result.export_to(&destination);
+    assert!(second.is_complete());
+    assert_eq!(second.saved_count(), 2);
+    assert_eq!(fs::read(destination.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(destination.join("dir/b.txt")).unwrap(), b"beta");
+    assert_eq!(fs::read(workspace_root.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(workspace_root, result.workspace().path());
+}
+
+#[test]
+fn export_to_an_unusable_destination_reports_every_item_as_not_saved() {
+    let bytes = build_store_zip(&[("a.txt", b"alpha", None)]);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let temp = TestDir::new("bad-dest");
+    let result = archive.extract(&plan, temp.path().join("work")).unwrap();
+    let destination = temp.path().join("not-a-directory");
+    fs::write(&destination, b"file").unwrap();
+    let report = result.export_to(&destination);
+    assert!(!report.is_complete());
+    assert_eq!(report.saved_count(), 0);
+    assert!(matches!(report.items[0].status, ExportStatus::NotSaved { .. }));
+    assert_eq!(fs::read(&destination).unwrap(), b"file");
+}
+
+#[test]
+fn facade_reports_plan_verify_and_extract_errors_with_stage_and_entry() {
+    let unsafe_zip = build_store_zip(&[("../evil.txt", b"x", None)]);
+    let archive = Archive::open_bytes(unsafe_zip).unwrap();
+    let error = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Plan);
+    assert_eq!(error.entry, Some(EntryId(0)));
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Plan(PlanErrorKind::UnsafePath(PathError::ParentReference))
+    ));
+
+    let corrupted = build_store_zip(&[("a.txt", b"hello", Some(0))]);
+    let archive = Archive::open_bytes(corrupted).unwrap();
+    let plan = archive.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(!report.is_all_verified());
+    assert_eq!(report.mismatches().count(), 1);
+    let temp = TestDir::new("extract-error");
+    let base = temp.path().join("work");
+    let error = archive.extract(&plan, &base).unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Extract);
+    assert_eq!(error.entry, Some(EntryId(0)));
+    assert!(matches!(error.kind, ErrorKind::Extract(_)));
+    assert!(fs::read_dir(&base).unwrap().next().is_none(), "aborted workspace must be removed");
+    assert!(!base.join("a.txt").exists());
+}
+
+#[test]
+fn invalid_archives_report_probe_or_open_stage() {
+    let error = Archive::probe_bytes(b"not an archive").unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Probe);
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Format(FormatErrorKind::InvalidHeader(_))
+    ));
+    let error = Archive::open_bytes(b"not an archive").unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Open);
+    let error = Archive::open_file("/definitely/not/a/real/arcty/archive.zip").unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Open);
+    assert!(matches!(error.kind, ErrorKind::Io(_)));
+}
+
+#[test]
+fn archive_control_can_cancel_and_memory_workspace_is_supported_through_the_facade() {
+    let archive = Archive::open_file(sample_path()).unwrap();
+    let plan = archive
+        .plan(Selection::single(EntryId(4)), &PlanOptions::default())
+        .unwrap();
+    let temp = TestDir::new("facade-cancel");
+    let base = temp.path().join("work");
+    let control = ExtractionControl::for_plan(&plan);
+    control.cancel().unwrap();
+    let error = archive
+        .extract_with_control(&plan, &base, &control)
+        .unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Extract);
+    assert!(matches!(error.kind, ErrorKind::Extract(_)));
+    assert!(fs::read_dir(&base).unwrap().next().is_none());
+
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.files.len(), 1);
+    assert_eq!(completed.workspace.files.len(), 1);
+    assert_eq!(
+        completed.workspace.files["archive-design-examples/overlap.zip"].len(),
+        113
+    );
+    assert!(control.job().is_visible());
+}
+
+#[test]
+fn file_input_is_read_only_range_addressed_and_reports_short_reads() {
+    let temp = TestDir::new("file-input");
+    let path = temp.path().join("bytes.bin");
+    fs::write(&path, b"0123456789").unwrap();
+    let input = FileInput::open(&path).unwrap();
+    assert_eq!(input.len(), 10);
+    let mut buf = [0u8; 4];
+    input.read_exact_at(3, &mut buf).unwrap();
+    assert_eq!(&buf, b"3456");
+    let mut too_big = [0u8; 4];
+    assert!(input.read_exact_at(8, &mut too_big).is_err());
+}
+
+fn build_store_zip(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut central = Vec::new();
+    for (name, data, crc_override) in entries {
+        let name = name.as_bytes();
+        let crc = crc_override.unwrap_or_else(|| crc32(data));
+        let local_offset = bytes.len() as u32;
+        bytes.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        bytes.extend_from_slice(&20u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+        central.extend_from_slice(&local_offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_offset = bytes.len() as u32;
+    let cd_size = central.len() as u32;
+    bytes.extend_from_slice(&central);
+    bytes.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&cd_size.to_le_bytes());
+    bytes.extend_from_slice(&cd_offset.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
+}
+
+#[cfg(not(feature = "deflate"))]
+#[test]
+fn store_only_build_identifies_deflate_entries_as_unsupported() {
+    let archive = Archive::open_file(sample_path()).unwrap();
+    let error = archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Plan);
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Plan(PlanErrorKind::UnsupportedMethod(8))
+    ));
+}
+
+#[allow(dead_code)]
+fn _assert_error_is_send_sync(_: ArchiveError) {}
+

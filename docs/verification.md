@@ -113,7 +113,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace` | 107 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 107 件成功 |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 107 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認） |
@@ -125,9 +126,13 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - ZIP32 単一ディスク・非暗号の Store/Deflate のみ。ZIP64、分割、暗号化、他方式、TAR/GZIP/LZH/7z/RAR は対象外で、明示エラーになる。
 - 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
 - 進捗イベント／スロットリング、セッションの `close` 中 Busy 状態、複数項目にまたがるジョブの Quint モデルは未実装。進捗は `Job::written()` と `Job::phase()` の観測に限る。
+- 予算は宣言 `uncompressed_size` の合計による事前検査、デコーダーの宣言サイズ上限、`Job::record_written` の実出力受領量で運用している。設計 §9 が求める実読取量・実デコード量・一時領域消費の独立会計、時間制限、スキップ走査の計上は未実装。ZIP の直接範囲では別項目を先行デコードしないため出力・デコード量は一致するが、将来の順次／ソリッド形式では拡張が必要。
+- キャンセルは検証・展開中の読み書き境界で有効。確定後の `export_to` は別操作であり、キャンセルトークンを確認しない。CLI の Ctrl-C も保存中はコピーを中断しない。
+- `Job::finish_verification` と `Job::commit` は公開されている。エンジンは検査・クローズ完了後にしか呼ばないが、呼び出し側が公開 API を誤用して未検査のまま確定することを型システム上は禁止していない。安全性の保証は `Archive` / `extract_into` のユースケース経由に限る。
 - `verify` は ZIP の CRC/サイズを全項目持つため `NoIntegrityInformation` / `NotChecked` を返す実経路はまだない（公開結果型としては区別済み）。
 - `FsWorkspace` は新規の 0700 作業ディレクトリ内で、アーカイブ由来のリンクを作らず、既存のシンボリックリンクを拒否する。`export_to` も保存先ルート自体のシンボリックリンクを拒否し、保存先内部の親ディレクトリを一段ずつ作成して既存リンクを拒否し、最終ファイルは `create_new` で作成する。成功キャッシュは正規化した保存先とサイズ・更新時刻を記録し、削除・変更されたファイルは `Saved` と誤報告せず再試行する。ただし同じユーザー権限の別プロセスが作業領域や保存先を能動的に書き換える競合（TOCTOU）まで `openat`/`O_NOFOLLOW` 相当で排除する保証はない。信頼できる親ディレクトリと排他所有が前提。
 - 保存中の一時ファイル掃除に失敗した項目は `Unknown` となり、部分ファイルが残る。再試行時に利用者がそのファイルを削除するまで `NotSaved` になる場合がある。`sync_all` は呼ぶが、電源断・ネットワークファイルシステム上の完全な永続性やクローズ時エラーの回収は保証しない。
 - 作業領域の削除失敗は `Drop` で無視される。次回起動時の回収台帳・ログは未実装。
+- `scripts/verify.sh` は Quint／Lean が未導入の場合に明示エラーで終了する（`ARCTY_ALLOW_MISSING_FORMAL=1` を明示した場合のみスキップ）。WASM ターゲット未導入時のコンパイル確認はスキップする。CI は Rust 1.88.0／stable の Linux・macOS・Windows、fmt、clippy、feature 分離、WASM コンパイル、Quint、Lean を実行する設定だが、GitHub 上の実走は本環境では未確認。
 - 大量のランダム入力による長時間ファジング、Miri、ベンチマーク、モバイル実機検証、外部実装との体系的な差分テストは未実施。ランダム生成テストは決定的な小規模ものに限る。
 - ライセンスは未決。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）の配布条件確認は未実施。

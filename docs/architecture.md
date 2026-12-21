@@ -53,7 +53,7 @@ tests/corpus    … 実データ回帰テスト
 1. `ArchiveIndex` の全項目は、ローカルヘッダーからデータ記述子末尾までが入力内にあり、中央ディレクトリ・EOCD・他の項目の記録領域と重ならない。
 2. デコーダーは出力先のファイルやパスを受け取らない。出力は `&mut [u8]` と `HistoryWindow` だけ。
 3. `ExtractionPlan` は選択済みの通常ファイルだけを含み、全パスが安全で、衝突がなく、宣言サイズ・深さ・パス長・予算の検査を通過している。
-4. `Job` の `Done` かつ `visible == true` は、全項目の復元・サイズ・CRC 検査とワークスペースのクローズが終わった後だけ。`Cancelled` / `Failed` から完成結果は見えない。
+4. 抽出エンジン経由では、`Job` の `Done` かつ `visible == true` は全項目の復元・サイズ・CRC 検査とワークスペースのクローズが終わった後だけ成立し、`Cancelled` / `Failed` から完成結果は見えない。`Job` 自身の公開遷移は書込量と `checked` フラグを管理し、検査・クローズの実行はエンジンが所有する（公開 `Job` API の誤用を型システムで禁止してはいない）。
 5. キャンセル受理と確定は同じ `Job` のロックで直列化される。確定が先ならキャンセルは `TooLate` を返し、成功を取り消さない。キャンセルが先なら確定は失敗する。
 6. 完成結果の外部保存は別操作。保存に失敗しても完成結果と作業領域は残り、再展開せず未保存項目だけ再試行できる。
 
@@ -62,13 +62,13 @@ tests/corpus    … 実データ回帰テスト
 ```rust
 // crates/archive の概略。詳細は rustdoc を正とする。
 let archive = arcty_archive::Archive::open_file("sample.zip")?;
-let page = archive.list(0, 50)?;
+let page = archive.list(0, 50);
 let plan = archive.plan(
-    arcty_extract::Selection::ids(vec![page.entries[0].id]),
-    &arcty_extract::PlanOptions::default(),
+    arcty_archive::Selection::single(page.entries[0].id),
+    &arcty_archive::PlanOptions::default(),
 )?;
 let report = archive.verify(&plan)?;
-let control = arcty_extract::ExtractionControl::new();
+let control = arcty_archive::ExtractionControl::for_plan(&plan);
 let result = archive.extract_with_control(&plan, work_base, &control)?;
 let export = result.export_to(destination);
 ```
@@ -78,7 +78,7 @@ let export = result.export_to(destination);
 - **plan**: `Selection::All` または明示 ID。暗号化・未対応方式・リンク等は黙って除外せず、その項目 ID 付きで失敗する。ディレクトリ項目は全件選択では構造として扱い、明示選択時は通常ファイルでない旨を返す。
 - **verify**: ファイルを書かずに復元する。結果は項目ごとに `Verified` / `Mismatch` / `NoIntegrityInformation` / `NotChecked` を区別する。キャンセルと入出力 I/O 失敗は全体エラー。
 - **extract**: 計画を一度だけ実行する。書き込み前にジョブ予算を加算し、全ファイルの検査とクローズ後にだけ確定する。成功結果は完成した作業領域のハンドル。
-- **export**: 完成結果を再展開せず外部保存先へコピーする。上書きせず、項目ごとに `Saved` / `NotSaved` / `Unknown` を返す。
+- **export**: 完成結果を再展開せず外部保存先へコピーする。保存先ルートや内部親のシンボリックリンクを拒否し、上書きせず、項目ごとに `Saved` / `NotSaved` / `Unknown` を返す。成功キャッシュは対象ファイルの存在・サイズ・更新時刻を再確認する。確定後の別操作なので、展開用のキャンセルトークンは export を中断しない。
 - **close**: 完成結果を破棄すると専用領域を削除する。ジョブ実行中のセッション破棄は未実装（設計上の `Busy` は将来のセッションロック導入時）。
 
 ## 4. マルチプラットフォーム戦略
@@ -117,6 +117,8 @@ let export = result.export_to(destination);
 `verify` は CRC 不一致や不正な圧縮データを項目結果として返す。`extract` は同じ原因を全体エラーとして返し、完成結果を渡さない。
 
 進捗通知は初版ではコールバックを持たず、`Job::written()` と `Job::phase()` で観測可能にしている。次の段階でチャンク境界のイベントとスロットリングを追加する。
+
+予算は現在、計画時の宣言 `uncompressed_size` 合計（`max_file_size` / `max_total_output` / `max_decoded_bytes`）、デコーダーの宣言サイズ上限、`Job::record_written` の実出力受領量で検査する。ZIP の直接範囲では別項目を読み飛ばしてデコードする経路がないため出力量とデコード量が一致するが、実入力読取量・一時領域消費・時間制限を独立に会計する仕組みはまだない。
 
 ## 6. 形式追加のための拡張点
 

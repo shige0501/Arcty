@@ -17,7 +17,7 @@
 
 ## クイックスタート
 
-Rust 1.85 以上（検証は 1.98.0）。通常のテストは外部ツールを必要としない。
+Rust 1.88 以上（MSRV。主検証は 1.98.0）。通常のテストは外部ツールを必要としない。
 
 ```sh
 cargo test --workspace
@@ -35,7 +35,7 @@ cargo run -p arcty-cli -- verify  archive-design-examples.zip --entry 4
 cargo run -p arcty-cli -- extract archive-design-examples.zip --entry 4 --output /tmp/arcty-out
 ```
 
-CLI の詳細は `cargo run -p arcty-cli -- --help`。終了コードは 0=成功、1=検証不一致・処理失敗・保存未完了、2=引数エラー、130=Ctrl-C によるキャンセル。`extract` は OS 一時領域の専用作業ディレクトリに検査済みファイルを作り、指定出力先へ上書きせずコピーする。出力先に既存ファイルがあればその項目は保存せず、他の項目を続けたうえで終了コード 1 を返す。
+CLI の詳細は `cargo run -p arcty-cli -- --help`。終了コードは 0=成功、1=検証不一致・処理失敗・保存未完了、2=引数エラー、130=検証・展開中の Ctrl-C によるキャンセル。`extract` は OS 一時領域の専用作業ディレクトリに検査済みファイルを作り、指定出力先へ上書きせずコピーする。出力先に既存ファイルがあればその項目は保存せず、他の項目を続けたうえで終了コード 1 を返す。
 
 ## ライブラリとして使う
 
@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-別スレッドから `control.cancel()` を呼ぶと、読み書き境界でキャンセルする。確定が先に成功していれば `CancelOutcome::TooLate` を返し、完成結果を取り消さない。`result` を破棄すると専用作業ディレクトリを削除する。完成結果を独自の一時領域やテスト用メモリへ渡す場合は `Workspace` / `OutputFile` を実装し `Archive::extract_into` を使う。
+別スレッドから `control.cancel()` を呼ぶと、検証・展開の読み書き境界でキャンセルする。確定が先に成功していれば `CancelOutcome::TooLate` を返し、完成結果を取り消さない。確定後の `export_to` は完成結果を再展開せずコピーする別操作であり、このキャンセル制御の対象外（CLI の Ctrl-C も保存中はコピーを中断しない）。`result` を破棄すると専用作業ディレクトリを削除する。完成結果を独自の一時領域やテスト用メモリへ渡す場合は `Workspace` / `OutputFile` を実装し `Archive::extract_into` を使う。
 
 ## 設計と依存関係
 
@@ -121,7 +121,7 @@ quint run spec/quint/job.qnt --backend=typescript --seed=42 \
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 107 テスト、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。詳細な対応表、Quint のトレース統計、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 107 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。詳細な対応表、Quint のトレース統計、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint も有限回のシミュレーションと遷移テストであり、網羅的なモデル検査や Rust とのリファインメント証明ではない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 

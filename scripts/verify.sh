@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+ALLOW_MISSING_FORMAL="${ARCTY_ALLOW_MISSING_FORMAL:-0}"
 
 step() {
     printf '\n==> %s\n' "$*"
@@ -66,7 +67,12 @@ if command -v quint >/dev/null 2>&1; then
     fi
     echo "bad control produced the expected safety violation"
 else
-    echo "skipped Quint: quint not installed"
+    if [ "$ALLOW_MISSING_FORMAL" = "1" ]; then
+        echo "skipped Quint: quint not installed (ARCTY_ALLOW_MISSING_FORMAL=1)"
+    else
+        echo "ERROR: quint is required; install Quint 0.35.0 or set ARCTY_ALLOW_MISSING_FORMAL=1" >&2
+        exit 1
+    fi
 fi
 
 if command -v lake >/dev/null 2>&1; then
@@ -79,9 +85,13 @@ if command -v lake >/dev/null 2>&1; then
         echo "Lean axiom audit passed (only propext, Classical.choice, Quot.sound)."
     )
 else
-    echo "skipped Lean: lake not installed"
+    if [ "$ALLOW_MISSING_FORMAL" = "1" ]; then
+        echo "skipped Lean: lake not installed (ARCTY_ALLOW_MISSING_FORMAL=1)"
+    else
+        echo "ERROR: lake is required; install Lean 4.37.1 via elan or set ARCTY_ALLOW_MISSING_FORMAL=1" >&2
+        exit 1
+    fi
 fi
 
 step "Verification complete"
 echo "See docs/verification.md for the scope and the unimplemented proof obligations."
-

@@ -38,6 +38,14 @@ jobs:
       - run: cargo check -p arcty-cli --no-default-features
       - run: cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown
 
+  msrv:
+    name: declared MSRV (Rust 1.88.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: cargo test --workspace
+
   formal-models:
     name: Quint models and Lean reference proofs
     runs-on: ubuntu-latest
@@ -64,10 +72,11 @@ jobs:
           quint run spec/quint/ranges.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
       - name: Quint intentional bad control must fail
         run: |
-          if quint run spec/quint/job_control_bad.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=1 --invariant=safe; then
+          if quint run spec/quint/job_control_bad.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=1 --invariant=safe > /tmp/quint-bad.log 2>&1; then
             echo "bad control unexpectedly satisfied safe"
             exit 1
           fi
+          grep -q "violation" /tmp/quint-bad.log
       - name: Install elan
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
@@ -77,4 +86,3 @@ jobs:
         run: |
           lake build
           lake env lean CheckAxioms.lean
-

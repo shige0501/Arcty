@@ -18,6 +18,7 @@ const FILTER_DELTA: u64 = 0x03;
 const FILTER_ARM: u64 = 0x07;
 const FILTER_X86: u64 = 0x04;
 const FILTER_POWERPC: u64 = 0x05;
+const FILTER_ARMTHUMB: u64 = 0x08;
 const FILTER_SPARC: u64 = 0x09;
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
@@ -205,6 +206,31 @@ fn arm_bcj_decode(data: &mut [u8], now_pos: u32) {
             data[index] = dest as u8;
         }
         index += 4;
+    }
+}
+
+fn armthumb_bcj_decode(data: &mut [u8], now_pos: u32) {
+    if data.len() < 4 {
+        return;
+    }
+    let size = data.len() - 4;
+    let mut index = 0usize;
+    while index <= size {
+        if (data[index + 1] & 0xF8) == 0xF0 && (data[index + 3] & 0xF8) == 0xF8 {
+            let src = ((u32::from(data[index + 1]) & 7) << 19)
+                | (u32::from(data[index]) << 11)
+                | ((u32::from(data[index + 3]) & 7) << 8)
+                | u32::from(data[index + 2]);
+            let src = src << 1;
+            let offset = now_pos.wrapping_add(index as u32).wrapping_add(4);
+            let dest = src.wrapping_sub(offset) >> 1;
+            data[index + 1] = 0xF0 | ((dest >> 19) & 7) as u8;
+            data[index] = (dest >> 11) as u8;
+            data[index + 3] = 0xF8 | ((dest >> 8) & 7) as u8;
+            data[index + 2] = dest as u8;
+            index += 2;
+        }
+        index += 2;
     }
 }
 
@@ -482,7 +508,7 @@ fn decompress_xz_single_to_sink(
         for (filter_id, props) in &filters[..filters.len() - 1] {
             match *filter_id {
                 FILTER_DELTA if props.len() == 1 => {}
-                FILTER_ARM | FILTER_X86 | FILTER_POWERPC | FILTER_SPARC
+                FILTER_ARM | FILTER_ARMTHUMB | FILTER_X86 | FILTER_POWERPC | FILTER_SPARC
                     if props.is_empty() || props.len() == 4 => {}
                 other => return Err(XzError::UnsupportedFilter(other)),
             }
@@ -569,7 +595,7 @@ fn decompress_xz_single_to_sink(
                         decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
                     }
                 }
-                FILTER_ARM | FILTER_X86 | FILTER_POWERPC | FILTER_SPARC => {
+                FILTER_ARM | FILTER_ARMTHUMB | FILTER_X86 | FILTER_POWERPC | FILTER_SPARC => {
                     let now_pos = if props.len() == 4 {
                         u32::from_le_bytes(props.as_slice().try_into().unwrap())
                     } else {
@@ -577,6 +603,7 @@ fn decompress_xz_single_to_sink(
                     };
                     match *filter_id {
                         FILTER_ARM => arm_bcj_decode(&mut decoded, now_pos),
+                        FILTER_ARMTHUMB => armthumb_bcj_decode(&mut decoded, now_pos),
                         FILTER_X86 => x86_bcj_decode(&mut decoded, now_pos),
                         FILTER_POWERPC => powerpc_bcj_decode(&mut decoded, now_pos),
                         FILTER_SPARC => sparc_bcj_decode(&mut decoded, now_pos),

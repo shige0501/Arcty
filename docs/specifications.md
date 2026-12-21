@@ -22,7 +22,7 @@
 | `.zip` | ZIP32 / ZIP64、Store / Deflate | EOCD/ZIP64 EOCD、64bitサイズ・オフセット・件数、extra 0x0001、32/64bitデータ記述子（署名あり／なし）、CRC-32、検査付き範囲 | 暗号化、分割・複数ディスク、Store/Deflate 以外、SFX の先頭ゴミ |
 | `.jar` | ZIP32 / ZIP64 コンテナ | ルートに `META-INF/MANIFEST.MF` がある ZIP を JAR と構造分類。一覧・検査・選択展開は ZIP と同じ | 暗号化、署名検証（署名は単なるエントリとして扱う） |
 | `.apk` | ZIP32 / ZIP64 コンテナ | ルートに `AndroidManifest.xml` がある ZIP を APK と構造分類。APK v2 署名ブロックのような「ローカル記録と中央ディレクトリの間の非重複領域」を許容 | 暗号化、署名検証、バイナリ XML / `resources.arsc` の意味解析、未対応方式 |
-| `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサム | sparse、リンクの復元、複合フィルター |
+| `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサム、GNU sparse（旧 GNU `S`・pax 0.0 / 0.1 / 1.0、穴のゼロ埋め、`max_normalized_bytes` 上限付きメモリ展開） | リンクの復元、複合フィルター、`max_normalized_bytes` を超える sparse の展開 |
 | `.gz` / `.cpio.gz` | GZIP (RFC 1952) | 1 ファイルを 1 論理出力として展開。複数メンバー連結、FEXTRA/FNAME/FCOMMENT/FHCRC、CRC-32/ISIZE 検査。中身が CPIO `newc`/`crc` なら `.cpio.gz` initramfs として CPIO 項目を遅延索引化 | 暗号化・分割・マルチストリームの逐次 API はなし（初期実装は上限付きメモリ展開） |
 | `.tar.gz` / `.tgz` / `.taz` | GZIP + TAR | GZIP を検証展開して TAR として一覧・検査・選択展開 | 同上。TAR の未対応機能も同様 |
 | `.lzh` / `.lha` | LHA ヘッダーレベル 0〜2 | `-lh0-`（無圧縮）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、CRC-16、ディレクトリ・シンボリックリンクの列挙 | ヘッダーレベル 3、`-lh1-`〜`-lh4-`、`-lzs-` 等、分割・SFX |

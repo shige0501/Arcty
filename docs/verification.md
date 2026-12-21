@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（91 件。archive 63、CLI 28）
+### archive / CLI（93 件。archive 65、CLI 28）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -74,13 +74,13 @@
 | 名前・キャンセル | `facade::archive_control_can_cancel_and_memory_workspace_is_supported_through_the_facade`（deflate 有効時）, `cli::legacy_cp932_names_require_explicit_cli_opt_in_and_extract_after_decoding`（`list --legacy windows-31j` を含む） |
 | feature 分離 | `facade::store_only_build_identifies_deflate_entries_as_unsupported`（`--no-default-features` 時） |
 | F01（JAR/APK） | `facade::classifies_and_extracts_jar_and_apk_zip_containers`、`cli::recognizes_and_extracts_jar_and_apk_zip_containers`（署名ブロック模擬ギャップを含む） |
-| F02/F03（TAR/GZIP） | `facade::supports_tar_archives_and_distinguishes_missing_per_entry_integrity`、`facade::supports_single_gzip_with_header_name_and_path_derived_name`、`facade::supports_tar_gz_as_a_composite_archive`、`facade::corrupt_gzip_crc_is_rejected_before_an_archive_is_opened`、`cli::supports_tar_gzip_and_tar_gz_through_the_cli` |
+| F02/F03（TAR/GZIP） | `facade::supports_tar_archives_and_distinguishes_missing_per_entry_integrity`、`facade::tar_gnu_sparse_members_are_listed_expanded_verified_and_extracted`、`facade::tar_gz_sparse_member_expands_through_the_spool_path`、`facade::supports_single_gzip_with_header_name_and_path_derived_name`、`facade::supports_tar_gz_as_a_composite_archive`、`facade::corrupt_gzip_crc_is_rejected_before_an_archive_is_opened`、`cli::supports_tar_gzip_and_tar_gz_through_the_cli` |
 | F04（LHA） | `facade::supports_lha_levels_0_to_2_and_lh0_lh5_lh6_lh7`、`facade::lha_links_directories_and_unsupported_methods_are_explicit`、`cli::supports_lha_levels_and_lh7_through_the_cli` |
 | F05（7z） | `facade::supports_7z_copy_lzma2_and_solid_archives`、`facade::supports_7z_large_lzma2_and_lzma_variants`、`facade::unsupported_7z_filters_encryption_and_split_volumes_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **368 件**（codecs 124、formats 112、extract 41、archive 63、CLI 28）。`--no-default-features` の Store のみビルドでも archive の 55 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **375 件**（codecs 124、formats 117、extract 41、archive 65、CLI 28）。`--no-default-features` の Store のみビルドでも archive の 56 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -160,8 +160,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 368 件成功 |
-| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 368 件成功（2026-12-21、不正 Zstandard 辞書拒否テスト追加後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 375 件成功 |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 375 件成功（2026-12-21、TAR sparse 対応後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認、2026-12-21 再確認） |
@@ -273,14 +273,16 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5/RAR4 の圧縮項目は未対応のまま。GZIP/LZ4/Zstandard/bzip2/Unix compress/legacy LZMA1/XZ の圧縮入力は Read／レンジ読みへ移行したが、legacy LZMA1 と XZ の展開結果は一部メモリ経由が残る。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、複数ホスト・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。
 
-## 8. ラウンド120時点の残課題（完了扱いにしない項目）
+- **TAR GNU sparse（タスク10）**: `crates/formats/src/tar.rs` で旧 GNU `S`（ヘッダー内4件＋拡張ヘッダー）、pax 0.0（`GNU.sparse.offset` / `numbytes` の反復）、pax 0.1（`GNU.sparse.map`）、pax 1.0（データ先頭のブロック境界パディング付きマップ）を解析し、`TarSparseInfo` として正規化する。範囲の重複・逆順・実サイズ超過・格納長不一致・ブロック数不一致・非対応バージョン・切り詰め・非ゼロパディング・メタデータ上限超過は `InvalidSparse` / `LimitExceeded` で拒否する。`TarEntry::expand_sparse` は穴をゼロ埋めして論理内容を返し、アーカイブアダプターは sparse 項目だけを `max_normalized_bytes` 上限付きで追加バッファへ展開して通常の Store エンジンへ渡す（非 sparse 項目は元入力の遅延範囲を維持）。formats の単体テスト5件と facade の抽出・tar.gz 経由テスト2件を追加し、テスト内生成の4形式を独立実装の Python `tarfile` でも照合した。論理サイズが大きく展開結果がメモリに載らない sparse のストリーミングは未実装。
 
-2026-12-21 のラウンド120時点で、`./scripts/verify.sh` は成功し、Rust テスト **368 件**（codecs 124、formats 112、extract 41、archive 63、CLI 28）、Store のみビルドの archive テスト 55 件、MSRV 1.88.0 の 368 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
+## 8. ラウンド121時点の残課題（完了扱いにしない項目）
+
+2026-12-21 のラウンド121時点で、`./scripts/verify.sh` は成功し、Rust テスト **375 件**（codecs 124、formats 117、extract 41、archive 65、CLI 28）、Store のみビルドの archive テスト 56 件、MSRV 1.88.0 の 375 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
 
 - **タスク1**: RAR5 圧縮方式 1〜5、RAR4 圧縮方式（0x31〜0x35）は未実装。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ の圧縮入力は Read／レンジ読みへ移行したが、legacy LZMA1・XZ の出力側は一部メモリ経由が残る。LHA / 7z は開く段階でフォルダーを復号する。
 - **タスク3**: 単一ブロック／単一巨大 DEFLATE 項目や、履歴を共有する単一 Zstandard フレーム内ブロックはチャンク並列化していない。並列化は独立 ZIP 項目、XZ ブロック、LZ4 独立ブロック、Zstandard 連結フレーム、CAB 複数フォルダーに限られる。
 - **タスク4**: 明示的な SIMD 実装は未着手（DEFLATE / LZ4 はチャンクコピー最適化のみ）。
 - **タスク6**: ベンチマークは単一ホスト（Darwin arm64）の合成データによる複数回スモークまで。複数ホスト・実ストレージ別・長時間統計は未整備。
 - **タスク9**: CAB の LZX / Quantum / 複数キャビネット、Zstandard の単一フレーム内ブロック並列、raw content dictionary は未対応。Zstandard 辞書は標準辞書形式のみ。
-- **タスク10**: 7z の BCJ2 等の複数入出力コーダー、TAR sparse、RAR4 圧縮、LHA レベル3 / lh1〜lh4 / lzs、ZIP の Deflate64 等は未実装。
+- **タスク10**: 7z の BCJ2 等の複数入出力コーダー、RAR4 圧縮、LHA レベル3 / lh1〜lh4 / lzs、ZIP の Deflate64 等は未実装。TAR sparse は旧 GNU `S`（拡張ヘッダー含む）と pax 0.0 / 0.1 / 1.0 を実装し、`TarEntry::expand_sparse` とアーカイブアダプターでゼロ穴を展開する。ただし展開結果は `max_normalized_bytes` 上限付きでメモリに保持するため、巨大な sparse ファイルの逐次ストリーミングは未実装。
 - **タスク11・12**: 製品 Rust の Charon/Aeneas 対応証明、D05/Z01/P01 の形式証明、Quint Connect、モバイル FFI、実機検証、長時間ファジング、Miri、体系的な外部差分テスト、複数ホストでの性能検証、依存ライセンス条件の最終確認は未達。Lean の 49 定理と Quint/Apalache の結果は参照モデル／有限モデルに対するものであり、製品 Rust の実装との対応証明ではない。

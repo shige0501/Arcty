@@ -5,23 +5,34 @@ use std::sync::Arc;
 
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
-    EntryId, EntryKind, IndexLimits, TarArchive, TarError, TarLimits, UnicodePathState,
+    EntryId, EntryKind, IndexLimits, InputError, TarArchive, TarError, TarLimits, UnicodePathState,
 };
 
 use super::name_encoding;
 use crate::error::{ArchiveError, ErrorStage};
 use crate::normalized::{NormalizedArchive, NormalizedEntry, NormalizedParts};
 
-fn normalized_tar_entries(tar: &TarArchive, bytes: &[u8]) -> Vec<NormalizedEntry> {
+fn normalized_tar_entries(
+    tar: &TarArchive,
+    bytes: &[u8],
+    stage: ErrorStage,
+) -> Result<Vec<NormalizedEntry>, ArchiveError> {
     tar.entries()
         .iter()
         .map(|entry| {
             let data = if entry.kind == EntryKind::File {
-                entry.data(bytes).unwrap_or(&[]).to_vec()
+                let stored = entry.data(bytes).unwrap_or(&[]);
+                if entry.is_sparse() {
+                    entry
+                        .expand_sparse(stored)
+                        .map_err(|error| format_tar(stage, error))?
+                } else {
+                    stored.to_vec()
+                }
             } else {
                 Vec::new()
             };
-            NormalizedEntry {
+            Ok(NormalizedEntry {
                 raw_name: entry.raw_name.clone(),
                 name_encoding: name_encoding(&entry.raw_name),
                 kind: entry.kind,
@@ -30,9 +41,65 @@ fn normalized_tar_entries(tar: &TarArchive, bytes: &[u8]) -> Vec<NormalizedEntry
                 crc32: None,
                 declared_size: Some(entry.size),
                 data: Some(data),
-            }
+            })
         })
         .collect()
+}
+
+/// Input adapter that appends expanded sparse payloads after the original
+/// archive. Non-sparse entries keep their original lazy ranges; sparse entries
+/// point into `extra`.
+struct AppendedInput {
+    base: Arc<dyn ArchiveInput>,
+    base_len: u64,
+    extra: Vec<u8>,
+}
+
+impl std::fmt::Debug for AppendedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppendedInput")
+            .field("base_len", &self.base_len)
+            .field("extra_len", &self.extra.len())
+            .finish()
+    }
+}
+
+impl ArchiveInput for AppendedInput {
+    fn len(&self) -> u64 {
+        self.base_len.saturating_add(self.extra.len() as u64)
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), InputError> {
+        let mut done = 0usize;
+        let mut current = offset;
+        while done < buf.len() {
+            let remaining = &mut buf[done..];
+            if current >= self.base_len {
+                let start = usize::try_from(current - self.base_len).map_err(|_| InputError {
+                    offset: current,
+                    message: "offset does not fit the platform address space".to_owned(),
+                })?;
+                let end = start.checked_add(remaining.len()).ok_or(InputError {
+                    offset: current,
+                    message: "read range overflows".to_owned(),
+                })?;
+                let source = self.extra.get(start..end).ok_or(InputError {
+                    offset: current,
+                    message: "short read from expanded TAR sparse data".to_owned(),
+                })?;
+                remaining.copy_from_slice(source);
+                done = buf.len();
+            } else {
+                let available = self.base_len - current;
+                let take = usize::try_from(available.min(remaining.len() as u64))
+                    .unwrap_or(remaining.len());
+                self.base.read_exact_at(current, &mut remaining[..take])?;
+                done += take;
+                current += take as u64;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn is_tar_name(path: &Path) -> bool {
@@ -63,11 +130,64 @@ pub(crate) fn open_tar_direct(
 ) -> Result<NormalizedParts, ArchiveError> {
     let tar = TarArchive::parse_input(&*original_input, &tar_limits(limits))
         .map_err(|error| format_tar(stage, error))?;
+    build_lazy_parts(&tar, original_input, limits, stage)
+}
+
+/// Build lazy TAR entries. Non-sparse members keep checked ranges into the
+/// original input. GNU sparse members are expanded into an appended in-memory
+/// region bounded by `max_normalized_bytes` so the common extraction engine
+/// sees their logical content and size.
+fn build_lazy_parts(
+    tar: &TarArchive,
+    original_input: Arc<dyn ArchiveInput>,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<NormalizedParts, ArchiveError> {
+    let base_len = original_input.len();
+    let mut extra: Vec<u8> = Vec::new();
     let mut entries = Vec::with_capacity(tar.entries().len());
     for (index, entry) in tar.entries().iter().enumerate() {
-        let len = entry.data_range.end.saturating_sub(entry.data_range.start) as u64;
-        let data_range = ByteRange::new(entry.data_range.start as u64, len)
-            .ok_or_else(|| super::format_data(stage, "TAR data range overflows".to_owned()))?;
+        let (data_range, compressed_size, uncompressed_size, decoded) = if entry.is_sparse()
+            && entry.kind == EntryKind::File
+        {
+            let stored_len = usize::try_from(entry.stored_size()).map_err(|_| {
+                super::format_data(stage, "TAR sparse data is too large".to_owned())
+            })?;
+            let mut stored = vec![0u8; stored_len];
+            original_input
+                .read_exact_at(entry.data_range.start as u64, &mut stored)
+                .map_err(|error| super::format_io(stage, error.offset, error.message))?;
+            let expanded = entry
+                .expand_sparse(&stored)
+                .map_err(|error| format_tar(stage, error))?;
+            let projected = (extra.len() as u64)
+                .checked_add(expanded.len() as u64)
+                .filter(|&total| total <= limits.max_normalized_bytes)
+                .ok_or_else(|| {
+                    super::format_limit(stage, "normalized_bytes", limits.max_normalized_bytes)
+                })?;
+            debug_assert!(projected <= limits.max_normalized_bytes);
+            extra.try_reserve(expanded.len()).map_err(|_| {
+                super::format_data(
+                    stage,
+                    "could not reserve expanded TAR sparse data".to_owned(),
+                )
+            })?;
+            let start = base_len.checked_add(extra.len() as u64).ok_or_else(|| {
+                super::format_data(stage, "TAR sparse range overflows".to_owned())
+            })?;
+            let length = expanded.len() as u64;
+            extra.extend_from_slice(&expanded);
+            let range = ByteRange::new(start, length).ok_or_else(|| {
+                super::format_data(stage, "TAR sparse range overflows".to_owned())
+            })?;
+            (range, entry.stored_size(), entry.size, true)
+        } else {
+            let len = entry.data_range.end.saturating_sub(entry.data_range.start) as u64;
+            let range = ByteRange::new(entry.data_range.start as u64, len)
+                .ok_or_else(|| super::format_data(stage, "TAR data range overflows".to_owned()))?;
+            (range, entry.size, entry.size, false)
+        };
         entries.push(ArchiveEntry {
             id: EntryId(index as u32),
             raw_name: entry.raw_name.clone(),
@@ -76,21 +196,30 @@ pub(crate) fn open_tar_direct(
             method: CompressionMethod::Store,
             flags: 0,
             crc32: 0,
-            compressed_size: entry.size,
-            uncompressed_size: entry.size,
+            compressed_size,
+            uncompressed_size,
             local_header_offset: entry.header_offset as u64,
             data_range,
             descriptor_kind: DescriptorKind::None,
             kind: entry.kind,
             external_attributes: entry.mode,
             version_made_by: 0,
-            decoded: false,
+            decoded,
             has_integrity: false,
             zip64: false,
         });
     }
+    let input: Arc<dyn ArchiveInput> = if extra.is_empty() {
+        original_input
+    } else {
+        Arc::new(AppendedInput {
+            base: original_input,
+            base_len,
+            extra,
+        })
+    };
     Ok(NormalizedParts {
-        input: original_input,
+        input,
         index: ArchiveIndex::from_normalized_entries(entries),
         warnings: Vec::new(),
     })
@@ -108,38 +237,7 @@ pub(crate) fn normalize_tar_lazy_if_valid(
     let Ok(tar) = TarArchive::parse(bytes, &tar_limits(limits)) else {
         return Ok(None);
     };
-    let mut entries = Vec::with_capacity(tar.entries().len());
-    for (index, entry) in tar.entries().iter().enumerate() {
-        let len = entry.data_range.end.saturating_sub(entry.data_range.start) as u64;
-        let data_range = ByteRange::new(entry.data_range.start as u64, len)
-            .ok_or_else(|| super::format_data(stage, "TAR data range overflows".to_owned()))?;
-        let id = EntryId(index as u32);
-        entries.push(ArchiveEntry {
-            id,
-            raw_name: entry.raw_name.clone(),
-            name_encoding: name_encoding(&entry.raw_name),
-            unicode_path: UnicodePathState::Absent,
-            method: CompressionMethod::Store,
-            flags: 0,
-            crc32: 0,
-            compressed_size: entry.size,
-            uncompressed_size: entry.size,
-            local_header_offset: entry.header_offset as u64,
-            data_range,
-            descriptor_kind: DescriptorKind::None,
-            kind: entry.kind,
-            external_attributes: entry.mode,
-            version_made_by: 0,
-            decoded: false,
-            has_integrity: false,
-            zip64: false,
-        });
-    }
-    Ok(Some(NormalizedParts {
-        input: original_input,
-        index: ArchiveIndex::from_normalized_entries(entries),
-        warnings: Vec::new(),
-    }))
+    build_lazy_parts(&tar, original_input, limits, stage).map(Some)
 }
 
 pub(super) fn normalize_tar(
@@ -150,7 +248,7 @@ pub(super) fn normalize_tar(
     let tar =
         TarArchive::parse(bytes, &tar_limits(limits)).map_err(|error| format_tar(stage, error))?;
     Ok(NormalizedArchive {
-        entries: normalized_tar_entries(&tar, bytes),
+        entries: normalized_tar_entries(&tar, bytes, stage)?,
         warnings: Vec::new(),
     })
 }

@@ -31,6 +31,139 @@ fn base_header(name: &[u8], typeflag: u8, size: u64) -> [u8; BLOCK] {
     header
 }
 
+fn gnu_sparse_header(
+    name: &[u8],
+    stored_size: u64,
+    extents: &[(u64, u64)],
+    real_size: u64,
+    extended: bool,
+) -> [u8; BLOCK] {
+    let mut header = base_header(name, b'S', stored_size);
+    header[257..265].copy_from_slice(b"ustar  \0");
+    for (index, &(offset, length)) in extents.iter().take(4).enumerate() {
+        let base = 386 + index * 24;
+        put(&mut header[base..base + 12], &octal_field(offset, 12));
+        put(&mut header[base + 12..base + 24], &octal_field(length, 12));
+    }
+    header[482] = u8::from(extended);
+    put(&mut header[483..495], &octal_field(real_size, 12));
+    finish(header, false)
+}
+
+fn gnu_sparse_extension(extents: &[(u64, u64)], more: bool) -> [u8; BLOCK] {
+    let mut block = [0u8; BLOCK];
+    for (index, &(offset, length)) in extents.iter().take(21).enumerate() {
+        let base = index * 24;
+        put(&mut block[base..base + 12], &octal_field(offset, 12));
+        put(&mut block[base + 12..base + 24], &octal_field(length, 12));
+    }
+    block[504] = u8::from(more);
+    block
+}
+
+fn append_sparse_data(out: &mut Vec<u8>, stored: &[u8]) {
+    out.extend_from_slice(stored);
+    let padding = (BLOCK - stored.len() % BLOCK) % BLOCK;
+    out.extend(std::iter::repeat_n(0u8, padding));
+}
+
+fn expected_sparse(size: usize, extents: &[(u64, u64)], chunks: &[&[u8]]) -> Vec<u8> {
+    let mut output = vec![0u8; size];
+    for (&(offset, _), chunk) in extents.iter().zip(chunks.iter()) {
+        let start = offset as usize;
+        output[start..start + chunk.len()].copy_from_slice(chunk);
+    }
+    output
+}
+
+fn append_pax_sparse_00(
+    out: &mut Vec<u8>,
+    name: &[u8],
+    real_size: u64,
+    extents: &[(u64, u64)],
+    stored: &[u8],
+) {
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.name", name));
+    records.extend_from_slice(&pax_record(
+        b"GNU.sparse.size",
+        real_size.to_string().as_bytes(),
+    ));
+    records.extend_from_slice(&pax_record(
+        b"GNU.sparse.numblocks",
+        extents.len().to_string().as_bytes(),
+    ));
+    for &(offset, length) in extents {
+        records.extend_from_slice(&pax_record(
+            b"GNU.sparse.offset",
+            offset.to_string().as_bytes(),
+        ));
+        records.extend_from_slice(&pax_record(
+            b"GNU.sparse.numbytes",
+            length.to_string().as_bytes(),
+        ));
+    }
+    append_pax(out, b'x', &records);
+    let header = header(b"1/GNUSparseFile.1/placeholder", b'0', stored.len() as u64);
+    append_raw(out, &header, stored);
+}
+
+fn append_pax_sparse_01(
+    out: &mut Vec<u8>,
+    name: &[u8],
+    real_size: u64,
+    extents: &[(u64, u64)],
+    stored: &[u8],
+) {
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.name", name));
+    records.extend_from_slice(&pax_record(
+        b"GNU.sparse.size",
+        real_size.to_string().as_bytes(),
+    ));
+    records.extend_from_slice(&pax_record(
+        b"GNU.sparse.numblocks",
+        extents.len().to_string().as_bytes(),
+    ));
+    let map = extents
+        .iter()
+        .flat_map(|&(offset, length)| [offset.to_string(), length.to_string()])
+        .collect::<Vec<_>>()
+        .join(",");
+    records.extend_from_slice(&pax_record(b"GNU.sparse.map", map.as_bytes()));
+    append_pax(out, b'x', &records);
+    let header = header(b"1/GNUSparseFile.1/placeholder", b'0', stored.len() as u64);
+    append_raw(out, &header, stored);
+}
+
+fn append_pax_sparse_10(
+    out: &mut Vec<u8>,
+    name: &[u8],
+    real_size: u64,
+    extents: &[(u64, u64)],
+    stored: &[u8],
+) {
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.name", name));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.major", b"1"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.minor", b"0"));
+    records.extend_from_slice(&pax_record(
+        b"GNU.sparse.realsize",
+        real_size.to_string().as_bytes(),
+    ));
+    append_pax(out, b'x', &records);
+    let mut map = format!("{}\n", extents.len()).into_bytes();
+    for &(offset, length) in extents {
+        map.extend_from_slice(format!("{offset}\n{length}\n").as_bytes());
+    }
+    let map_padding = (BLOCK - map.len() % BLOCK) % BLOCK;
+    map.extend(std::iter::repeat_n(0u8, map_padding));
+    let mut payload = map;
+    payload.extend_from_slice(stored);
+    let header = header(b"1/GNUSparseFile.1/placeholder", b'0', payload.len() as u64);
+    append_raw(out, &header, &payload);
+}
+
 fn set_checksum(header: &mut [u8; BLOCK], signed: bool) {
     let mut unsigned = 0u32;
     let mut signed_sum = 0i64;
@@ -791,7 +924,7 @@ fn classifies_regular_directories_symlinks_hardlinks_and_special_nodes() {
         (b"char-device".as_slice(), EntryKind::Special, b'3'),
         (b"block-device".as_slice(), EntryKind::Special, b'4'),
         (b"weird-unknown".as_slice(), EntryKind::Special, b'Z'),
-        (b"sparse".as_slice(), EntryKind::Special, b'S'),
+        (b"sparse".as_slice(), EntryKind::File, b'S'),
     ];
     for (index, (name, kind, typeflag)) in expected.into_iter().enumerate() {
         let entry = archive.entry(index).unwrap();
@@ -1119,4 +1252,305 @@ fn parses_gnu_base256_size_and_rejects_negative_values() {
     append_raw(&mut bytes, &negative, b"");
     append_end(&mut bytes);
     assert!(parse(&bytes).is_err());
+}
+
+#[test]
+fn old_gnu_sparse_extents_in_header_and_extension_blocks_expand_with_zero_holes() {
+    let extents = [(0u64, 3u64), (100, 2), (4096, 4), (8192, 1), (9000, 2)];
+    let chunks: [&[u8]; 5] = [b"abc", b"de", b"WXYZ", b"!", b"??"];
+    let stored = chunks.concat();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&gnu_sparse_header(
+        b"old-sparse.bin",
+        12,
+        &extents[..4],
+        10_000,
+        true,
+    ));
+    bytes.extend_from_slice(&gnu_sparse_extension(&extents[4..], false));
+    append_sparse_data(&mut bytes, &stored);
+    append_end(&mut bytes);
+
+    let archive = parse(&bytes).unwrap();
+    assert_eq!(archive.len(), 1);
+    let entry = archive.entry(0).unwrap();
+    assert_eq!(entry.raw_name, b"old-sparse.bin");
+    assert_eq!(entry.kind, EntryKind::File);
+    assert_eq!(entry.typeflag, b'S');
+    assert_eq!(entry.size, 10_000);
+    assert!(entry.is_sparse());
+    assert_eq!(entry.stored_size(), 12);
+    assert_eq!(entry.data_range.len(), 12);
+    assert_eq!(entry.data(&bytes).unwrap(), stored.as_slice());
+    let sparse = entry.sparse.as_ref().unwrap();
+    assert_eq!(
+        sparse.extents,
+        extents
+            .iter()
+            .map(|&(offset, length)| arcty_formats::tar::TarSparseExtent { offset, length })
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        entry.expand_sparse(entry.data(&bytes).unwrap()).unwrap(),
+        expected_sparse(10_000, &extents_as_pairs(), &chunks)
+    );
+    // Expansion is bounded by the exact condensed data length.
+    assert!(matches!(
+        entry.expand_sparse(&stored[..11]),
+        Err(TarError::InvalidSparse { .. })
+    ));
+    assert!(matches!(
+        entry.expand_sparse(&[stored.as_slice(), b"x"].concat()),
+        Err(TarError::InvalidSparse { .. })
+    ));
+}
+
+fn extents_as_pairs() -> Vec<(u64, u64)> {
+    vec![(0, 3), (100, 2), (4096, 4), (8192, 1), (9000, 2)]
+}
+
+#[test]
+fn old_gnu_sparse_multiple_extension_blocks_and_empty_sparse_file() {
+    let mut extents = Vec::new();
+    for index in 0..30u64 {
+        extents.push((index * 1000, 1));
+    }
+    let chunks: [&[u8]; 30] = [b"x".as_slice(); 30];
+    let stored = chunks.concat();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&gnu_sparse_header(
+        b"many.bin",
+        30,
+        &extents[..4],
+        30_000,
+        true,
+    ));
+    bytes.extend_from_slice(&gnu_sparse_extension(&extents[4..25], true));
+    bytes.extend_from_slice(&gnu_sparse_extension(&extents[25..], false));
+    append_sparse_data(&mut bytes, &stored);
+    // An empty old GNU sparse file with no extents is a valid regular file.
+    bytes.extend_from_slice(&gnu_sparse_header(b"empty-sparse.bin", 0, &[], 0, false));
+    append_sparse_data(&mut bytes, b"");
+    append_end(&mut bytes);
+
+    let archive = parse(&bytes).unwrap();
+    assert_eq!(archive.len(), 2);
+    let entry = archive.entry(0).unwrap();
+    assert_eq!(entry.sparse.as_ref().unwrap().extents.len(), 30);
+    assert_eq!(entry.size, 30_000);
+    let expanded = entry.expand_sparse(entry.data(&bytes).unwrap()).unwrap();
+    assert_eq!(expanded.len(), 30_000);
+    for (index, chunk) in chunks.iter().enumerate() {
+        assert_eq!(expanded[index * 1000], chunk[0]);
+        assert_eq!(expanded[index * 1000 + 1], 0);
+    }
+    let empty = archive.entry(1).unwrap();
+    assert_eq!(empty.kind, EntryKind::File);
+    assert_eq!(empty.size, 0);
+    assert_eq!(empty.expand_sparse(b"").unwrap(), Vec::<u8>::new());
+}
+
+#[test]
+fn pax_sparse_00_and_01_apply_sparse_name_and_expand() {
+    let extents = [(10u64, 4u64), (200, 3), (5000, 5)];
+    let chunks: [&[u8]; 3] = [b"AAAA", b"BBB", b"CCCCC"];
+    let stored = chunks.concat();
+
+    let mut bytes = Vec::new();
+    append_pax_sparse_00(&mut bytes, b"dir/sparse-00.bin", 6000, &extents, &stored);
+    append_pax_sparse_01(&mut bytes, b"dir/sparse-01.bin", 6000, &extents, &stored);
+    append_end(&mut bytes);
+
+    let archive = parse(&bytes).unwrap();
+    assert_eq!(archive.len(), 2);
+    for (index, name) in [b"dir/sparse-00.bin".as_slice(), b"dir/sparse-01.bin"]
+        .iter()
+        .enumerate()
+    {
+        let entry = archive.entry(index).unwrap();
+        assert_eq!(&entry.raw_name, name);
+        assert_eq!(entry.kind, EntryKind::File);
+        assert_eq!(entry.size, 6000);
+        assert!(entry.is_sparse());
+        assert_eq!(entry.stored_size(), stored.len() as u64);
+        assert_eq!(entry.data(&bytes).unwrap(), stored.as_slice());
+        assert_eq!(entry.sparse.as_ref().unwrap().extents.len(), 3);
+        assert_eq!(
+            entry.expand_sparse(entry.data(&bytes).unwrap()).unwrap(),
+            expected_sparse(6000, &extents, &chunks)
+        );
+    }
+}
+
+#[test]
+fn pax_sparse_10_reads_in_band_map_and_skips_it_from_data_range() {
+    let extents = [(0u64, 2u64), (1024, 5), (100_000, 1)];
+    let chunks: [&[u8]; 3] = [b"hi", b"12345", b"Z"];
+    let stored = chunks.concat();
+    let mut bytes = Vec::new();
+    append_pax_sparse_10(
+        &mut bytes,
+        b"nested/sparse-10.bin",
+        200_000,
+        &extents,
+        &stored,
+    );
+    // A second all-hole sparse file whose map contains only the count.
+    append_pax_sparse_10(&mut bytes, b"holes.bin", 4096, &[], b"");
+    append_end(&mut bytes);
+
+    let archive = parse(&bytes).unwrap();
+    assert_eq!(archive.len(), 2);
+    let entry = archive.entry(0).unwrap();
+    assert_eq!(entry.raw_name, b"nested/sparse-10.bin");
+    assert_eq!(entry.kind, EntryKind::File);
+    assert_eq!(entry.size, 200_000);
+    assert!(entry.is_sparse());
+    assert_eq!(entry.stored_size(), stored.len() as u64);
+    // The in-band map is not part of the stored payload range.
+    assert_eq!(entry.data(&bytes).unwrap(), stored.as_slice());
+    assert_eq!(
+        entry.expand_sparse(entry.data(&bytes).unwrap()).unwrap(),
+        expected_sparse(200_000, &extents, &chunks)
+    );
+    let holes = archive.entry(1).unwrap();
+    assert_eq!(holes.size, 4096);
+    assert!(holes.sparse.as_ref().unwrap().extents.is_empty());
+    assert_eq!(holes.stored_size(), 0);
+    assert_eq!(holes.expand_sparse(b"").unwrap(), vec![0u8; 4096]);
+}
+
+#[test]
+fn malformed_sparse_headers_are_rejected_without_panicking() {
+    // Stored extent sizes do not match the condensed header size.
+    let mut mismatch = Vec::new();
+    mismatch.extend_from_slice(&gnu_sparse_header(b"bad", 5, &[(0, 4)], 100, false));
+    append_sparse_data(&mut mismatch, b"abcd");
+    assert!(matches!(
+        parse(&mismatch),
+        Err(TarError::InvalidSparse { .. })
+    ));
+
+    // Overlapping and out-of-order extents.
+    let mut overlap = Vec::new();
+    overlap.extend_from_slice(&gnu_sparse_header(
+        b"bad",
+        8,
+        &[(10, 5), (12, 3)],
+        100,
+        false,
+    ));
+    append_sparse_data(&mut overlap, b"abcdefgh");
+    assert!(matches!(
+        parse(&overlap),
+        Err(TarError::InvalidSparse { .. })
+    ));
+
+    // Extent extending past the real size.
+    let mut beyond = Vec::new();
+    beyond.extend_from_slice(&gnu_sparse_header(b"bad", 10, &[(0, 10)], 5, false));
+    append_sparse_data(&mut beyond, b"0123456789");
+    assert!(matches!(
+        parse(&beyond),
+        Err(TarError::InvalidSparse { .. })
+    ));
+
+    // Extension flag set but no extension block follows.
+    let mut truncated_extension = Vec::new();
+    truncated_extension.extend_from_slice(&gnu_sparse_header(b"bad", 1, &[(0, 1)], 10, true));
+    assert!(matches!(
+        parse(&truncated_extension),
+        Err(TarError::TruncatedHeader { .. })
+    ));
+
+    // Odd map value count.
+    let mut odd_map = Vec::new();
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.size", b"10"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.map", b"0,3,4"));
+    append_pax(&mut odd_map, b'x', &records);
+    append_entry(&mut odd_map, b"placeholder", b'0', b"abc");
+    assert!(matches!(parse(&odd_map), Err(TarError::InvalidPax { .. })));
+
+    // Block count mismatch.
+    let mut bad_count = Vec::new();
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.size", b"10"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.numblocks", b"2"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.map", b"0,3"));
+    append_pax(&mut bad_count, b'x', &records);
+    append_entry(&mut bad_count, b"placeholder", b'0', b"abc");
+    assert!(matches!(
+        parse(&bad_count),
+        Err(TarError::InvalidSparse { .. })
+    ));
+
+    // Unsupported pax sparse version.
+    let mut bad_version = Vec::new();
+    let mut records = Vec::new();
+    records.extend_from_slice(&[]);
+    records.extend_from_slice(&pax_record(b"GNU.sparse.major", b"2"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.minor", b"0"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.realsize", b"10"));
+    append_pax(&mut bad_version, b'x', &records);
+    append_entry(&mut bad_version, b"placeholder", b'0', b"");
+    assert!(matches!(
+        parse(&bad_version),
+        Err(TarError::InvalidSparse { .. })
+    ));
+
+    // Truncated in-band map (declared two entries, only one present).
+    let mut truncated_map = Vec::new();
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.major", b"1"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.minor", b"0"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.realsize", b"100"));
+    append_pax(&mut truncated_map, b'x', &records);
+    let mut payload = b"2\n0\n3\n".to_vec();
+    payload.resize(BLOCK, 0);
+    let map_header = header(b"placeholder", b'0', payload.len() as u64);
+    append_raw(&mut truncated_map, &map_header, &payload);
+    assert!(matches!(
+        parse(&truncated_map),
+        Err(TarError::InvalidSparse { .. })
+    ));
+
+    // Non-zero padding after the in-band map.
+    let mut bad_padding = Vec::new();
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.major", b"1"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.minor", b"0"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.realsize", b"3"));
+    append_pax(&mut bad_padding, b'x', &records);
+    let mut payload = b"1\n0\n3\n".to_vec();
+    payload.resize(BLOCK, b'!');
+    let map_header = header(b"placeholder", b'0', payload.len() as u64);
+    append_raw(&mut bad_padding, &map_header, &payload);
+    assert!(matches!(
+        parse(&bad_padding),
+        Err(TarError::InvalidSparse { .. })
+    ));
+
+    // In-band map exceeding the metadata budget.
+    let mut limited = Vec::new();
+    let mut records = Vec::new();
+    records.extend_from_slice(&pax_record(b"GNU.sparse.major", b"1"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.minor", b"0"));
+    records.extend_from_slice(&pax_record(b"GNU.sparse.realsize", b"0"));
+    append_pax(&mut limited, b'x', &records);
+    let mut payload = b"0\n".to_vec();
+    payload.resize(BLOCK, 0);
+    let map_header = header(b"placeholder", b'0', payload.len() as u64);
+    append_raw(&mut limited, &map_header, &payload);
+    let limits = TarLimits {
+        max_metadata_bytes: 200,
+        ..TarLimits::default()
+    };
+    assert!(matches!(
+        TarArchive::parse(&limited, &limits),
+        Err(TarError::LimitExceeded {
+            resource: TarResource::MetadataBytes,
+            ..
+        })
+    ));
 }

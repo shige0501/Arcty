@@ -503,6 +503,124 @@ fn assert_eq_no_integrity(entries: &[arcty_archive::EntryVerification]) {
         .all(|entry| entry.outcome == VerificationOutcome::NoIntegrityInformation));
 }
 
+/// Old GNU sparse header with four inline extents, followed by a normal TAR
+/// member so the lazy and expanded ranges share one input adapter.
+fn build_old_gnu_sparse_tar(real_size: u64, extents: &[(u64, u64)], stored: &[u8]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    let mut header = [0u8; 512];
+    header[..10].copy_from_slice(b"sparse.bin");
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    header[124..136].copy_from_slice(format!("{:011o}\0", stored.len()).as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[156] = b'S';
+    header[257..265].copy_from_slice(b"ustar  \0");
+    for (index, &(offset, length)) in extents.iter().take(4).enumerate() {
+        let base = 386 + index * 24;
+        header[base..base + 12].copy_from_slice(format!("{offset:011o}\0").as_bytes());
+        header[base + 12..base + 24].copy_from_slice(format!("{length:011o}\0").as_bytes());
+    }
+    header[483..495].copy_from_slice(format!("{real_size:011o}\0").as_bytes());
+    header[148..156].fill(b' ');
+    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+    tar.extend_from_slice(&header);
+    tar.extend_from_slice(stored);
+    let padding = (512 - stored.len() % 512) % 512;
+    tar.extend(std::iter::repeat_n(0u8, padding));
+    let mut tail = build_tar(&[("tail.txt", b"tail")]);
+    tail.truncate(tail.len() - 1024);
+    tar.extend_from_slice(&tail);
+    tar.extend(std::iter::repeat_n(0u8, 1024));
+    tar
+}
+
+#[test]
+fn tar_gnu_sparse_members_are_listed_expanded_verified_and_extracted() {
+    let real_size = 5000u64;
+    let extents = [(0u64, 3u64), (100, 2), (4096, 4)];
+    let chunks: [&[u8]; 3] = [b"abc", b"de", b"WXYZ"];
+    let stored = chunks.concat();
+    let tar = build_old_gnu_sparse_tar(real_size, &extents, &stored);
+    let mut expected = vec![0u8; real_size as usize];
+    for (&(offset, _), chunk) in extents.iter().zip(chunks.iter()) {
+        let start = offset as usize;
+        expected[start..start + chunk.len()].copy_from_slice(chunk);
+    }
+
+    let probe = Archive::probe_bytes(&tar).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Tar);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_bytes(tar.clone()).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries[0].name, "sparse.bin");
+    assert_eq!(page.entries[0].kind, arcty_archive::EntryKind::File);
+    assert_eq!(page.entries[0].compressed_size, Some(stored.len() as u64));
+    assert_eq!(page.entries[0].uncompressed_size, Some(real_size));
+    assert_eq!(page.entries[1].name, "tail.txt");
+
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(!report.is_all_verified());
+    assert_eq_no_integrity(&report.entries);
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["sparse.bin"], expected);
+    assert_eq!(completed.workspace.files["tail.txt"], b"tail");
+
+    // File-backed input exercises the original-range / appended-range split.
+    let temp = TestDir::new("tar-sparse");
+    let path = temp.path().join("sparse.tar");
+    fs::write(&path, &tar).unwrap();
+    let file_archive = Archive::open_file(&path).unwrap();
+    let plan = file_archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = file_archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["sparse.bin"], expected);
+
+    // Expanded sparse content is bounded by the normalized-bytes limit.
+    let limits = arcty_formats::IndexLimits {
+        max_normalized_bytes: 100,
+        ..arcty_formats::IndexLimits::default()
+    };
+    let error = Archive::open_bytes_with_index_limits(tar, &limits).unwrap_err();
+    assert!(
+        error.to_string().contains("normalized_bytes"),
+        "unexpected error: {error}"
+    );
+}
+
+#[cfg(feature = "deflate")]
+#[test]
+fn tar_gz_sparse_member_expands_through_the_spool_path() {
+    let extents = [(10u64, 4u64), (200, 3)];
+    let stored = b"AAAABBB";
+    let tar = build_old_gnu_sparse_tar(300, &extents, stored);
+    let gz = build_gzip(&tar, Some("sparse.tar"));
+    let archive = Archive::open_bytes(gz).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::TarGzip);
+    let plan = archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    let mut expected = vec![0u8; 300];
+    expected[10..14].copy_from_slice(b"AAAA");
+    expected[200..203].copy_from_slice(b"BBB");
+    assert_eq!(completed.workspace.files["sparse.bin"], expected);
+}
+
 #[cfg(feature = "deflate")]
 #[test]
 fn supports_single_gzip_with_header_name_and_path_derived_name() {

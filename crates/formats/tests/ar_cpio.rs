@@ -194,8 +194,38 @@ fn rejects_cpio_crc_mismatch_truncation_and_old_format() {
     assert!(matches!(
         CpioArchive::parse(&BytesInput::new(b"070707".to_vec()), &CpioLimits::default()),
         Err(FormatError {
-            kind: FormatErrorKind::UnsupportedFeature(_),
+            kind: FormatErrorKind::InvalidHeader(_),
             ..
         })
     ));
+}
+
+fn odc_entry(name: &str, mode: u32, data: &[u8]) -> Vec<u8> {
+    let name_len = name.len() + 1;
+    let mut header = String::new();
+    header.push_str("070707");
+    for value in [0u32, 1, mode, 0, 0, 1, 0] {
+        header.push_str(&format!("{value:06o}"));
+    }
+    header.push_str(&format!("{:011o}", 0));
+    header.push_str(&format!("{name_len:06o}"));
+    header.push_str(&format!("{:011o}", data.len()));
+    let mut out = header.into_bytes();
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    out.extend_from_slice(data);
+    out
+}
+
+#[test]
+fn parses_odc_cpio_and_trailer() {
+    let mut bytes = odc_entry("hello.txt", 0o100644, b"odc hello");
+    bytes.extend_from_slice(&odc_entry("dir/", 0o040755, b""));
+    bytes.extend_from_slice(&odc_entry("TRAILER!!!", 0, b""));
+    let archive = CpioArchive::parse(&BytesInput::new(bytes), &CpioLimits::default()).unwrap();
+    assert_eq!(archive.format(), CpioFormat::Odc);
+    assert_eq!(archive.len(), 2);
+    assert_eq!(archive.entries()[0].raw_name, b"hello.txt");
+    assert_eq!(archive.entries()[0].size, 9);
+    assert_eq!(archive.entries()[1].kind, EntryKind::Directory);
 }

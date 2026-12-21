@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（89 件。archive 63、CLI 26）
+### archive / CLI（90 件。archive 63、CLI 27）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **365 件**（codecs 123、formats 112、extract 41、archive 63、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **366 件**（codecs 123、formats 112、extract 41、archive 63、CLI 27）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -160,7 +160,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 365 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 366 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 365 件成功（2026-12-21、CAB 複数フォルダー並列復号・境界チェック修正・複数フォルダー MSZIP フィクスチャ検証後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 CAB 複数フォルダー対応後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 CAB 複数フォルダー対応後再確認） |
@@ -174,7 +174,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）、および RAR4 の平文ヘッダー一覧（SFX プレフィックス検出含む）と Store（method 0x30）まで。RAR5 圧縮方式 1〜5、RAR4 圧縮、暗号化、ソリッド、複数ボリュームの結合は未実装。7z は Copy/LZMA/LZMA2/bzip2/Deflate/Zstd・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
 - 非 ZIP 形式は GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1（圧縮入力も逐次読み）/ XZ（単一・連結ともレンジ読み）をディスクスプールへ復号し、TAR/CPIO を遅延索引化する。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ 以外では圧縮入力自体を `read_all_bounded` によりメモリへ読み込む経路が残り、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は保証しない。7z の遅延スプールはフォルダー単位で復号する。
 - `.cab`（非圧縮・MSZIP・単一キャビネット）、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.xz` / `.bz2` / `.zst` 単体、`.Z` は実装済み。CAB の LZX/Quantum・複数キャビネット、Zstandard の単一フレーム内ブロック並列復号、`.iso` / `.wim` / `.dmg` は未実装。Zstandard 辞書は `--zstd-dict <FILE>` で対応。
-- `.deb` は既定で ar メンバーを一覧・選択展開し、`--deb-data` / `--deb-control` 指定時のみ `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を遅延 TAR 索引化する。`.cpio` は newc/crc/odc/binary と `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` の複合展開に対応。LZ4 は通常フレームの独立ブロック並列と legacy の linked 複数ブロックに対応し、プリセット辞書 ID は拒否する。
+- `.deb` は既定で ar メンバーを一覧・選択展開し、`--deb-data` / `--deb-control` 指定時のみ `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` / `.lz4` を遅延 TAR 索引化する。`.cpio` は newc/crc/odc/binary と `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` の複合展開に対応。LZ4 は通常フレームの独立ブロック並列と legacy の linked 複数ブロックに対応し、プリセット辞書 ID は拒否する。
 - 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
 - `ProgressEvent` と CLI の 100ms スロットリング表示は実装済み（`verify` / `extract`、非TTYでは抑止）。セッションの `close` 中 Busy 状態、並列デコード中の進捗表示、複数項目にまたがるジョブの Quint モデルは未実装。
 - 予算は宣言 `uncompressed_size` の合計による事前検査、デコーダーの宣言サイズ上限、`Job::record_written` の実出力受領量で運用している。設計 §9 が求める実読取量・実デコード量・一時領域消費の独立会計、時間制限、スキップ走査の計上は未実装。ZIP の直接範囲では別項目を先行デコードしないため出力・デコード量は一致するが、将来の順次／ソリッド形式では拡張が必要。
@@ -252,6 +252,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **Zstandard 連結フレームの並列復号（タスク3/9）**: フレームヘッダー・ブロックヘッダーを走査して独立した連結フレーム境界を求め、複数フレームを `available_parallelism` に応じて並列デコードし、元の順序で合計出力上限を確認して sink へ出力する経路を追加。既存の連結・辞書・破損入力テスト通過。
 - **Zstandard 辞書対応（タスク9）**: `decompress_zstd_with_dictionary_to_sink` で `ruzstd::Dictionary` をフレーム初期化前に `FrameDecoder::add_dict` へ登録。`--zstd-dict <FILE>` を CLI の open / probe / batch 経路へ接続し、`Archive::open_file_with_zstd_dictionary` / `probe_file_with_zstd_dictionary` を追加。`zstd --train` 生成辞書と `-D` 圧縮参照データで codec と CLI 抽出・probe を確認。
 - **`.deb` の `.zst` メンバーへの辞書伝播（タスク9）**: `open_deb_data_with_zstd_dictionary` / `open_deb_control_with_zstd_dictionary` を追加し、`--zstd-dict` を `.deb` の data/control `.tar.zst` 復号へ渡す。辞書圧縮した `deb_data.tar.zst` を使った CLI 抽出テストを追加。
+- **`.deb` の `.tar.lz4` メンバー対応（タスク9）**: `open_deb_member` の対応サフィックスに `.lz4` を追加し、`decompress_lz4` で展開。`tests/corpus/lz4/deb_data.tar.lz4` と CLI 抽出テスト `extract_deb_data_lz4_member` を追加。
 - **ZIP Zstd エントリーへの辞書伝播（タスク9）**: `PlanOptions.zstd_dictionary` と `PlannedEntry.zstd_dictionary` を追加し、CLI の `plan_options` が `--zstd-dict` を読み込んで計画へ保持、展開エンジンの `stream_zstd` が辞書付きで ZIP 方法 93/20 を復号する。辞書圧縮した method 93 ZIP 参照データで CLI 抽出を確認。
 - **7z Zstd コーダーへの辞書伝播（タスク9）**: `SevenZLimits.zstd_dictionary` を追加し、`open_sevenz_spooled` が `--zstd-dict` の内容を 7z Zstd フォルダー復号へ渡すようにした。辞書付き 7z Zstd 実フィクスチャ `tests/corpus/sevenz/zstd_dict.7z`（`compression.zstd` 辞書圧縮で生成）を追加し、CLI の `extract --zstd-dict` で `a.bin` の一致を確認。
 - **ZIP 方法 20（旧 Zstd）エイリアス（タスク10）**: `CompressionMethod::from_u16(20)` を `Zstd` にマップし、ZIP のローカルヘッダー検証で中央ディレクトリの正準 method 93 と旧 method 20 の一致を許可。同一参照 ZIP の method を 93/20 に差し替えて verify / extract を確認。

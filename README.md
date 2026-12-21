@@ -30,7 +30,7 @@
 | `.rar`（RAR5） / `.partNN.rar` | RAR5 平文ヘッダー | 一覧、ヘッダー CRC、Store（方式 0）の検査・展開。`.partNN.rar` はヘッダーを読める範囲で列挙 | 圧縮方式 1〜5、予約方式 6〜7、暗号化、ソリッド、分割・複数ボリュームの結合、Store 以外の復元 |
 | `.rar` / `.r00`（RAR4） | RAR4 | 平文ヘッダー（CRC16）と Store（method 0x30）の一覧・遅延展開 | 圧縮（method 0x31〜0x35）、暗号化、分割、ソリッド、複数ボリューム |
 | `.ar` / `.a` | Unix ar（SysV/GNU/BSD） | 通常メンバー、GNU `//` 長名テーブル、`/offset` 名、BSD `#1/length` 名、記号表のスキップ。Store 相当で CRC なし | 特殊なメンバー種別・暗号化・壊れた数値フィールド。`.a` のリンカ解釈はしない |
-| `.deb` | Debian ar コンテナ | `debian-binary` メンバーを持つ ar を Deb と構造分類。`control.tar.*` / `data.tar.*` はメンバーとして一覧・選択展開。`--deb-data` / `--deb-control` 指定時は `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を展開して TAR 項目を遅延索引化 | ar の未対応構造、自動ネスト展開、署名検証 |
+| `.deb` | Debian ar コンテナ | `debian-binary` メンバーを持つ ar を Deb と構造分類。`control.tar.*` / `data.tar.*` はメンバーとして一覧・選択展開。`--deb-data` / `--deb-control` 指定時は `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` / `.lz4` を展開して TAR 項目を遅延索引化 | ar の未対応構造、自動ネスト展開、署名検証 |
 | `.cpio` / `.newc` / `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` | SVR4 newc / crc / POSIX odc / old binary | 通常ファイル・ディレクトリ・シンボリックリンク、4 バイト／2 バイト整列、`TRAILER!!!`。crc 形式はバイトサムを検証。各種圧縮 initramfs の自動複合展開 | 暗号化、特殊ノードの復元、CPIO 内のネスト展開 |
 | `.lz4` / `.tar.lz4` / `.tlz4` | LZ4 frame（legacy 含む） | 独立・連鎖ブロック、Store/圧縮ブロック、ヘッダー・ブロック・コンテンツの xxHash32、複数フレーム・スキップ可能フレーム、独立ブロックの並列復号、legacy 形式（複数ブロックの linked 履歴）。圧縮入力は `Read` から逐次読み。tar を含めば TAR.LZ4 として項目展開 | プリセット辞書 ID、壊れた checksum、`.lz4` 内の非 tar 複合形式 |
 | `.xz` / `.tar.xz` / `.txz` | XZ single/concatenated stream | LZMA2 / Delta+LZMA2 / x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64 BCJ+LZMA2、None/CRC32/CRC64/SHA-256、ヘッダー・index・footer 検証、複数ブロック並列復号、連結ストリーム、単一・連結ともレンジ読み。`.tar.xz` は TAR を遅延索引化 | 未対応フィルター（legacy `.lzma` は別形式として対応） |
@@ -206,7 +206,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 365 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 366 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 

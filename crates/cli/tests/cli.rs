@@ -1406,3 +1406,29 @@ fn extract_deb_data_zst_member_with_dictionary() {
         b"hello dict zstd deb tar\n"
     );
 }
+
+#[test]
+fn extract_deb_data_lz4_member() {
+    let temp = TestDir::new("deb-data-lz4");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/lz4");
+    let data_lz4 = fs::read(base.join("deb_data.tar.lz4")).unwrap();
+    let deb_path = temp.path().join("sample.deb");
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.lz4", &data_lz4),
+        ]),
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--deb-data", "-o"])
+        .arg(&out)
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("z.txt")).unwrap(), b"hello lz4 deb tar\n");
+}

@@ -20,4 +20,4 @@ workspace = true
 
 [dependencies]
 arcty-archive = { path = "../archive", default-features = false }
-
+ctrlc = "3.4"

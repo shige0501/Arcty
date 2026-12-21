@@ -1,1 +1,401 @@
-fn main() {}
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use arcty_archive::{
+    Archive, ArchiveError, CancelToken, EntryId, ErrorKind, ExportStatus, ExtractionControl,
+    LegacyNameEncoding, PlanOptions, Selection, VerificationOutcome,
+};
+
+const HELP: &str = "\
+Arcty - portable archive extraction library CLI
+
+USAGE:
+  arcty probe  <archive>
+  arcty list   <archive> [--page-size <1..=500>]
+  arcty verify <archive> [--entry <ID>]... [--legacy windows-31j]
+  arcty extract <archive> --output <DIR> [--entry <ID>]... [--legacy windows-31j] [--work-dir <DIR>]
+  arcty --help
+
+COMMANDS:
+  probe    Validate the complete archive structure and report its format.
+  list     List entries with session-local IDs, method, declared size and CRC-32.
+  verify   Decode selected entries without writing files and report integrity per entry.
+  extract  Extract selected entries into a private workspace, then export them without overwriting.
+
+OPTIONS:
+  --entry <ID>       Select an entry ID from `list`; may be repeated or comma-separated. Default: all files.
+  --legacy <ENC>     Explicitly decode unflagged non-ASCII names. Supported: windows-31j.
+  --output <DIR>     External destination for `extract`. Existing files are never overwritten.
+  --work-dir <DIR>   Base for the private extraction workspace (default: system temporary directory).
+  --page-size <N>    Entries per list page (default: 100, maximum: 500).
+  -h, --help         Show this help.
+
+EXIT STATUS:
+  0  success (all selected entries verified/exported)
+  1  operational error, verification mismatch, or incomplete export
+  2  invalid command line
+";
+
+fn main() -> ExitCode {
+    ExitCode::from(run())
+}
+
+fn run() -> u8 {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return if args.is_empty() { 2 } else { 0 };
+    }
+    let command = match Command::parse(&args[0]) {
+        Ok(command) => command,
+        Err(message) => return usage_error(&message),
+    };
+    let options = match parse_options(args.into_iter().skip(1)) {
+        Ok(options) => options,
+        Err(message) => return usage_error(&message),
+    };
+    let Some(archive_path) = options.archive.clone() else {
+        return usage_error("an archive path is required");
+    };
+    match command {
+        Command::Probe => {
+            if options.output.is_some()
+                || options.work_dir.is_some()
+                || !options.entries.is_empty()
+                || options.legacy
+            {
+                return usage_error("probe accepts only an archive path");
+            }
+            cmd_probe(&archive_path)
+        }
+        Command::List => {
+            if options.output.is_some() || options.work_dir.is_some() || !options.entries.is_empty()
+            {
+                return usage_error("list accepts only --page-size (and an archive path)");
+            }
+            cmd_list(&archive_path, options.page_size)
+        }
+        Command::Verify => {
+            if options.output.is_some() || options.work_dir.is_some() {
+                return usage_error("verify does not accept --output or --work-dir");
+            }
+            cmd_verify(&archive_path, &options)
+        }
+        Command::Extract => {
+            let Some(output) = options.output.clone() else {
+                return usage_error("extract requires --output <DIR>");
+            };
+            cmd_extract(&archive_path, &output, &options)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Probe,
+    List,
+    Verify,
+    Extract,
+}
+
+impl Command {
+    fn parse(value: &OsString) -> Result<Self, String> {
+        match value.to_str() {
+            Some("probe") => Ok(Self::Probe),
+            Some("list") => Ok(Self::List),
+            Some("verify") => Ok(Self::Verify),
+            Some("extract") => Ok(Self::Extract),
+            Some(other) => Err(format!("unknown command: {other}")),
+            None => Err("command is not valid UTF-8".to_owned()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Options {
+    archive: Option<PathBuf>,
+    output: Option<PathBuf>,
+    work_dir: Option<PathBuf>,
+    entries: Vec<EntryId>,
+    legacy: bool,
+    page_size: usize,
+}
+
+fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
+    let mut options = Options {
+        archive: None,
+        output: None,
+        work_dir: None,
+        entries: Vec::new(),
+        legacy: false,
+        page_size: 100,
+    };
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--output") => {
+                let value = args.next().ok_or("--output requires a directory")?;
+                options.output = Some(PathBuf::from(value));
+            }
+            Some("--work-dir") => {
+                let value = args.next().ok_or("--work-dir requires a directory")?;
+                options.work_dir = Some(PathBuf::from(value));
+            }
+            Some("--entry") => {
+                let value = args.next().ok_or("--entry requires an ID")?;
+                let value = value.to_str().ok_or("--entry ID is not valid UTF-8")?;
+                for part in value.split(',') {
+                    let id: u32 = part
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid entry ID: {part:?}"))?;
+                    options.entries.push(EntryId(id));
+                }
+            }
+            Some("--legacy") => {
+                let value = args.next().ok_or("--legacy requires an encoding name")?;
+                let value = value
+                    .to_str()
+                    .ok_or("--legacy encoding is not valid UTF-8")?;
+                if value.eq_ignore_ascii_case("windows-31j") || value.eq_ignore_ascii_case("cp932")
+                {
+                    options.legacy = true;
+                } else {
+                    return Err(format!("unsupported legacy encoding: {value}"));
+                }
+            }
+            Some("--page-size") => {
+                let value = args.next().ok_or("--page-size requires a number")?;
+                let value = value.to_str().ok_or("--page-size is not valid UTF-8")?;
+                let size: usize = value
+                    .parse()
+                    .map_err(|_| format!("invalid page size: {value:?}"))?;
+                if !(1..=500).contains(&size) {
+                    return Err("--page-size must be between 1 and 500".to_owned());
+                }
+                options.page_size = size;
+            }
+            Some(value) if value.starts_with('-') => {
+                return Err(format!("unknown option: {value}"));
+            }
+            _ => {
+                if options.archive.is_some() {
+                    return Err("unexpected extra positional argument".to_owned());
+                }
+                options.archive = Some(PathBuf::from(arg));
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn usage_error(message: &str) -> u8 {
+    eprintln!("error: {message}");
+    eprintln!("run `arcty --help` for usage");
+    2
+}
+
+fn cmd_probe(archive_path: &std::path::Path) -> u8 {
+    match Archive::probe_file(archive_path) {
+        Ok(report) => {
+            println!("format: {}", report.format);
+            println!("entries: {}", report.entry_count);
+            for warning in report.warnings {
+                println!("warning: {warning}");
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("probe failed: {error}");
+            1
+        }
+    }
+}
+
+fn cmd_list(archive_path: &std::path::Path, page_size: usize) -> u8 {
+    let archive = match Archive::open_file(archive_path) {
+        Ok(archive) => archive,
+        Err(error) => {
+            eprintln!("open failed: {error}");
+            return 1;
+        }
+    };
+    println!(
+        "{:<5} {:<10} {:>12} {:<10} NAME",
+        "ID", "METHOD", "SIZE", "CRC32"
+    );
+    let mut offset = 0usize;
+    loop {
+        let page = archive.list(offset, page_size);
+        if page.entries.is_empty() && page.offset == 0 {
+            println!("(no entries)");
+        }
+        for entry in &page.entries {
+            let size = entry
+                .uncompressed_size
+                .map_or_else(|| "-".to_owned(), |size| size.to_string());
+            let crc = entry
+                .crc32
+                .map_or_else(|| "-".to_owned(), |crc| format!("{crc:08X}"));
+            let mut markers = String::new();
+            if entry.kind == arcty_archive::EntryKind::Directory {
+                markers.push_str(" [dir]");
+            }
+            if entry.encrypted {
+                markers.push_str(" [encrypted]");
+            }
+            if !matches!(
+                entry.kind,
+                arcty_archive::EntryKind::File | arcty_archive::EntryKind::Directory
+            ) {
+                markers.push_str(" [not-a-regular-file]");
+            }
+            println!(
+                "{:<5} {:<10} {:>12} {:<10} {}{}",
+                entry.id.0, entry.method, size, crc, entry.name, markers
+            );
+        }
+        match page.next_offset {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    0
+}
+
+fn plan_options(options: &Options) -> PlanOptions {
+    PlanOptions {
+        legacy_name_encoding: options.legacy.then_some(LegacyNameEncoding::Windows31J),
+        ..PlanOptions::default()
+    }
+}
+
+fn selection(options: &Options) -> Selection {
+    if options.entries.is_empty() {
+        Selection::All
+    } else {
+        Selection::Ids(options.entries.clone())
+    }
+}
+
+fn install_cancel_handler(callback: impl Fn() + Send + 'static) {
+    if let Err(error) = ctrlc::set_handler(callback) {
+        eprintln!("warning: could not install Ctrl-C handler: {error}");
+    }
+}
+
+fn cmd_verify(archive_path: &std::path::Path, options: &Options) -> u8 {
+    let archive = match Archive::open_file(archive_path) {
+        Ok(archive) => archive,
+        Err(error) => {
+            eprintln!("open failed: {error}");
+            return 1;
+        }
+    };
+    let plan = match archive.plan(selection(options), &plan_options(options)) {
+        Ok(plan) => plan,
+        Err(error) => {
+            eprintln!("plan failed: {error}");
+            return 1;
+        }
+    };
+    let token = CancelToken::new();
+    let handler_token = token.clone();
+    install_cancel_handler(move || handler_token.cancel());
+    let report = match archive.verify_with_cancel(&plan, &token) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("verify failed: {error}");
+            return 1;
+        }
+    };
+    let mut verified = 0usize;
+    for entry in &report.entries {
+        match &entry.outcome {
+            VerificationOutcome::Verified { bytes } => {
+                verified += 1;
+                println!("[verified] #{} {} ({bytes} bytes)", entry.id.0, entry.path);
+            }
+            VerificationOutcome::Mismatch { failure } => {
+                println!("[mismatch] #{} {}: {failure}", entry.id.0, entry.path);
+            }
+            VerificationOutcome::NoIntegrityInformation => {
+                println!("[no integrity info] #{} {}", entry.id.0, entry.path);
+            }
+            VerificationOutcome::NotChecked { reason } => {
+                println!("[not checked] #{} {}: {reason}", entry.id.0, entry.path);
+            }
+        }
+    }
+    println!("verified {verified}/{} entries", report.entries.len());
+    if report.is_all_verified() {
+        0
+    } else {
+        1
+    }
+}
+
+fn cmd_extract(archive_path: &std::path::Path, output: &std::path::Path, options: &Options) -> u8 {
+    let archive = match Archive::open_file(archive_path) {
+        Ok(archive) => archive,
+        Err(error) => {
+            eprintln!("open failed: {error}");
+            return 1;
+        }
+    };
+    let plan = match archive.plan(selection(options), &plan_options(options)) {
+        Ok(plan) => plan,
+        Err(error) => {
+            eprintln!("plan failed: {error}");
+            return 1;
+        }
+    };
+    let control = ExtractionControl::for_plan(&plan);
+    let handler_control = control.clone();
+    install_cancel_handler(move || {
+        let _ = handler_control.cancel();
+    });
+    let workspace_base = options.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+    let result = match archive.extract_with_control(&plan, &workspace_base, &control) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("extract failed: {error}");
+            return if is_cancelled(&error) { 130 } else { 1 };
+        }
+    };
+    let report = result.export_to(output);
+    for item in &report.items {
+        match &item.status {
+            ExportStatus::Saved => println!("[saved] #{} {}", item.id.0, item.path),
+            ExportStatus::NotSaved { reason } => {
+                eprintln!("[not saved] #{} {}: {reason}", item.id.0, item.path);
+            }
+            ExportStatus::Unknown { reason } => {
+                eprintln!("[unknown] #{} {}: {reason}", item.id.0, item.path);
+            }
+        }
+    }
+    if report.is_complete() {
+        println!(
+            "exported {}/{} files",
+            report.items.len(),
+            report.items.len()
+        );
+        0
+    } else {
+        eprintln!(
+            "export incomplete: {}/{} files saved; existing files were not overwritten",
+            report.saved_count(),
+            report.items.len()
+        );
+        1
+    }
+}
+
+fn is_cancelled(error: &ArchiveError) -> bool {
+    matches!(
+        &error.kind,
+        ErrorKind::Extract(arcty_archive::ExtractError::Cancelled { .. })
+    )
+}

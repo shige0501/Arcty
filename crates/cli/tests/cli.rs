@@ -1,0 +1,334 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+struct TestDir {
+    path: PathBuf,
+}
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "arcty-cli-test-{label}-{}-{nanos}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn binary() -> &'static str {
+    env!("CARGO_BIN_EXE_arcty")
+}
+
+fn sample_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../archive-design-examples.zip")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn probe_list_help_and_usage_exit_codes() {
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(sample_path())
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: zip"));
+    assert!(stdout(&probe).contains("entries: 5"));
+
+    let list = Command::new(binary())
+        .arg("list")
+        .arg(sample_path())
+        .args(["--page-size", "2"])
+        .output()
+        .unwrap();
+    assert!(list.status.success(), "{}", stderr(&list));
+    let listed = stdout(&list);
+    assert!(listed.contains("archive-design-examples/README.md"));
+    assert!(listed.contains("archive-design-examples/overlap.zip"));
+    assert!(listed.contains("deflate"));
+    assert!(listed.contains("4E7A3A31"));
+
+    let help = Command::new(binary()).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(stdout(&help).contains("USAGE:"));
+    assert!(stdout(&help).contains("arcty extract"));
+
+    let no_args = Command::new(binary()).output().unwrap();
+    assert_eq!(no_args.status.code(), Some(2));
+    assert!(stdout(&no_args).contains("USAGE:"));
+
+    let unknown = Command::new(binary()).arg("unpack").output().unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("unknown command"));
+
+    let missing_output = Command::new(binary())
+        .arg("extract")
+        .arg(sample_path())
+        .output()
+        .unwrap();
+    assert_eq!(missing_output.status.code(), Some(2));
+    assert!(stderr(&missing_output).contains("--output"));
+
+    let bad_page = Command::new(binary())
+        .arg("list")
+        .arg(sample_path())
+        .args(["--page-size", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_page.status.code(), Some(2));
+    assert!(stderr(&bad_page).contains("--page-size"));
+}
+
+#[test]
+fn verify_reports_success_selection_and_corruption_with_exit_status() {
+    let good = Command::new(binary())
+        .arg("verify")
+        .arg(sample_path())
+        .output()
+        .unwrap();
+    assert!(good.status.success(), "{}", stderr(&good));
+    assert!(stdout(&good).contains("verified 5/5 entries"));
+    assert!(stdout(&good).contains("[verified] #4 archive-design-examples/overlap.zip (113 bytes)"));
+
+    let selected = Command::new(binary())
+        .arg("verify")
+        .arg(sample_path())
+        .args(["--entry", "4"])
+        .output()
+        .unwrap();
+    assert!(selected.status.success(), "{}", stderr(&selected));
+    assert!(stdout(&selected).contains("verified 1/1 entries"));
+    assert!(!stdout(&selected).contains("README.md"));
+
+    let temp = TestDir::new("corrupt");
+    let mut bytes = fs::read(sample_path()).unwrap();
+    let name_len = u16::from_le_bytes([bytes[26], bytes[27]]) as usize;
+    let extra_len = u16::from_le_bytes([bytes[28], bytes[29]]) as usize;
+    bytes[30 + name_len + extra_len] = 0x07; // reserved DEFLATE block type
+    let corrupt_path = temp.path().join("corrupt.zip");
+    fs::write(&corrupt_path, bytes).unwrap();
+    let corrupt = Command::new(binary())
+        .arg("verify")
+        .arg(&corrupt_path)
+        .output()
+        .unwrap();
+    assert_eq!(corrupt.status.code(), Some(1));
+    let report = stdout(&corrupt);
+    assert!(report.contains("[mismatch] #0"));
+    assert!(report.contains("invalid compressed data"));
+    assert!(report.contains("verified 4/5 entries"));
+
+    let unknown = Command::new(binary())
+        .arg("verify")
+        .arg(sample_path())
+        .args(["--entry", "99"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(stderr(&unknown).contains("plan failed"));
+}
+
+#[test]
+fn extract_selected_all_and_refuses_to_overwrite_existing_output() {
+    let temp = TestDir::new("extract");
+    let work = temp.path().join("work");
+    let selected_out = temp.path().join("selected-out");
+    let selected = Command::new(binary())
+        .arg("extract")
+        .arg(sample_path())
+        .args(["--entry", "4", "--output"])
+        .arg(&selected_out)
+        .arg("--work-dir")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(selected.status.success(), "{}", stderr(&selected));
+    assert!(stdout(&selected).contains("exported 1/1 files"));
+    let overlap = selected_out.join("archive-design-examples/overlap.zip");
+    assert_eq!(fs::read(&overlap).unwrap().len(), 113);
+    assert!(!selected_out
+        .join("archive-design-examples/README.md")
+        .exists());
+    assert!(
+        fs::read_dir(&work).unwrap().next().is_none(),
+        "workspace must be released"
+    );
+
+    let all_out = temp.path().join("all-out");
+    let all = Command::new(binary())
+        .arg("extract")
+        .arg(sample_path())
+        .arg("--output")
+        .arg(&all_out)
+        .arg("--work-dir")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(all.status.success(), "{}", stderr(&all));
+    assert!(stdout(&all).contains("exported 5/5 files"));
+    let readme = all_out.join("archive-design-examples/README.md");
+    assert!(fs::read_to_string(&readme)
+        .unwrap()
+        .starts_with("# 解凍ライブラリ設計の検証例"));
+    assert!(fs::read_dir(&work).unwrap().next().is_none());
+
+    let conflict_out = temp.path().join("conflict-out");
+    let existing_dir = conflict_out.join("archive-design-examples");
+    fs::create_dir_all(&existing_dir).unwrap();
+    fs::write(existing_dir.join("README.md"), b"keep me").unwrap();
+    let conflict = Command::new(binary())
+        .arg("extract")
+        .arg(sample_path())
+        .arg("--output")
+        .arg(&conflict_out)
+        .arg("--work-dir")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(1));
+    assert!(stderr(&conflict).contains("[not saved] #0"));
+    assert_eq!(
+        fs::read(existing_dir.join("README.md")).unwrap(),
+        b"keep me"
+    );
+    assert!(existing_dir.join("overlap.zip").is_file());
+    assert!(fs::read_dir(&work).unwrap().next().is_none());
+}
+
+const CP932_NAME: &[u8] = &[0x97, 0x5C, 0x92, 0xE8, 0x95, 0x5C, b'.', b'c', b's', b'v'];
+
+#[test]
+fn legacy_cp932_names_require_explicit_cli_opt_in_and_extract_after_decoding() {
+    let temp = TestDir::new("legacy");
+    let zip_path = temp.path().join("legacy.zip");
+    fs::write(&zip_path, build_store_zip(CP932_NAME, b"hello")).unwrap();
+    let denied = Command::new(binary())
+        .arg("verify")
+        .arg(&zip_path)
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(stderr(&denied).contains("plan failed"));
+
+    let verified = Command::new(binary())
+        .arg("verify")
+        .arg(&zip_path)
+        .args(["--legacy", "windows-31j"])
+        .output()
+        .unwrap();
+    assert!(verified.status.success(), "{}", stderr(&verified));
+    assert!(stdout(&verified).contains("予定表.csv"));
+    assert!(stdout(&verified).contains("verified 1/1 entries"));
+
+    let out = temp.path().join("out");
+    let extracted = Command::new(binary())
+        .arg("extract")
+        .arg(&zip_path)
+        .args(["--legacy", "windows-31j", "--output"])
+        .arg(&out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extracted.status.success(), "{}", stderr(&extracted));
+    assert_eq!(fs::read(out.join("予定表.csv")).unwrap(), b"hello");
+
+    let unsupported = Command::new(binary())
+        .arg("verify")
+        .arg(&zip_path)
+        .args(["--legacy", "ebcdic"])
+        .output()
+        .unwrap();
+    assert_eq!(unsupported.status.code(), Some(2));
+    assert!(stderr(&unsupported).contains("unsupported legacy encoding"));
+}
+
+fn build_store_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
+    let crc = crc32(data);
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&20u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(data);
+    let local_offset = 0u32;
+    let mut central = Vec::new();
+    central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+    central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+    central.extend_from_slice(&local_offset.to_le_bytes());
+    central.extend_from_slice(name);
+    let cd_offset = bytes.len() as u32;
+    let cd_size = central.len() as u32;
+    bytes.extend_from_slice(&central);
+    bytes.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&cd_size.to_le_bytes());
+    bytes.extend_from_slice(&cd_offset.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut state = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        state ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(state & 1);
+            state = (state >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !state
+}

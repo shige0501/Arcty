@@ -17,7 +17,7 @@ pub use workspace::{FinishedDirectory, FsWorkspace};
 
 pub use arcty_extract::{
     CancelOutcome, CancelToken, CompletedExtraction, CompletedFile, EntryVerification,
-    ExtractionControl, ExtractionPlan, IntegrityFailure, Job, JobError, JobPhase,
+    ExtractError, ExtractionControl, ExtractionPlan, IntegrityFailure, Job, JobError, JobPhase,
     LegacyNameEncoding, Limits, MemoryWorkspace, OutputError, OutputFile, PathError, PlanError,
     PlanErrorKind, PlanOptions, PlannedEntry, SafeRelativePath, Selection, VerificationOutcome,
     VerificationReport, Workspace,

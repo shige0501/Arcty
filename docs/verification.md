@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（91 件）
+### codecs（92 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -155,7 +155,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 309 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 310 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -191,7 +191,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **LZ4 frame スプールストリーミング**: `decompress_lz4_to_sink` を追加し、64KiB の履歴リングだけで LZ4 ブロックを復号してスプールへ書く。単一 `.lz4` は `max_normalized_bytes` を超える出力も扱え、`.tar.lz4` はスプールから遅延 TAR 索引を作る。コード側テストでストリーミング結果が一括デコーダーと一致し、出力上限が効くことを確認。
 - **TAR 逐次索引（タスク2）**: `TarArchive::parse_input` を追加し、`ArchiveInput` から 512 バイトのヘッダーと GNU/pax メタデータだけを読んで索引化する。平文 TAR はファイル全体を読まず、選択項目のペイロードだけをストリームする。`tar.gz` / `tar.lz4` もスプールを `ArchiveInput` として直接索引化するため、索引段階で `max_normalized_bytes` を超える（4KiB TAR を上限 128B で展開するテストを追加）。
 - **LHA / 7z スプール遅延化**: LHA は `LhaArchive::parse` を元入力に対して行い、項目ごとに圧縮範囲だけを読んで復号し、結果をディスクスプールへ書く。7z は `SevenZArchive::open` を元入力に対して行い、フォルダーを一度だけ復号してスプールへ書き、各項目はスプール内の遅延範囲になる。LHA は合計ペイロードが `max_normalized_bytes` を超えても項目単位上限内なら展開可能（4KiB 超のテストを追加）。7z はフォルダー単位の上限は維持するが、複数フォルダーの合計はメモリに保持しない。
-- **XZ / TAR.XZ 対応（タスク9）**: `crates/codecs/src/xz.rs` で単一 XZ ストリームのヘッダー・footer・index・ブロックヘッダー・LZMA2 ブロック・None/CRC32/CRC64/SHA-256 チェックを自前実装。`.xz` はスプールされた単一ファイル、`.tar.xz` はスプールから遅延 TAR 索引として扱う。参照 liblzma 生成ベクター（CRC64/CRC32/None/SHA-256、Delta(dist 1/4)+LZMA2 のフィルターチェーン）で一致を確認し、破損 CRC・SHA-256 不一致・切り詰め・出力上限の拒否をテスト。x86 BCJ（`0x04`、保護バイト付き CALL/JMP 列）、ARM BCJ（`0x07`）、ARMThumb BCJ（`0x08`）、PowerPC BCJ（`0x05`）、SPARC BCJ（`0x09`）も liblzma 参照ベクターで検証。IA64 等の他フィルター、legacy `.lzma` は明示エラー。連結 XZ ストリーム（CRC64+CRC32 混在）の参照ベクターも復号でき、出力上限が連結後の合計に効くことを確認。
+- **XZ / TAR.XZ 対応（タスク9）**: `crates/codecs/src/xz.rs` で単一 XZ ストリームのヘッダー・footer・index・ブロックヘッダー・LZMA2 ブロック・None/CRC32/CRC64/SHA-256 チェックを自前実装。`.xz` はスプールされた単一ファイル、`.tar.xz` はスプールから遅延 TAR 索引として扱う。参照 liblzma 生成ベクター（CRC64/CRC32/None/SHA-256、Delta(dist 1/4)+LZMA2 のフィルターチェーン）で一致を確認し、破損 CRC・SHA-256 不一致・切り詰め・出力上限の拒否をテスト。x86 BCJ（`0x04`、保護バイト付き CALL/JMP 列）、ARM BCJ（`0x07`）、ARMThumb BCJ（`0x08`）、PowerPC BCJ（`0x05`）、SPARC BCJ（`0x09`）、IA64 BCJ（`0x06`）も liblzma 参照ベクターで検証。未対応フィルター、legacy `.lzma` は明示エラー。連結 XZ ストリーム（CRC64+CRC32 混在）の参照ベクターも復号でき、出力上限が連結後の合計に効くことを確認。
 - **bzip2 / TAR.BZ2 対応（タスク9）**: `crates/codecs/src/bzip2.rs` で bzip2 の Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック CRC・結合 CRC を自前実装。`.bz2` はスプールされた単一ファイル、`.tar.bz2` / `.tbz2` はスプールから遅延 TAR 索引として扱う。libbz2 生成の参照ベクターで通常・空ストリーム・CRC 破損・切り詰め・出力上限を検証。ランダム化ブロックは未対応/明示エラー。連結 bzip2 ストリームも復号でき、出力上限は連結後の合計に適用。
 - **legacy `.lzma` 対応（タスク9）**: `decompress_lzma_unknown_size` を追加し、ヘッダーの unpacked size が `0xFFFFFFFFFFFFFFFF` の LZMA1-alone ストリームを EOS マーカーまで上限付きで復号する。`.lzma` は拡張子で選択し、スプール経由で単一ファイル／TAR.LZMA の遅延範囲として扱う。liblzma `FORMAT_ALONE` 参照ベクターで内容一致と出力上限をテスト。
 - **`.cpio.gz` 自動複合展開（タスク10）**: GZIP スプールの先頭が CPIO `newc`/`crc` マジックなら、追加展開なしで CPIO 項目として遅延索引化し `ArchiveFormat::GzipCpio` を返す。`.cpio.gz` initramfs の facade テストを追加。

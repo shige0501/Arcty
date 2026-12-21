@@ -18,6 +18,7 @@ const FILTER_DELTA: u64 = 0x03;
 const FILTER_ARM: u64 = 0x07;
 const FILTER_X86: u64 = 0x04;
 const FILTER_POWERPC: u64 = 0x05;
+const FILTER_IA64: u64 = 0x06;
 const FILTER_ARMTHUMB: u64 = 0x08;
 const FILTER_SPARC: u64 = 0x09;
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
@@ -231,6 +232,48 @@ fn armthumb_bcj_decode(data: &mut [u8], now_pos: u32) {
             index += 2;
         }
         index += 2;
+    }
+}
+
+pub fn ia64_bcj_decode(data: &mut [u8], now_pos: u32) {
+    const BRANCH_TABLE: [u32; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 6, 6, 0, 0, 7, 7, 4, 4, 0, 0, 4, 4,
+        0, 0,
+    ];
+    let size = data.len() & !15usize;
+    let mut i = 0usize;
+    while i < size {
+        let template = usize::from(data[i] & 0x1F);
+        let mask = BRANCH_TABLE[template];
+        let mut bit_pos = 5u32;
+        for slot in 0..3u32 {
+            if (mask >> slot) & 1 != 0 {
+                let byte_pos = (bit_pos >> 3) as usize;
+                let bit_res = bit_pos & 7;
+                let mut instruction = 0u64;
+                for j in 0..6 {
+                    instruction |= u64::from(data[i + j + byte_pos]) << (8 * j);
+                }
+                let mut inst_norm = instruction >> bit_res;
+                if ((inst_norm >> 37) & 0xF) == 0x5 && ((inst_norm >> 9) & 0x7) == 0 {
+                    let mut src = ((inst_norm >> 13) & 0xFFFFF) as u32;
+                    src |= (((inst_norm >> 36) & 1) as u32) << 20;
+                    let src = src << 4;
+                    let offset = now_pos.wrapping_add(i as u32);
+                    let dest = src.wrapping_sub(offset) >> 4;
+                    inst_norm &= !(0x8FFFFFu64 << 13);
+                    inst_norm |= (u64::from(dest) & 0xFFFFF) << 13;
+                    inst_norm |= (u64::from(dest) & 0x100000) << (36 - 20);
+                    instruction &= (1u64 << bit_res) - 1;
+                    instruction |= inst_norm << bit_res;
+                    for j in 0..6 {
+                        data[i + j + byte_pos] = (instruction >> (8 * j)) as u8;
+                    }
+                }
+            }
+            bit_pos += 41;
+        }
+        i += 16;
     }
 }
 
@@ -508,7 +551,8 @@ fn decompress_xz_single_to_sink(
         for (filter_id, props) in &filters[..filters.len() - 1] {
             match *filter_id {
                 FILTER_DELTA if props.len() == 1 => {}
-                FILTER_ARM | FILTER_ARMTHUMB | FILTER_X86 | FILTER_POWERPC | FILTER_SPARC
+                FILTER_ARM | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86 | FILTER_POWERPC
+                | FILTER_SPARC
                     if props.is_empty() || props.len() == 4 => {}
                 other => return Err(XzError::UnsupportedFilter(other)),
             }
@@ -595,7 +639,8 @@ fn decompress_xz_single_to_sink(
                         decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
                     }
                 }
-                FILTER_ARM | FILTER_ARMTHUMB | FILTER_X86 | FILTER_POWERPC | FILTER_SPARC => {
+                FILTER_ARM | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86 | FILTER_POWERPC
+                | FILTER_SPARC => {
                     let now_pos = if props.len() == 4 {
                         u32::from_le_bytes(props.as_slice().try_into().unwrap())
                     } else {
@@ -604,6 +649,7 @@ fn decompress_xz_single_to_sink(
                     match *filter_id {
                         FILTER_ARM => arm_bcj_decode(&mut decoded, now_pos),
                         FILTER_ARMTHUMB => armthumb_bcj_decode(&mut decoded, now_pos),
+                        FILTER_IA64 => ia64_bcj_decode(&mut decoded, now_pos),
                         FILTER_X86 => x86_bcj_decode(&mut decoded, now_pos),
                         FILTER_POWERPC => powerpc_bcj_decode(&mut decoded, now_pos),
                         FILTER_SPARC => sparc_bcj_decode(&mut decoded, now_pos),

@@ -53,6 +53,8 @@ FORMATS:
   .cpio .newc        SVR4 newc/crc CPIO and initramfs images (old CPIO refused)
   .lz4 .tar.lz4      LZ4 frames (stored/compressed blocks, checksums); .tar.lz4
                      is decoded as TAR inside LZ4
+  .xz .tar.xz .txz   XZ single-stream LZMA2 blocks with None/CRC32/CRC64 checks;
+                     BCJ/Delta/SHA-256 and concatenated XZ streams are refused
 
 EXIT STATUS:
   0  success (all selected entries verified/exported)

@@ -1455,3 +1455,42 @@ fn lha_spool_allows_total_payload_beyond_normalized_limit() {
     assert_eq!(completed.workspace.files["repeat.txt"].len(), 3364);
     assert_eq!(completed.workspace.files["sub/random.bin"].len(), 1500);
 }
+
+fn decode_hex(hex: &str) -> Vec<u8> {
+    hex.split_whitespace()
+        .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn supports_xz_single_file_and_tar_xz_through_spool() {
+    let single = decode_hex("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 00 21 01 16 00 00 00 74 2f e5 a3 e0 00 59 00 0f 5d 00 34 19 49 ee 8d e9 17 d0 b2 60 8a 37 42 00 00 00 00 42 78 49 05 f5 7d 19 e7 00 01 2b 5a a8 f0 48 dd 1f b6 f3 7d 01 00 00 00 00 04 59 5a");
+    let probe = Archive::probe_bytes(&single).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Xz);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(single).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["data"], b"hello xz\n".repeat(10));
+
+    let tar_xz = decode_hex("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 00 21 01 16 00 00 00 74 2f e5 a3 e0 27 ff 00 66 5d 00 30 8b 8a 87 c4 0e f2 97 a4 f8 75 3d c5 a9 ed d9 97 a9 98 26 47 44 ee e0 c4 3b bf 76 a9 59 e6 8a 40 c3 cc 8b d6 5a 88 08 1c 2d 74 eb 54 93 51 59 18 4c 97 3c d2 5e 5a 67 7d 58 9c d9 11 51 4f ab c4 2a a6 fe ec 49 a1 46 71 d7 3e 51 26 29 dc c4 1e 6f e7 97 88 6c 3b c6 22 c4 ea b4 72 b2 aa c9 f1 a0 6d 10 06 00 00 00 00 70 da 39 f6 cf ca 55 53 00 01 82 01 80 50 00 00 35 d0 a8 2c b1 c4 67 fb 02 00 00 00 00 04 59 5a");
+    let probe = Archive::probe_bytes(&tar_xz).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::TarXz);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(tar_xz).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["a.txt"], b"hello xz tar\n");
+}

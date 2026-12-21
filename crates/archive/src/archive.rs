@@ -37,6 +37,8 @@ pub enum ArchiveFormat {
     Cpio,
     Lz4,
     TarLz4,
+    Xz,
+    TarXz,
 }
 
 impl std::fmt::Display for ArchiveFormat {
@@ -57,6 +59,8 @@ impl std::fmt::Display for ArchiveFormat {
             Self::Cpio => "cpio",
             Self::Lz4 => "lz4",
             Self::TarLz4 => "tar.lz4",
+            Self::Xz => "xz",
+            Self::TarXz => "tar.xz",
         })
     }
 }
@@ -240,6 +244,9 @@ impl Archive {
         }
         if prefix.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
             return adapters::sevenz::open_sevenz_spooled(&*input, limits, stage);
+        }
+        if adapters::xz::looks_like_xz(&prefix) {
+            return adapters::xz::open_xz_spooled(&*input, path_hint, limits, stage);
         }
         if adapters::lz4::looks_like_lz4(&prefix) {
             return adapters::lz4::open_lz4_spooled(&*input, path_hint, limits, stage);
@@ -525,6 +532,14 @@ fn probe_input(
             format,
             entry_count: index.len(),
             warnings: Vec::new(),
+        });
+    }
+    if adapters::xz::looks_like_xz(&prefix) {
+        let archive = adapters::xz::open_xz_spooled(input, path_hint, limits, stage)?;
+        return Ok(ProbeReport {
+            format: archive.format,
+            entry_count: archive.index.len(),
+            warnings: archive.warnings,
         });
     }
     let bytes = adapters::read_all_bounded(input, limits, stage)?;

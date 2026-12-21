@@ -15,6 +15,7 @@ pub mod lha;
 pub mod lz4;
 pub mod lz77;
 pub mod lzma;
+pub mod xz;
 
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]
@@ -23,3 +24,4 @@ pub use gzip::{
 };
 pub use lha::{LhaCodec, LhaDecodeError};
 pub use lz4::{decompress_lz4, decompress_lz4_to_sink, xxhash32, Lz4Error};
+pub use xz::{decompress_xz, decompress_xz_to_sink, XzError};

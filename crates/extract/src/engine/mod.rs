@@ -443,10 +443,39 @@ fn stream_bzip2<F>(
 where
     F: FnMut(&[u8]) -> Result<(), ExtractError>,
 {
-    let compressed = read_entry_bytes(input, entry)?;
-    let output = arcty_codecs::bzip2::decompress_bzip2(&compressed, entry.uncompressed_size)
-        .map_err(|error| DecodeFailure::Data(format!("bzip2: {error}")))?;
-    emit_decoded(&output, cancel, on_output)
+    let reader = RangeReader {
+        input,
+        offset: entry.data_range.offset(),
+        remaining: entry.data_range.len(),
+    };
+    let mut sink_failure: Option<ExtractError> = None;
+    let mut cancelled = false;
+    let mut sink = |chunk: &[u8]| -> Result<(), String> {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            return Err("cancelled".to_owned());
+        }
+        match on_output(chunk) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                sink_failure = Some(error);
+                Err("sink failed".to_owned())
+            }
+        }
+    };
+    let result = arcty_codecs::bzip2::decompress_bzip2_reader_to_sink(
+        reader,
+        entry.uncompressed_size,
+        &mut sink,
+    );
+    if cancelled {
+        return Err(DecodeFailure::Cancelled);
+    }
+    if let Some(error) = sink_failure {
+        return Err(DecodeFailure::Sink(error));
+    }
+    result.map_err(|error| DecodeFailure::Data(format!("bzip2: {error}")))?;
+    Ok(())
 }
 
 fn stream_lzma<F>(

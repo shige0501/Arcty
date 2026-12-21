@@ -38,6 +38,8 @@ pub enum CodecError {
     InvalidLzmaStream(&'static str),
     /// The dictionary size declared by a coder exceeds the configured limit.
     DictionaryLimitExceeded { size: u64, limit: u64 },
+    /// Reading from a streaming codec input failed.
+    Io(String),
 }
 
 /// Reasons a canonical Huffman codebook cannot be used for a DEFLATE tree.
@@ -92,6 +94,7 @@ impl fmt::Display for CodecError {
                 f,
                 "LZMA dictionary size {size} exceeds the configured limit {limit}"
             ),
+            Self::Io(message) => write!(f, "codec input read failed: {message}"),
         }
     }
 }

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use arcty_codecs::crc32::Crc32;
-use arcty_codecs::lzma::{decompress_lzma, decompress_lzma_unknown_size, LzmaLimits};
+use arcty_codecs::lzma::{decompress_lzma_reader, decompress_lzma_unknown_size_reader, LzmaLimits};
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
     EntryId, EntryKind, IndexLimits, UnicodePathState,
@@ -23,30 +23,52 @@ pub(crate) fn is_lzma_name(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+struct SequentialReader<'a> {
+    input: &'a dyn ArchiveInput,
+    offset: u64,
+}
+
+impl std::io::Read for SequentialReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.input.len().saturating_sub(self.offset);
+        if remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let count = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        self.input
+            .read_exact_at(self.offset, &mut buf[..count])
+            .map_err(|error| std::io::Error::other(error.message))?;
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+
 pub(crate) fn open_lzma_spooled(
     input: &dyn ArchiveInput,
     path_hint: Option<&Path>,
     limits: &IndexLimits,
     stage: ErrorStage,
 ) -> Result<crate::archive::Archive, ArchiveError> {
-    let compressed = super::read_all_bounded(input, limits, stage)?;
-    if compressed.len() < 13 {
+    let header = super::read_prefix(input, 13, stage)?;
+    if header.len() < 13 {
         return Err(format_data(
             stage,
             "legacy .lzma header is truncated".to_owned(),
         ));
     }
-    let properties = &compressed[..5];
-    let declared_size = u64::from_le_bytes(compressed[5..13].try_into().unwrap());
-    let body = &compressed[13..];
+    let properties = &header[..5];
+    let declared_size = u64::from_le_bytes(header[5..13].try_into().unwrap());
     let lzma_limits = LzmaLimits {
         max_output_size: u64::MAX,
         ..LzmaLimits::default()
     };
+    let body_reader = || SequentialReader { input, offset: 13 };
     let decoded = if declared_size == u64::MAX {
-        decompress_lzma_unknown_size(body, properties, lzma_limits)
+        decompress_lzma_unknown_size_reader(body_reader(), properties, lzma_limits)
     } else {
-        decompress_lzma(body, properties, declared_size, lzma_limits)
+        decompress_lzma_reader(body_reader(), properties, declared_size, lzma_limits)
     }
     .map_err(|error| format_data(stage, format!("LZMA: {error}")))?;
     let (mut spool_file, spool_path) = spool::create_spool()

@@ -121,9 +121,22 @@ const ALIGN_TABLE_SIZE: usize = 1 << ALIGN_BITS;
 const LITERAL_CODER_SIZE: usize = 0x300;
 const MATCH_MIN_LEN: u32 = 2;
 
+enum RangeSource<'a> {
+    Slice {
+        data: &'a [u8],
+        pos: usize,
+    },
+    Reader {
+        reader: Box<dyn std::io::Read + 'a>,
+        buffer: Vec<u8>,
+        pos: usize,
+        eof: bool,
+    },
+}
+
 /// Range decoder over one LZMA or LZMA2 compressed chunk.
 struct RangeDecoder<'a> {
-    input: &'a [u8],
+    source: RangeSource<'a>,
     position: usize,
     range: u32,
     code: u32,
@@ -141,21 +154,106 @@ impl<'a> RangeDecoder<'a> {
         }
         let code = u32::from_be_bytes([input[1], input[2], input[3], input[4]]);
         Ok(Self {
-            input,
+            source: RangeSource::Slice {
+                data: input,
+                pos: 5,
+            },
             position: 5,
             range: 0xFFFF_FFFF,
             code,
         })
     }
 
+    fn new_reader(reader: Box<dyn std::io::Read + 'a>) -> Result<Self, CodecError> {
+        let mut header = [0u8; 5];
+        let mut filled = 0usize;
+        let mut source = RangeSource::Reader {
+            reader,
+            buffer: Vec::new(),
+            pos: 0,
+            eof: false,
+        };
+        while filled < 5 {
+            match &mut source {
+                RangeSource::Reader { reader, eof, .. } => {
+                    let mut byte = [0u8; 1];
+                    loop {
+                        match reader.read(&mut byte) {
+                            Ok(0) => {
+                                *eof = true;
+                                return Err(CodecError::UnexpectedEof);
+                            }
+                            Ok(_) => break,
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(error) => return Err(CodecError::Io(error.to_string())),
+                        }
+                    }
+                    header[filled] = byte[0];
+                    filled += 1;
+                }
+                RangeSource::Slice { .. } => return Err(CodecError::UnexpectedEof),
+            }
+        }
+        if header[0] != 0 {
+            return Err(CodecError::InvalidLzmaStream(
+                "range coder initial byte is not zero",
+            ));
+        }
+        let code = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+        Ok(Self {
+            source,
+            position: 5,
+            range: 0xFFFF_FFFF,
+            code,
+        })
+    }
+
+    fn read_byte(&mut self) -> Result<u8, CodecError> {
+        let byte = match &mut self.source {
+            RangeSource::Slice { data, pos } => {
+                let byte = *data.get(*pos).ok_or(CodecError::UnexpectedEof)?;
+                *pos += 1;
+                byte
+            }
+            RangeSource::Reader {
+                reader,
+                buffer,
+                pos,
+                eof,
+            } => {
+                if *pos >= buffer.len() {
+                    if *eof {
+                        return Err(CodecError::UnexpectedEof);
+                    }
+                    let mut chunk = [0u8; 65_536];
+                    let count = loop {
+                        match reader.read(&mut chunk) {
+                            Ok(count) => break count,
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(error) => return Err(CodecError::Io(error.to_string())),
+                        }
+                    };
+                    if count == 0 {
+                        *eof = true;
+                        return Err(CodecError::UnexpectedEof);
+                    }
+                    buffer.clear();
+                    buffer.extend_from_slice(&chunk[..count]);
+                    *pos = 0;
+                }
+                let byte = buffer[*pos];
+                *pos += 1;
+                byte
+            }
+        };
+        self.position += 1;
+        Ok(byte)
+    }
+
     #[inline]
     fn normalize(&mut self) -> Result<(), CodecError> {
         if self.range < TOP_VALUE {
-            let byte = *self
-                .input
-                .get(self.position)
-                .ok_or(CodecError::UnexpectedEof)?;
-            self.position += 1;
+            let byte = self.read_byte()?;
             self.range <<= 8;
             self.code = (self.code << 8) | u32::from(byte);
         }
@@ -588,17 +686,12 @@ impl LzmaState {
     }
 }
 
-/// Decodes an LZMA1 stream (7z LZMA coder) with five-byte properties.
-pub fn decompress_lzma(
-    input: &[u8],
-    properties: &[u8],
+fn decode_lzma_known(
+    mut state: LzmaState,
+    mut range: RangeDecoder<'_>,
     unpacked_size: u64,
     limits: LzmaLimits,
 ) -> Result<Vec<u8>, CodecError> {
-    let props = LzmaProperties::parse(properties)?;
-    check_limits(props.dictionary_size, unpacked_size, limits)?;
-    let mut state = LzmaState::new(props);
-    let mut range = RangeDecoder::new(input)?;
     let mut output = Vec::new();
     output
         .try_reserve_exact(usize::try_from(unpacked_size).map_err(|_| {
@@ -621,9 +714,6 @@ pub fn decompress_lzma(
     state.decode_chunk(&mut range, &mut output, length, 0, false)?;
     range.normalize()?;
     if range.code != 0 {
-        // Streams without a known size (and some raw LZMA1 writers) append an
-        // end marker symbol after the last output byte. Consume exactly that
-        // symbol; anything else after the declared output is an error.
         match state.decode_chunk(&mut range, &mut output, 0, 0, true)? {
             ChunkEnd::EndMarker => {
                 range.normalize()?;
@@ -643,18 +733,39 @@ pub fn decompress_lzma(
     Ok(output)
 }
 
-/// Decode a legacy `.lzma` stream whose header does not declare the unpacked
-/// size. The LZMA1 end marker terminates the output; `max_output_size` bounds
-/// memory before the marker can be reached.
-pub fn decompress_lzma_unknown_size(
+/// Decodes an LZMA1 stream (7z LZMA coder) with five-byte properties.
+pub fn decompress_lzma(
     input: &[u8],
     properties: &[u8],
+    unpacked_size: u64,
     limits: LzmaLimits,
 ) -> Result<Vec<u8>, CodecError> {
     let props = LzmaProperties::parse(properties)?;
-    check_limits(props.dictionary_size, 0, limits)?;
-    let mut state = LzmaState::new(props);
-    let mut range = RangeDecoder::new(input)?;
+    check_limits(props.dictionary_size, unpacked_size, limits)?;
+    let state = LzmaState::new(props);
+    let range = RangeDecoder::new(input)?;
+    decode_lzma_known(state, range, unpacked_size, limits)
+}
+
+/// Decode a known-size legacy LZMA1 stream from a `Read` source.
+pub fn decompress_lzma_reader<R: std::io::Read>(
+    reader: R,
+    properties: &[u8],
+    unpacked_size: u64,
+    limits: LzmaLimits,
+) -> Result<Vec<u8>, CodecError> {
+    let props = LzmaProperties::parse(properties)?;
+    check_limits(props.dictionary_size, unpacked_size, limits)?;
+    let state = LzmaState::new(props);
+    let range = RangeDecoder::new_reader(Box::new(reader))?;
+    decode_lzma_known(state, range, unpacked_size, limits)
+}
+
+fn decode_lzma_unknown(
+    mut state: LzmaState,
+    mut range: RangeDecoder<'_>,
+    limits: LzmaLimits,
+) -> Result<Vec<u8>, CodecError> {
     let max_len = usize::try_from(limits.max_output_size).unwrap_or(usize::MAX - 1);
     let mut output = Vec::new();
     loop {
@@ -682,6 +793,34 @@ pub fn decompress_lzma_unknown_size(
             }
         }
     }
+}
+
+/// Decode a legacy `.lzma` stream whose header does not declare the unpacked
+/// size. The LZMA1 end marker terminates the output; `max_output_size` bounds
+/// memory before the marker can be reached.
+pub fn decompress_lzma_unknown_size(
+    input: &[u8],
+    properties: &[u8],
+    limits: LzmaLimits,
+) -> Result<Vec<u8>, CodecError> {
+    let props = LzmaProperties::parse(properties)?;
+    check_limits(props.dictionary_size, 0, limits)?;
+    let state = LzmaState::new(props);
+    let range = RangeDecoder::new(input)?;
+    decode_lzma_unknown(state, range, limits)
+}
+
+/// Decode an unknown-size legacy LZMA1 stream from a `Read` source.
+pub fn decompress_lzma_unknown_size_reader<R: std::io::Read>(
+    reader: R,
+    properties: &[u8],
+    limits: LzmaLimits,
+) -> Result<Vec<u8>, CodecError> {
+    let props = LzmaProperties::parse(properties)?;
+    check_limits(props.dictionary_size, 0, limits)?;
+    let state = LzmaState::new(props);
+    let range = RangeDecoder::new_reader(Box::new(reader))?;
+    decode_lzma_unknown(state, range, limits)
 }
 
 fn check_limits(

@@ -37,9 +37,12 @@ pub use lha::{LhaCodec, LhaDecodeError};
 pub use lz4::{
     decompress_lz4, decompress_lz4_reader_to_sink, decompress_lz4_to_sink, xxhash32, Lz4Error,
 };
-pub use lzma::{decompress_lzma, decompress_lzma2, decompress_lzma_unknown_size};
+pub use lzma::{
+    decompress_lzma, decompress_lzma2, decompress_lzma_reader, decompress_lzma_unknown_size,
+    decompress_lzma_unknown_size_reader,
+};
 pub use xz::{decompress_xz, decompress_xz_to_sink, XzError};
 pub use zstd::{
-    decompress_zstd, decompress_zstd_to_sink, decompress_zstd_with_dictionary,
-    decompress_zstd_with_dictionary_to_sink, ZstdError,
+    decompress_zstd, decompress_zstd_reader_to_sink, decompress_zstd_to_sink,
+    decompress_zstd_with_dictionary, decompress_zstd_with_dictionary_to_sink, ZstdError,
 };

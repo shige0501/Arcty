@@ -38,7 +38,7 @@
 | `.Z` / `.tar.Z` | Unix compress LZW（入力逐次読み） | LZW 9..16bit 可変幅コード、block mode CLEAR、`.tar.Z` は遅延 TAR 索引化 | 連結ストリーム、旧 compress の一部非標準変種、並列復号 |
 | `.zst` / `.zstd` / `.tar.zst` / `.cpio.zst` | Zstandard | pure Rust `ruzstd` 0.9.1（MIT）で復号。64MiB ウィンドウ上限、単一ファイル／遅延 TAR／遅延 CPIO | Zstandard 辞書（`--zstd-dict` 対応）、`.zst` の並列ブロック復号、ZIP/7z Zstd は対応済み |
 | `.cab` | Microsoft Cabinet | 単一キャビネット、非圧縮フォルダー、独立 MSZIP ブロック（`CK` + raw Deflate）、バックスラッシュを `/` に正規化 | 複数キャビネット、LZX / Quantum、MSZIP の LZX/辞書外の特殊形式 |
-| `.lzma` / `.tlzma` | legacy LZMA1-alone | 5 バイト LZMA プロパティ + 8 バイト unpacked size（未知は EOS マーカー）、単一ファイル／TAR をスプール遅延参照 | `.xz` との自動判別なし（拡張子で選択）、既知サイズヘッダーの一部特殊形、暗号化 |
+| `.lzma` / `.tlzma` | legacy LZMA1-alone（入力逐次読み） | 5 バイト LZMA プロパティ + 8 バイト unpacked size（未知は EOS マーカー）、単一ファイル／TAR をスプール遅延参照 | `.xz` との自動判別なし（拡張子で選択）、既知サイズヘッダーの一部特殊形、暗号化 |
 
 基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は、この版ではまだ対応していません。`.xz` / `.bz2` / `.zst` 単体や `.z`（Unix compress）、`.iso`、`.wim`、`.dmg`、`.cab` も今後の候補です。
 

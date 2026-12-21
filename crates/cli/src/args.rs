@@ -36,6 +36,8 @@ OPTIONS:
   --max-file-size <BYTES>       Maximum size of one output file (default: 512MiB). Suffixes K/M/G/T are binary.
   --max-total-output <BYTES>    Maximum total output size (default: 1GiB).
   --max-normalized-bytes <BYTES> Memory budget for non-ZIP decoded payloads (default: 512MiB).
+  --cab-part <FILE>  Additional cabinet part for a multi-cabinet set; repeat in cabinet order
+                     after the primary .cab path. Supported by probe/list/verify/extract.
   --jobs <N>         Worker threads for verify/extract (0=auto, default: 0). In multi-input or
                      directory mode, workers process archives in parallel and each archive runs sequentially.
   -h, --help         Show this help.
@@ -104,6 +106,7 @@ pub(crate) struct Options {
     pub(crate) deb_data: bool,
     pub(crate) deb_control: bool,
     pub(crate) zstd_dict: Option<PathBuf>,
+    pub(crate) cab_parts: Vec<PathBuf>,
 }
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -123,6 +126,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         deb_data: false,
         deb_control: false,
         zstd_dict: None,
+        cab_parts: Vec::new(),
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -218,6 +222,12 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
                     .next()
                     .ok_or("--zstd-dict requires a dictionary file")?;
                 options.zstd_dict = Some(PathBuf::from(value));
+            }
+            Some("--cab-part") => {
+                let value = args
+                    .next()
+                    .ok_or("--cab-part requires a cabinet part path")?;
+                options.cab_parts.push(PathBuf::from(value));
             }
             Some("--jobs") => {
                 let value = args.next().ok_or("--jobs requires a number")?;

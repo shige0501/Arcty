@@ -40,6 +40,7 @@ fn run() -> u8 {
             || options.work_dir.is_some()
             || !options.entries.is_empty()
             || options.legacy
+            || !options.cab_parts.is_empty()
         {
             return usage_error("export accepts only --workspace and --output");
         }
@@ -50,6 +51,17 @@ fn run() -> u8 {
     }
     if options.deb_data && options.deb_control {
         return usage_error("--deb-data and --deb-control cannot be combined");
+    }
+    if !options.cab_parts.is_empty()
+        && (options.inputs.len() != 1
+            || options.deb_data
+            || options.deb_control
+            || options.zstd_dict.is_some()
+            || batch::is_batch(&options))
+    {
+        return usage_error(
+            "--cab-part requires exactly one primary .cab path and cannot be combined with --deb-data, --deb-control, --zstd-dict or batch mode",
+        );
     }
     if batch::is_batch(&options) {
         return batch::run(command, &options);

@@ -1727,3 +1727,37 @@ fn extract_deb_data_legacy_lzma_member_streams_to_tar() {
         b"hello lzma deb tar\n"
     );
 }
+
+#[test]
+fn extract_multi_cabinet_set_with_cab_part_option() {
+    let temp = TestDir::new("cab-multi");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let p1 = base.join("multi_volume.p1.cab");
+    let p2 = base.join("multi_volume.p2.cab");
+    let verify = Command::new(binary())
+        .args(["verify", "--cab-part"])
+        .arg(&p2)
+        .arg(&p1)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 1/1 entries"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--cab-part"])
+        .arg(&p2)
+        .args(["-o"])
+        .arg(&out)
+        .arg(&p1)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("ones")).unwrap(), vec![1u8; 512]);
+    let reversed = Command::new(binary())
+        .args(["verify", "--cab-part"])
+        .arg(&p1)
+        .arg(&p2)
+        .output()
+        .unwrap();
+    assert_eq!(reversed.status.code(), Some(1));
+}

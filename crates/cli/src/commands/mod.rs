@@ -32,7 +32,12 @@ pub(crate) fn open_archive(
     } else {
         None
     };
-    let archive = if let Some(dict) = dictionary.as_deref() {
+    let archive = if !options.cab_parts.is_empty() {
+        let mut paths = Vec::with_capacity(options.cab_parts.len() + 1);
+        paths.push(path.to_path_buf());
+        paths.extend(options.cab_parts.iter().cloned());
+        Archive::open_cab_files(&paths, &limits)?
+    } else if let Some(dict) = dictionary.as_deref() {
         Archive::open_file_with_zstd_dictionary(path, &limits, dict)?
     } else {
         Archive::open_file_with_index_limits(path, &limits)?

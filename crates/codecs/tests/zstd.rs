@@ -31,3 +31,23 @@ fn decodes_zstd_reference_stream_and_limits() {
         Err(ZstdError::Decode(_))
     ));
 }
+
+#[test]
+fn malformed_and_truncated_zstd_inputs_never_panic() {
+    let good = decode("28 b5 2f fd 04 58 c5 00 00 88 68 65 6c 6c 6f 20 7a 73 74 64 20 77 6f 72 6c 64 0a 01 00 81 48 9d 4b 35 3c fc 3a");
+    let limit = 1024u64;
+    for length in 0..good.len() {
+        if let Ok(out) = decompress_zstd(&good[..length], limit) {
+            assert!(out.len() as u64 <= limit);
+        }
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            if let Ok(out) = decompress_zstd(&mutated, limit) {
+                assert!(out.len() as u64 <= limit);
+            }
+        }
+    }
+}

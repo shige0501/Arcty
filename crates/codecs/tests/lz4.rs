@@ -167,3 +167,27 @@ fn decodes_legacy_lz4_frame() {
     .unwrap();
     assert_eq!(streamed, expected);
 }
+
+#[test]
+fn malformed_and_truncated_lz4_inputs_never_panic() {
+    let frame = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/lz4/multiblock.lz4"),
+    )
+    .unwrap();
+    let limit = 500_000u64;
+    for length in 0..frame.len() {
+        if let Ok(out) = decompress_lz4(&frame[..length], limit) {
+            assert!(out.len() as u64 <= limit);
+        }
+    }
+    for index in 0..frame.len().min(64) {
+        for bit in 0..8u8 {
+            let mut mutated = frame.clone();
+            mutated[index] ^= 1 << bit;
+            if let Ok(out) = decompress_lz4(&mutated, limit) {
+                assert!(out.len() as u64 <= limit);
+            }
+        }
+    }
+}

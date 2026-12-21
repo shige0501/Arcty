@@ -1405,6 +1405,22 @@ fn extract_deb_data_zst_member_with_dictionary() {
         fs::read(out.join("z.txt")).unwrap(),
         b"hello dict zstd deb tar\n"
     );
+    let tar_zst = temp.path().join("data.tar.zst");
+    fs::write(&tar_zst, &data_zst).unwrap();
+    let tar_out = temp.path().join("tar-out");
+    let tar_extract = Command::new(binary())
+        .args(["extract", "--zstd-dict"])
+        .arg(&dict)
+        .arg("-o")
+        .arg(&tar_out)
+        .arg(&tar_zst)
+        .output()
+        .unwrap();
+    assert!(tar_extract.status.success(), "{}", stderr(&tar_extract));
+    assert_eq!(
+        fs::read(tar_out.join("z.txt")).unwrap(),
+        b"hello dict zstd deb tar\n"
+    );
 }
 
 #[test]

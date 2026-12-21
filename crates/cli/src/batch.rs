@@ -473,6 +473,44 @@ impl Drop for BatchOutputLock {
     }
 }
 
+fn lock_pid(path: &Path) -> Option<u32> {
+    let text = fs::read_to_string(path).ok()?;
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("pid=")?.trim().parse::<u32>().ok())
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::process::{Command, Stdio};
+        match Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            Ok(output) if output.status.success() => true,
+            Ok(output) => {
+                let message = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+                // Only reclaim when the OS explicitly says the PID does not
+                // exist. Permission errors and unknown failures stay locked.
+                !message.contains("no such process")
+            }
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+fn try_create_lock(path: &Path) -> Result<fs::File, std::io::Error> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
 fn acquire_output_lock(output: &Path) -> Result<BatchOutputLock, String> {
     fs::create_dir_all(output).map_err(|error| {
         format!(
@@ -481,18 +519,45 @@ fn acquire_output_lock(output: &Path) -> Result<BatchOutputLock, String> {
         )
     })?;
     let path = output.join(".arcty-batch.lock");
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            let _ = writeln!(file, "pid={}", std::process::id());
-            Ok(BatchOutputLock { path, _file: file })
+    let mut file = match try_create_lock(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let stale = lock_pid(&path).is_some_and(|pid| !process_is_alive(pid));
+            if stale {
+                let _ = fs::remove_file(&path);
+                match try_create_lock(&path) {
+                    Ok(file) => file,
+                    Err(retry_error) if retry_error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(format!(
+                            "output directory {} is already locked by another batch process ({})",
+                            output.display(),
+                            path.display()
+                        ));
+                    }
+                    Err(retry_error) => {
+                        return Err(format!(
+                            "could not create batch lock {}: {retry_error}",
+                            path.display()
+                        ));
+                    }
+                }
+            } else {
+                return Err(format!(
+                    "output directory {} is already locked by another batch process (remove {} if the previous process crashed)",
+                    output.display(),
+                    path.display()
+                ));
+            }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
-            "output directory {} is already locked by another batch process (remove {} if the previous process crashed)",
-            output.display(),
-            path.display()
-        )),
-        Err(error) => Err(format!("could not create batch lock {}: {error}", path.display())),
-    }
+        Err(error) => {
+            return Err(format!(
+                "could not create batch lock {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    let _ = writeln!(file, "pid={}", std::process::id());
+    Ok(BatchOutputLock { path, _file: file })
 }
 
 pub(crate) fn run(command: Command, options: &Options) -> u8 {

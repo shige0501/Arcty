@@ -1107,7 +1107,7 @@ fn batch_extract_rejects_concurrent_process_lock_and_releases_it() {
     let out = temp.path().join("out");
     fs::create_dir_all(&out).unwrap();
     let lock = out.join(".arcty-batch.lock");
-    fs::write(&lock, "pid=999999\n").unwrap();
+    fs::write(&lock, format!("pid={}\n", std::process::id())).unwrap();
     let blocked = Command::new(binary())
         .args(["extract", "--jobs", "2", "--work-dir"])
         .arg(temp.path().join("work"))
@@ -1139,6 +1139,23 @@ fn batch_extract_rejects_concurrent_process_lock_and_releases_it() {
     assert!(
         !lock.exists(),
         "lock file must be released after batch extraction"
+    );
+
+    // A lock left by a process that no longer exists is reclaimed.
+    fs::write(&lock, "pid=999999\n").unwrap();
+    let stale = Command::new(binary())
+        .args(["extract", "--jobs", "2", "--work-dir"])
+        .arg(temp.path().join("work"))
+        .arg("-o")
+        .arg(&out)
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(stale.status.success(), "{}", stderr(&stale));
+    assert!(
+        !lock.exists(),
+        "stale lock must be removed after reclamation"
     );
 }
 

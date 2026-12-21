@@ -1710,3 +1710,37 @@ fn supports_zip_bzip2_and_lzma_methods() {
         assert_eq!(completed.workspace.files["a.txt"], expected);
     }
 }
+
+#[test]
+fn supports_unix_compress_z_and_tar_z() {
+    let single = decode_hex("1f 9d 90 68 ca b0 61 f3 06 c4 98 37 6d e0 c8 29 33 67 0e 88 3b 6f e4 b0 21 a3 20 e0 c0 82 07 13 2e 6c f8 30 e2 c4 8a 02 09 1a 44 a8 90 a1 43 88 12 29 5a 14 99 b1 24 47 94 1f 57 62 24 b9 f1 a4 47 95 21 67 6a 34 d9 31 25 c8 8b 23 77 be bc f9 93 25 4d 9e 30 71 02 6d 59 b3 67 cc 9c 41 5d da f4 29 33 6a d3 a4 45 75 4a 75 aa d4 a8 d0 a9 4f 97 1e 1d 4a 15 2a 53 a4 44 ab 9e 25 1b d6 eb 56 ac 6a c7 82 ed aa f5 6a 5a b3 72 b9 2a 00");
+    let probe = Archive::probe_bytes(&single).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Compress);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(single).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["data"],
+        b"hello compress world\n".repeat(20)
+    );
+
+    let tar_z = decode_hex("1f 9d 90 63 5c d0 c1 43 07 80 c1 83 08 13 2a 5c c8 b0 a1 c3 87 10 23 22 84 41 11 86 0d 1a 34 00 54 dc a8 71 23 c5 8e 1e 29 ca 98 01 32 e4 47 8a 36 6e 8c 04 00 02 86 c4 97 30 63 ca 9c 09 a0 ce 1c 3a 61 e4 74 a4 c9 b3 a7 cf 9f 40 83 0a 1d 4a d4 20 9a 32 6c d8 bc 01 31 e6 4d 1b 38 72 ca cc 99 03 02 a7 1c 05 45 b3 6a dd ca b5 ab d7 af 60 c3 8a 1d 4b b6 ac d9 b3 68 d3 aa 5d cb b6 ad db b7 70 e3 ca 9d 4b b7 ae dd bb 78 f3 ea dd cb b7 af df bf 80 03 0b 1e 4c b8 b0 e1 c3 88 13 2b 5e cc b8 b1 e3 c7 90 23 4b 9e 4c b9 b2 e5 cb 98 33 6b de cc b9 b3 e7 cf a0 43 8b 1e 4d ba b4 e9 d3 a8 53 ab 5e cd ba b5 eb d7 b0 63 cb 9e 4d bb b6 ed db b8 73 eb de cd bb b7 ef df c0 83 0b 1f 4e bc b8 f1 e3 bf 01");
+    let probe = Archive::probe_bytes(&tar_z).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::TarCompress);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(tar_z).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["c.txt"], b"hello compress tar\n");
+}

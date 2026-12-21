@@ -43,6 +43,8 @@ pub enum ArchiveFormat {
     TarBz2,
     Lzma,
     TarLzma,
+    Compress,
+    TarCompress,
     GzipCpio,
     XzCpio,
     Bz2Cpio,
@@ -74,6 +76,8 @@ impl std::fmt::Display for ArchiveFormat {
             Self::TarBz2 => "tar.bz2",
             Self::Lzma => "lzma",
             Self::TarLzma => "tar.lzma",
+            Self::Compress => "Z",
+            Self::TarCompress => "tar.Z",
             Self::GzipCpio => "cpio.gz",
             Self::XzCpio => "cpio.xz",
             Self::Bz2Cpio => "cpio.bz2",
@@ -262,6 +266,9 @@ impl Archive {
         }
         if prefix.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
             return adapters::sevenz::open_sevenz_spooled(&*input, limits, stage);
+        }
+        if adapters::compress::looks_like_compress(&prefix) {
+            return adapters::compress::open_compress_spooled(&*input, path_hint, limits, stage);
         }
         if path_hint.is_some_and(adapters::lzma::is_lzma_name) {
             return adapters::lzma::open_lzma_spooled(&*input, path_hint, limits, stage);
@@ -556,6 +563,14 @@ fn probe_input(
             format,
             entry_count: index.len(),
             warnings: Vec::new(),
+        });
+    }
+    if adapters::compress::looks_like_compress(&prefix) {
+        let archive = adapters::compress::open_compress_spooled(input, path_hint, limits, stage)?;
+        return Ok(ProbeReport {
+            format: archive.format,
+            entry_count: archive.index.len(),
+            warnings: archive.warnings,
         });
     }
     if path_hint.is_some_and(adapters::lzma::is_lzma_name) {

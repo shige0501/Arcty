@@ -5,6 +5,7 @@
 //! as [`LhaDecodeError`]. Callers own all output destinations.
 
 pub mod bzip2;
+pub mod compress;
 pub mod crc16;
 pub mod crc32;
 #[cfg(feature = "deflate")]
@@ -19,6 +20,7 @@ pub mod lzma;
 pub mod xz;
 
 pub use bzip2::{decompress_bzip2, decompress_bzip2_to_sink, Bz2Error};
+pub use compress::{decompress_compress, decompress_compress_to_sink, CompressError};
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]
 pub use gzip::{

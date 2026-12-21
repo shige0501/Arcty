@@ -1,3 +1,5 @@
+//! Error types for compression codecs.
+
 use std::fmt;
 
 /// Failures produced by the pure codec layer.

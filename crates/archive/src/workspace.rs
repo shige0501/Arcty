@@ -1,3 +1,5 @@
+//! Private file-system workspace and completed-directory cleanup.
+
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};

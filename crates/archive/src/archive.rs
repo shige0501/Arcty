@@ -1,3 +1,5 @@
+//! Public archive session: format probing, paged listing, planning and use cases.
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -186,6 +188,8 @@ impl Archive {
         Self::from_normalized(format, normalized, limits, stage)
     }
 
+    /// Wrap a normalized adapter result into the same public session type
+    /// used by ZIP, preserving the common planning, job and output contracts.
     pub(crate) fn from_normalized(
         format: ArchiveFormat,
         archive: NormalizedArchive,

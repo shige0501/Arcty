@@ -1,3 +1,5 @@
+//! Unit tests for LZMA properties and helpers.
+
 use super::*;
 
 fn test_state() -> LzmaState {

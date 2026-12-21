@@ -1,3 +1,5 @@
+//! LSB-first bit cursor and public bit reader used by DEFLATE decoding.
+
 use crate::CodecError;
 
 /// A non-owning, copyable bit cursor into a byte slice.

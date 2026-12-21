@@ -1,3 +1,5 @@
+//! Unit tests for dynamic headers and DEFLATE decoder helpers.
+
 use super::*;
 
 #[derive(Default)]

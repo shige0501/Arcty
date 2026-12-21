@@ -1,3 +1,5 @@
+//! Canonical Huffman codebook construction and symbol decoding.
+
 use super::bit::Cursor;
 use crate::error::HuffmanError;
 use crate::CodecError;

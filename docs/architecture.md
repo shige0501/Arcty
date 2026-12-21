@@ -41,10 +41,12 @@ tests/corpus    … 実データ回帰テスト
 
 ### モジュール構成（整理後）
 
-- `arcty-formats`: 共通の `model.rs`（`ArchiveEntry` / `ArchiveIndex` / `CompressionMethod` / `EntryId` 等）と形式別モジュール（`zip.rs`、`tar.rs`、`lha/{mod,parser}.rs`、`sevenz/{mod,parser}.rs`、`rar/{mod,parser}.rs`）に分離。公開型・公開処理は `mod.rs`、解析補助は `parser.rs` に置く。
+- `arcty-formats`: 共通の `model.rs`（`ArchiveEntry` / `ArchiveIndex` / `CompressionMethod` / `EntryId` 等）と形式別モジュール（`zip.rs`、`tar.rs`、`lha/{mod,parser,levels}.rs`、`sevenz/{mod,parser,streams,decode}.rs`、`rar/{mod,parser,types}.rs`）に分離。公開型・公開処理は `mod.rs`（または `types.rs`）、解析補助は `parser.rs`、7z のストリーム情報とフォルダー復号は `streams.rs` / `decode.rs` に置く。
 - `arcty-codecs`: `deflate/{mod,bit,huffman,tests}.rs`、`lzma/{mod,lzma2,tests}.rs`、`lha.rs`、`gzip.rs`、`lz77.rs`、`crc16.rs`、`crc32.rs`。コーデックは OS や書庫メタデータを知らない。
 - `arcty-archive`: `archive.rs`（セッションとユースケース）、`normalized.rs`（非 ZIP の正規化インデックス構築）、`adapters/{mod,gzip,tar,lha,sevenz,rar}.rs`（形式検出・変換）、`input.rs`、`workspace.rs`、`export.rs`。
 - `arcty-cli`: `main.rs`（起動とコマンド振り分け）、`args.rs`（引数・ヘルプ）、`manifest.rs`（再試行用マニフェスト）、`commands/{mod,query,extract,export}.rs`。
+
+Ports & Adapters の現状評価と次の境界は [ADR 0002](adr/0002-selective-ports-and-adapters.md) を参照。全面 hexagonal 化はせず、ストリーミング／FFI に進む段階で `ArchiveBackend` / `EntrySource` の 1 組だけを導入する方針。
 
 ## 2. 境界づけられたコンテキストの写像
 

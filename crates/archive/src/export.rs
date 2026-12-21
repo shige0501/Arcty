@@ -1,3 +1,5 @@
+//! Non-overwriting export, per-item status and cross-process retry state.
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};

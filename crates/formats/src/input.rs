@@ -1,3 +1,5 @@
+//! Read-only random-access input port and in-memory adapter.
+
 use std::fmt;
 
 /// A failed range read from an archive input adapter.

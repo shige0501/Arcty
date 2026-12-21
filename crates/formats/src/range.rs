@@ -1,3 +1,5 @@
+//! Checked half-open byte ranges used for all archive input slices.
+
 /// A half-open byte range `[offset, offset + len)` in the archive input.
 ///
 /// Construction rejects arithmetic overflow, so every later `end()` and

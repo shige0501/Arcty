@@ -1,3 +1,5 @@
+//! Public error model with pipeline stage, entry ID and offset context.
+
 use std::fmt;
 
 use arcty_extract::{ExtractError, PlanError};

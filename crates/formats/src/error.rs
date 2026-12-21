@@ -1,3 +1,5 @@
+//! Format-neutral structural error model shared by archive readers.
+
 use std::fmt;
 
 use crate::zip::EntryId;

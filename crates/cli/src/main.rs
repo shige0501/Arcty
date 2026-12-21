@@ -1,3 +1,5 @@
+//! Arcty command-line entry point and top-level dispatch.
+
 mod args;
 mod commands;
 mod manifest;

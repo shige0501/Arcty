@@ -38,6 +38,12 @@ pub(crate) struct NormalizedParts {
     pub warnings: Vec<String>,
 }
 
+/// Build a validated normalized index and its decoded input buffer.
+///
+/// Every supported entry is copied into one bounded buffer; entries without a
+/// payload stay listed with `decoded = false` so planning rejects them with an
+/// explicit method/encryption error. Limits are checked before reserving the
+/// buffer so an adapter cannot bypass `max_normalized_bytes`.
 pub(crate) fn build(
     archive: NormalizedArchive,
     limits: &IndexLimits,

@@ -4,9 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arcty_archive::{
-    Archive, ArchiveError, ArchiveFormat, CompressionMethod, EntryId, EntryKind, ErrorKind,
-    ErrorStage, ExportStatus, ExtractionControl, FileInput, MemoryWorkspace, PathError,
+    Archive, ArchiveError, EntryId, ErrorKind, ErrorStage, ExportStatus, FileInput, PathError,
     PlanErrorKind, PlanOptions, Selection,
+};
+#[cfg(feature = "deflate")]
+use arcty_archive::{
+    ArchiveFormat, CompressionMethod, EntryKind, ExtractionControl, MemoryWorkspace,
 };
 use arcty_codecs::crc32::crc32;
 use arcty_formats::{ArchiveInput, FormatErrorKind};
@@ -48,6 +51,7 @@ fn sample_path() -> PathBuf {
 }
 
 #[test]
+#[cfg(feature = "deflate")]
 fn probe_list_verify_extract_export_and_close_the_corpus_end_to_end() {
     let path = sample_path();
     let bytes = fs::read(&path).unwrap();
@@ -95,12 +99,16 @@ fn probe_list_verify_extract_export_and_close_the_corpus_end_to_end() {
     assert!(workspace_root.starts_with(&work));
     assert!(workspace_root.is_dir());
     assert_eq!(
-        fs::read(workspace_root.join("archive-design-examples/overlap.zip")).unwrap().len(),
+        fs::read(workspace_root.join("archive-design-examples/overlap.zip"))
+            .unwrap()
+            .len(),
         113
     );
-    assert!(fs::read_to_string(workspace_root.join("archive-design-examples/README.md"))
-        .unwrap()
-        .starts_with("# 解凍ライブラリ設計の検証例"));
+    assert!(
+        fs::read_to_string(workspace_root.join("archive-design-examples/README.md"))
+            .unwrap()
+            .starts_with("# 解凍ライブラリ設計の検証例")
+    );
 
     let export = result.export_to(&destination);
     assert!(export.is_complete());
@@ -117,18 +125,22 @@ fn probe_list_verify_extract_export_and_close_the_corpus_end_to_end() {
     assert_eq!(again.saved_count(), 5);
 
     drop(result);
-    assert!(!workspace_root.exists(), "closing the result must release its private workspace");
-    assert!(destination.join("archive-design-examples/README.md").is_file());
+    assert!(
+        !workspace_root.exists(),
+        "closing the result must release its private workspace"
+    );
+    assert!(destination
+        .join("archive-design-examples/README.md")
+        .is_file());
 }
 
 #[test]
 fn export_refuses_to_overwrite_and_retries_only_unsaved_items_without_reextracting() {
-    let bytes = build_store_zip(&[
-        ("a.txt", b"alpha", None),
-        ("dir/b.txt", b"beta", None),
-    ]);
+    let bytes = build_store_zip(&[("a.txt", b"alpha", None), ("dir/b.txt", b"beta", None)]);
     let archive = Archive::open_bytes(bytes).unwrap();
-    let plan = archive.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
     let temp = TestDir::new("export-retry");
     let work = temp.path().join("work");
     let destination = temp.path().join("dest");
@@ -140,7 +152,10 @@ fn export_refuses_to_overwrite_and_retries_only_unsaved_items_without_reextracti
     let first = result.export_to(&destination);
     assert!(!first.is_complete());
     assert_eq!(first.saved_count(), 1);
-    assert!(matches!(first.items[0].status, ExportStatus::NotSaved { .. }));
+    assert!(matches!(
+        first.items[0].status,
+        ExportStatus::NotSaved { .. }
+    ));
     assert!(matches!(first.items[1].status, ExportStatus::Saved));
     assert_eq!(fs::read(destination.join("a.txt/keep")).unwrap(), b"keep");
     assert_eq!(fs::read(destination.join("dir/b.txt")).unwrap(), b"beta");
@@ -161,7 +176,9 @@ fn export_refuses_to_overwrite_and_retries_only_unsaved_items_without_reextracti
 fn export_to_an_unusable_destination_reports_every_item_as_not_saved() {
     let bytes = build_store_zip(&[("a.txt", b"alpha", None)]);
     let archive = Archive::open_bytes(bytes).unwrap();
-    let plan = archive.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
     let temp = TestDir::new("bad-dest");
     let result = archive.extract(&plan, temp.path().join("work")).unwrap();
     let destination = temp.path().join("not-a-directory");
@@ -169,7 +186,10 @@ fn export_to_an_unusable_destination_reports_every_item_as_not_saved() {
     let report = result.export_to(&destination);
     assert!(!report.is_complete());
     assert_eq!(report.saved_count(), 0);
-    assert!(matches!(report.items[0].status, ExportStatus::NotSaved { .. }));
+    assert!(matches!(
+        report.items[0].status,
+        ExportStatus::NotSaved { .. }
+    ));
     assert_eq!(fs::read(&destination).unwrap(), b"file");
 }
 
@@ -189,7 +209,9 @@ fn facade_reports_plan_verify_and_extract_errors_with_stage_and_entry() {
 
     let corrupted = build_store_zip(&[("a.txt", b"hello", Some(0))]);
     let archive = Archive::open_bytes(corrupted).unwrap();
-    let plan = archive.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
     let report = archive.verify(&plan).unwrap();
     assert!(!report.is_all_verified());
     assert_eq!(report.mismatches().count(), 1);
@@ -199,7 +221,10 @@ fn facade_reports_plan_verify_and_extract_errors_with_stage_and_entry() {
     assert_eq!(error.stage, ErrorStage::Extract);
     assert_eq!(error.entry, Some(EntryId(0)));
     assert!(matches!(error.kind, ErrorKind::Extract(_)));
-    assert!(fs::read_dir(&base).unwrap().next().is_none(), "aborted workspace must be removed");
+    assert!(
+        fs::read_dir(&base).unwrap().next().is_none(),
+        "aborted workspace must be removed"
+    );
     assert!(!base.join("a.txt").exists());
 }
 
@@ -219,6 +244,7 @@ fn invalid_archives_report_probe_or_open_stage() {
 }
 
 #[test]
+#[cfg(feature = "deflate")]
 fn archive_control_can_cancel_and_memory_workspace_is_supported_through_the_facade() {
     let archive = Archive::open_file(sample_path()).unwrap();
     let plan = archive
@@ -332,4 +358,3 @@ fn store_only_build_identifies_deflate_entries_as_unsupported() {
 
 #[allow(dead_code)]
 fn _assert_error_is_send_sync(_: ArchiveError) {}
-

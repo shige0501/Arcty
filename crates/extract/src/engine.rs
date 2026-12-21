@@ -200,6 +200,7 @@ pub struct CompletedExtraction<F> {
     pub files: Vec<CompletedFile>,
 }
 
+#[allow(dead_code)]
 enum DecodeFailure {
     Cancelled,
     Input { offset: u64, message: String },

@@ -154,6 +154,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 **複数回統計と大容量単一ファイル（タスク6の拡張）**: `ARCTY_BENCH_RUNS=N` で各計測を N 回繰り返し、中央値・最小・最大を出力する（抽出は各回前に出力/work ディレクトリを掃除）。`ARCTY_BENCH_RUNS=3 ARCTY_BENCH_CHECK=1` の Darwin 27.2.0 arm64 実測（release、中央値、2026-12-21 再計測）は、10k Store: probe 0.029s / list 0.044s / verify auto 0.053s / jobs1 0.052s / extract auto 2.429s、100k Store: probe 0.237s / list 0.433s / verify auto 0.539s / jobs1 0.508s、10k DEFLATE: verify auto 0.085s / jobs1 0.080s / extract auto 2.358s、32MiB 単一 Store 項目（33,554,564 bytes ZIP）: probe 0.007s / verify auto 0.074s / extract auto 0.111s（展開 33,554,432 bytes 一致）。前回計測より DEFLATE verify/extract が改善したが、同一ホストでも他負荷により実行間のばらつきが大きく、これは単一ホストのスモーク計測であり、複数ホスト・実ストレージ別の統計は引き続き未整備。 さらに 32MiB 単一 DEFLATE 項目（ZIP 97,849 bytes、反復テキスト）を追加計測: probe 0.005s / verify auto 0.078s / extract auto 0.114s（展開 33,554,432 bytes 一致、中央値3回）。
 
+**ラウンド104 再計測（ストリーミング入力追加後）**: `ARCTY_BENCH_RUNS=3 ARCTY_BENCH_CHECK=1` が成功（Darwin 27.2.0 arm64、release、中央値）: 10k Store probe 0.034s / list 0.050s / verify auto 0.054s / extract auto 2.597s、100k Store probe 0.247s / list 0.419s / verify auto 0.483s、10k DEFLATE verify auto 0.082s / extract auto 2.652s、32MiB Store probe 0.005s / verify 0.079s / extract 0.146s、32MiB DEFLATE probe 0.006s / verify 0.076s / extract 0.120s。
+
 ## 6. プラットフォーム検証
 
 | 対象 | コマンド | 結果 |
@@ -263,5 +265,5 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **CAB MSZIP の前ブロック辞書（タスク9）**: raw Deflate に `decompress_with_dictionary` を追加し、MSZIP の各ブロックを前ブロックの非圧縮 32KiB を履歴辞書として復号する。cabarchive 生成の複数ブロック `mszip_multi.cab`（約70KB）で抽出一致を確認。
 - **legacy LZ4 のアーカイブ検出（タスク9）**: `looks_like_lz4` に legacy マジック `0x184C2102` を追加し、`.lz4` 単一ファイル・`.tar.lz4` をスプール経由で遅延範囲／TAR 索引として扱えるようにした。facade テストで両方を確認。
 - **バッチロックの stale 回収（タスク1/12）**: ロックファイルの `pid=` を読み、Unix で `kill -0` が明示的に No such process を返した場合のみ古いロックを除去して再取得する。生存 PID では拒否、死んだ PID では回収して成功する CLI テストを追加。
-- 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5 の圧縮項目は未対応のまま。GZIP/LZ4 の圧縮入力自体は `read_all_bounded` でメモリへ読むため、入力側を含む完全な逐次読みは未完了。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。
+- 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5/RAR4 の圧縮項目は未対応のまま。GZIP/LZ4/Zstandard/bzip2/Unix compress/legacy LZMA1/XZ の圧縮入力は Read／レンジ読みへ移行したが、legacy LZMA1 と XZ の展開結果は一部メモリ経由が残る。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、複数ホスト・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

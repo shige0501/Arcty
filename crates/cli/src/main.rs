@@ -36,6 +36,16 @@ OPTIONS:
   --page-size <N>    Entries per list page (default: 100, maximum: 500).
   -h, --help         Show this help.
 
+FORMATS:
+  .zip .jar .apk     ZIP32 Store/Deflate (JAR/APK are classified ZIP containers)
+  .tar               ustar, GNU longname/longlink, pax path/size
+  .gz .tar.gz .tgz   GZIP members; tar.gz/tgz are decoded as TAR inside GZIP
+  .lzh .lha          LHA header levels 0-2, methods -lh0-, -lh5-, -lh6-, -lh7-
+  .7z                Copy, LZMA and LZMA2, plain/encoded headers, solid folders
+  .rar .partNN.rar   RAR5 plaintext headers and Store entries only; compressed,
+                     encrypted, solid or split extraction is refused explicitly
+  .rar (RAR4)        identified and refused explicitly
+
 EXIT STATUS:
   0  success (all selected entries verified/exported)
   1  operational error, verification mismatch, or incomplete export (workspace retained)

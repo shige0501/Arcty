@@ -497,6 +497,7 @@ fn name_encoding(raw_name: &[u8]) -> NameEncoding {
     }
 }
 
+#[cfg(feature = "deflate")]
 fn default_gzip_name(path_hint: Option<&Path>) -> Option<Vec<u8>> {
     let file_name = path_hint?.file_name()?.to_string_lossy();
     let stem =
@@ -512,6 +513,7 @@ fn default_gzip_name(path_hint: Option<&Path>) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(feature = "deflate")]
 fn is_tar_gz_name(path: &Path) -> bool {
     let name = path
         .file_name()

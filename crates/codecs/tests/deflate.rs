@@ -36,7 +36,7 @@ const DYNAMIC_MULTI_IN: &[u8] = &[
 
 fn dynamic_expected() -> Vec<u8> {
     (0..80)
-        .flat_map(|i| format!("entry-{i:04}. archive verification payload\n").into_bytes())
+        .flat_map(|i| format!("entry-{i:04}: archive verification payload\n").into_bytes())
         .collect()
 }
 
@@ -56,7 +56,11 @@ fn cases() -> Vec<(&'static str, &'static [u8], Vec<u8>)> {
     vec![
         ("rfc_overlap", RFC_OVERLAP_IN, b"XYXYXYX".to_vec()),
         ("stored", STORED_IN, b"hello".to_vec()),
-        ("fixed", FIXED_IN, b"hello, deflate! hello, deflate!".to_vec()),
+        (
+            "fixed",
+            FIXED_IN,
+            b"hello, deflate! hello, deflate!".to_vec(),
+        ),
         ("fixed_small", FIXED_SMALL_IN, b"abcabcabc".to_vec()),
         ("dynamic", DYNAMIC_IN, dynamic_expected()),
         ("dynamic_multi", DYNAMIC_MULTI_IN, dynamic_multi_expected()),
@@ -74,25 +78,38 @@ fn one_shot_decodes_all_supported_block_kinds() {
 #[test]
 fn rejects_invalid_distance_without_panicking() {
     let input = [0x8B, 0x88, 0x04, 0x23, 0x00];
-    assert!(matches!(decompress(&input, 7), Err(CodecError::InvalidDistance(3))));
+    assert!(matches!(
+        decompress(&input, 7),
+        Err(CodecError::InvalidDistance(3))
+    ));
 }
 
 #[test]
 fn output_limit_is_checked_for_literals_and_matches() {
     for (name, input, expected) in cases() {
-        assert_eq!(decompress(input, expected.len() + 1).unwrap(), expected, "{name}");
+        assert_eq!(
+            decompress(input, expected.len() + 1).unwrap(),
+            expected,
+            "{name}"
+        );
         let result = decompress(input, expected.len().saturating_sub(1));
         assert!(
             matches!(result, Err(CodecError::OutputLimitExceeded { .. })),
             "{name}: {result:?}"
         );
     }
-    assert!(matches!(decompress(RFC_OVERLAP_IN, 0), Err(CodecError::OutputLimitExceeded { .. })));
+    assert!(matches!(
+        decompress(RFC_OVERLAP_IN, 0),
+        Err(CodecError::OutputLimitExceeded { .. })
+    ));
 }
 
 #[test]
 fn rejects_reserved_block_type() {
-    assert!(matches!(decompress(&[0x07], 16), Err(CodecError::InvalidBlockType(3))));
+    assert!(matches!(
+        decompress(&[0x07], 16),
+        Err(CodecError::InvalidBlockType(3))
+    ));
 }
 
 #[test]
@@ -107,7 +124,10 @@ fn rejects_stored_length_complement_mismatch() {
 #[test]
 fn rejects_missing_final_block_and_truncated_streams() {
     let nonfinal_stored = [0x00, 0x05, 0x00, 0xFA, 0xFF, b'h', b'e', b'l', b'l', b'o'];
-    assert!(matches!(decompress(&nonfinal_stored, 16), Err(CodecError::UnexpectedEof)));
+    assert!(matches!(
+        decompress(&nonfinal_stored, 16),
+        Err(CodecError::UnexpectedEof)
+    ));
     for (name, input, expected) in cases() {
         let truncated = &input[..input.len() - 1];
         let result = decompress(truncated, expected.len());
@@ -124,7 +144,10 @@ fn rejects_extra_complete_bytes_but_accepts_padding_bits() {
         let mut with_trailing = input.to_vec();
         with_trailing.push(0);
         assert!(
-            matches!(decompress(&with_trailing, expected.len() + 1), Err(CodecError::TrailingData)),
+            matches!(
+                decompress(&with_trailing, expected.len() + 1),
+                Err(CodecError::TrailingData)
+            ),
             "{name}"
         );
     }
@@ -135,9 +158,13 @@ fn streaming_matches_one_shot_for_many_input_and_output_partitions() {
     for (name, input, expected) in cases() {
         for input_chunk in [1usize, 2, 3, 5, 17, input.len()] {
             for output_chunk in [1usize, 2, 3, 7, 31, 257] {
-                let actual = decode_stream(input, input_chunk, output_chunk)
-                    .unwrap_or_else(|e| panic!("{name} in={input_chunk} out={output_chunk}: {e:?}"));
-                assert_eq!(actual, expected, "{name} in={input_chunk} out={output_chunk}");
+                let actual = decode_stream(input, input_chunk, output_chunk).unwrap_or_else(|e| {
+                    panic!("{name} in={input_chunk} out={output_chunk}: {e:?}")
+                });
+                assert_eq!(
+                    actual, expected,
+                    "{name} in={input_chunk} out={output_chunk}"
+                );
             }
         }
     }
@@ -215,7 +242,11 @@ fn corrupt_and_generated_inputs_never_panic() {
     }
 }
 
-fn decode_stream(input: &[u8], input_chunk: usize, output_chunk: usize) -> Result<Vec<u8>, CodecError> {
+fn decode_stream(
+    input: &[u8],
+    input_chunk: usize,
+    output_chunk: usize,
+) -> Result<Vec<u8>, CodecError> {
     let mut decoder = DeflateDecoder::new();
     let mut out = Vec::new();
     let mut output = vec![0u8; output_chunk];
@@ -254,4 +285,3 @@ fn decode_stream(input: &[u8], input_chunk: usize, output_chunk: usize) -> Resul
         }
     }
 }
-

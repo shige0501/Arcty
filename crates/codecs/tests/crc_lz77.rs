@@ -15,7 +15,9 @@ fn crc32_known_vector_and_incremental_updates() {
 
 #[test]
 fn crc32_bytewise_equals_oneshot_for_varied_lengths() {
-    let data: Vec<u8> = (0..1024u32).map(|i| (i.wrapping_mul(73) ^ (i >> 2)) as u8).collect();
+    let data: Vec<u8> = (0..1024u32)
+        .map(|i| (i.wrapping_mul(73) ^ (i >> 2)) as u8)
+        .collect();
     for len in [0, 1, 2, 7, 31, 255, 256, 511, 1024] {
         let mut state = Crc32::new();
         for byte in &data[..len] {
@@ -62,7 +64,10 @@ fn rejected_match_reports_specific_cause() {
     let mut out = b"XY".to_vec();
     assert!(matches!(
         copy_match(&mut history, &mut out, 3, 5, 7),
-        Err(MatchError::InvalidDistance { distance: 3, available: 2 })
+        Err(MatchError::InvalidDistance {
+            distance: 3,
+            available: 2
+        })
     ));
     assert!(matches!(
         copy_match(&mut history, &mut out, 2, 259, 1024),
@@ -70,7 +75,11 @@ fn rejected_match_reports_specific_cause() {
     ));
     assert!(matches!(
         copy_match(&mut history, &mut out, 2, 5, 6),
-        Err(MatchError::LimitExceeded { produced: 2, requested: 5, limit: 6 })
+        Err(MatchError::LimitExceeded {
+            produced: 2,
+            requested: 5,
+            limit: 6
+        })
     ));
 }
 
@@ -81,13 +90,25 @@ fn maximum_distance_and_boundary_history() {
     let mut history = HistoryWindow::from_bytes(&bytes);
     let mut out = bytes.clone();
     assert_eq!(history.len(), WINDOW_SIZE);
-    assert_eq!(copy_match(&mut history, &mut out, 32_769, 3, 40_000), Err(MatchError::InvalidDistance { distance: 32_769, available: 32_768 }));
-    assert_eq!(&out[WINDOW_SIZE..], &[]);
-    assert_eq!(copy_match(&mut history, &mut out, 32_768, 3, 40_000), Ok(()));
-    assert_eq!(&out[WINDOW_SIZE..], &[99, 0, 0]);
     assert_eq!(history.byte_at_distance(32_768), Some(99));
     assert_eq!(history.byte_at_distance(0), None);
     assert_eq!(history.byte_at_distance(32_769), None);
+    assert_eq!(
+        copy_match(&mut history, &mut out, 32_769, 3, 40_000),
+        Err(MatchError::InvalidDistance {
+            distance: 32_769,
+            available: 32_768
+        })
+    );
+    assert_eq!(&out[WINDOW_SIZE..], &[]);
+    assert_eq!(
+        copy_match(&mut history, &mut out, 32_768, 3, 40_000),
+        Ok(())
+    );
+    assert_eq!(&out[WINDOW_SIZE..], &[99, 0, 0]);
+    // Appending three bytes evicted the three oldest bytes (including 99).
+    assert_eq!(history.byte_at_distance(32_768), Some(0));
+    assert_eq!(history.byte_at_distance(1), Some(0));
 }
 
 #[test]
@@ -97,7 +118,14 @@ fn every_legal_length_for_every_small_history_distance() {
         for length in 3..=258 {
             let mut window = HistoryWindow::from_bytes(history);
             let mut out = history.to_vec();
-            copy_match(&mut window, &mut out, distance, length, (history.len() + length) as u64).unwrap();
+            copy_match(
+                &mut window,
+                &mut out,
+                distance,
+                length,
+                (history.len() + length) as u64,
+            )
+            .unwrap();
             let expected: Vec<u8> = history[history.len() - distance..]
                 .iter()
                 .copied()
@@ -154,4 +182,3 @@ fn history_window_matches_unbounded_vector_model_for_generated_matches() {
         assert_eq!(window.total_output(), model.len() as u64);
     }
 }
-

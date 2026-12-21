@@ -262,3 +262,15 @@ fn range_input_decodes_concatenated_streams_in_order() {
     }
     assert_eq!(output, expected);
 }
+
+#[test]
+fn single_block_lzma2_streaming_propagates_sink_failure() {
+    let bytes = decode(CRC64);
+    let result = decompress_xz_to_sink(&bytes, 1024, &mut |_| Err("sink full".to_owned()));
+    assert!(matches!(result, Err(XzError::Sink(_))), "{result:?}");
+    let result = decompress_xz_to_sink(&bytes, 10, &mut |_| Ok(()));
+    assert!(
+        matches!(result, Err(XzError::OutputLimitExceeded { .. })),
+        "{result:?}"
+    );
+}

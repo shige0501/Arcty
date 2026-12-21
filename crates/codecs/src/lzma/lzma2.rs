@@ -24,6 +24,44 @@ pub fn decompress_lzma2(
             produced: 0,
             requested: unpacked_size,
         })?;
+    decode_lzma2_into(input, property, unpacked_size, limits, &mut output)?;
+    Ok(output)
+}
+
+/// Decode an LZMA2 stream from a slice directly into a bounded sink, keeping
+/// only a history ring of at most the dictionary size in memory.
+pub fn decompress_lzma2_to_sink(
+    input: &[u8],
+    property: u8,
+    unpacked_size: u64,
+    limits: LzmaLimits,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, CodecError> {
+    let dictionary_size = lzma2_dictionary_size(property)?;
+    check_limits(dictionary_size, unpacked_size, limits)?;
+    let window = usize::try_from(u64::from(dictionary_size).min(unpacked_size))
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let mut output = StreamingOutput::new(window, sink);
+    decode_lzma2_into(input, property, unpacked_size, limits, &mut output)?;
+    output.flush()?;
+    Ok(output.total as u64)
+}
+
+fn decode_lzma2_into<O: LzmaOutput>(
+    input: &[u8],
+    property: u8,
+    unpacked_size: u64,
+    limits: LzmaLimits,
+    output: &mut O,
+) -> Result<(), CodecError> {
+    let dictionary_size = lzma2_dictionary_size(property)?;
+    check_limits(dictionary_size, unpacked_size, limits)?;
+    let length = usize::try_from(unpacked_size).map_err(|_| CodecError::OutputLimitExceeded {
+        limit: limits.max_output_size,
+        produced: 0,
+        requested: unpacked_size,
+    })?;
     let mut state: Option<LzmaState> = None;
     let mut dict_base = 0usize;
     let mut position = 0usize;
@@ -43,7 +81,8 @@ pub fn decompress_lzma2(
                 return Err(CodecError::InvalidLzmaStream("invalid LZMA2 control byte"));
             }
             if control == 1 {
-                dict_base = output.len();
+                dict_base = output.output_len();
+                output.reset_history();
                 need_init_level = 0xC0;
             } else if need_init_level == 0xE0 {
                 return Err(CodecError::InvalidLzmaStream(
@@ -59,12 +98,12 @@ pub fn decompress_lzma2(
                 .get(position..position + chunk_length)
                 .ok_or(CodecError::UnexpectedEof)?;
             position += chunk_length;
-            if output.len() + chunk_length > length {
+            if output.output_len() + chunk_length > length {
                 return Err(CodecError::InvalidLzmaStream(
                     "LZMA2 output exceeds the declared unpacked size",
                 ));
             }
-            output.extend_from_slice(chunk);
+            output.append_bytes(chunk)?;
             continue;
         }
 
@@ -110,7 +149,8 @@ pub fn decompress_lzma2(
             ));
         };
         if reset_dictionary {
-            dict_base = output.len();
+            dict_base = output.output_len();
+            output.reset_history();
             active.dictionary_size = dictionary_size;
         }
         if reset_state {
@@ -122,13 +162,13 @@ pub fn decompress_lzma2(
         position += pack_size;
         let unpack_usize = usize::try_from(unpack_size)
             .map_err(|_| CodecError::InvalidLzmaStream("LZMA2 chunk unpacked size does not fit"))?;
-        if output.len() + unpack_usize > length {
+        if output.output_len() + unpack_usize > length {
             return Err(CodecError::InvalidLzmaStream(
                 "LZMA2 output exceeds the declared unpacked size",
             ));
         }
         let mut range = RangeDecoder::new(chunk)?;
-        active.decode_chunk(&mut range, &mut output, unpack_usize, dict_base, false)?;
+        active.decode_chunk(&mut range, output, unpack_usize, dict_base, false)?;
         range.normalize()?;
         if range.position != chunk.len() || range.code != 0 {
             return Err(CodecError::InvalidLzmaStream(
@@ -137,10 +177,10 @@ pub fn decompress_lzma2(
         }
     }
 
-    if output.len() != length {
+    if output.output_len() != length {
         return Err(CodecError::InvalidLzmaStream(
             "LZMA2 stream ended before the declared unpacked size",
         ));
     }
-    Ok(output)
+    Ok(())
 }

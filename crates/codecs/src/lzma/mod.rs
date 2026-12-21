@@ -377,6 +377,13 @@ trait LzmaOutput {
     fn output_len(&self) -> usize;
     fn output_byte(&self, distance: usize) -> Option<u8>;
     fn push_byte(&mut self, byte: u8) -> Result<(), CodecError>;
+    fn append_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        for &byte in bytes {
+            self.push_byte(byte)?;
+        }
+        Ok(())
+    }
+    fn reset_history(&mut self) {}
 }
 
 impl LzmaOutput for Vec<u8> {
@@ -394,6 +401,11 @@ impl LzmaOutput for Vec<u8> {
 
     fn push_byte(&mut self, byte: u8) -> Result<(), CodecError> {
         self.push(byte);
+        Ok(())
+    }
+
+    fn append_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        self.extend_from_slice(bytes);
         Ok(())
     }
 }
@@ -461,6 +473,11 @@ impl LzmaOutput for StreamingOutput<'_> {
             self.flush()?;
         }
         Ok(())
+    }
+
+    fn reset_history(&mut self) {
+        self.ring_pos = 0;
+        self.filled = 0;
     }
 }
 
@@ -1008,4 +1025,4 @@ fn check_limits(
 mod tests;
 
 mod lzma2;
-pub use lzma2::decompress_lzma2;
+pub use lzma2::{decompress_lzma2, decompress_lzma2_to_sink};

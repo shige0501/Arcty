@@ -7,9 +7,9 @@
 
 use std::fmt;
 
-use crate::crc32::crc32;
+use crate::crc32::{crc32, Crc32};
 use crate::error::CodecError;
-use crate::lzma::{decompress_lzma2, LzmaLimits};
+use crate::lzma::{decompress_lzma2, decompress_lzma2_to_sink, LzmaLimits};
 
 const XZ_MAGIC: [u8; 6] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
@@ -821,6 +821,86 @@ fn decompress_xz_single_to_sink(
     }
     if block_start != index_start {
         return Err(XzError::InvalidData("blocks do not end at the index"));
+    }
+    // Single-block, filter-free streams can forward decoded chunks directly
+    // to the caller's sink while updating the integrity check incrementally.
+    // SHA-256 and filter chains keep the bounded per-block vector path.
+    if jobs.len() == 1
+        && jobs[0].filters.len() == 1
+        && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04)
+    {
+        let job = &jobs[0];
+        let limits = LzmaLimits {
+            max_output_size: job.max_output,
+            ..LzmaLimits::default()
+        };
+        let mut crc32_state = Crc32::new();
+        let mut crc64_state = u64::MAX;
+        let check_type = job.check_type;
+        let mut sink_error: Option<String> = None;
+        let mut forwarding = |chunk: &[u8]| -> Result<(), String> {
+            match check_type {
+                0x01 => crc32_state.update(chunk),
+                0x04 => {
+                    for &byte in chunk {
+                        crc64_state ^= u64::from(byte);
+                        for _ in 0..8 {
+                            crc64_state = if crc64_state & 1 != 0 {
+                                (crc64_state >> 1) ^ CRC64_POLY
+                            } else {
+                                crc64_state >> 1
+                            };
+                        }
+                    }
+                }
+                _ => {}
+            }
+            match sink(chunk) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    sink_error = Some(error);
+                    Err("sink failed".to_owned())
+                }
+            }
+        };
+        let result = decompress_lzma2_to_sink(
+            &job.compressed,
+            job.property,
+            job.uncompressed,
+            limits,
+            &mut forwarding,
+        );
+        if let Some(error) = sink_error {
+            return Err(XzError::Sink(error));
+        }
+        result.map_err(XzError::Lzma)?;
+        match check_type {
+            0x01 => {
+                let expected =
+                    u32::from_le_bytes(job.check_bytes.as_slice().try_into().unwrap()) as u64;
+                let actual = u64::from(crc32_state.finalize());
+                if expected != actual {
+                    return Err(XzError::ChecksumMismatch {
+                        kind: "CRC32",
+                        expected,
+                        actual,
+                    });
+                }
+            }
+            0x04 => {
+                let expected = u64::from_le_bytes(job.check_bytes.as_slice().try_into().unwrap());
+                let actual = !crc64_state;
+                if expected != actual {
+                    return Err(XzError::ChecksumMismatch {
+                        kind: "CRC64",
+                        expected,
+                        actual,
+                    });
+                }
+            }
+            _ => {}
+        }
+        return Ok(produced_total);
     }
     let decoded_blocks = if jobs.len() > 1 {
         let workers = std::thread::available_parallelism()

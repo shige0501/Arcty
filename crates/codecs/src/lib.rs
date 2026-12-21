@@ -4,6 +4,7 @@
 //! DEFLATE failures are returned as [`CodecError`]; LHA failures are returned
 //! as [`LhaDecodeError`]. Callers own all output destinations.
 
+pub mod bzip2;
 pub mod crc16;
 pub mod crc32;
 #[cfg(feature = "deflate")]
@@ -17,6 +18,7 @@ pub mod lz77;
 pub mod lzma;
 pub mod xz;
 
+pub use bzip2::{decompress_bzip2, decompress_bzip2_to_sink, Bz2Error};
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]
 pub use gzip::{

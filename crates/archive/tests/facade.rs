@@ -1494,3 +1494,36 @@ fn supports_xz_single_file_and_tar_xz_through_spool() {
         .unwrap();
     assert_eq!(completed.workspace.files["a.txt"], b"hello xz tar\n");
 }
+
+#[test]
+fn supports_bzip2_single_file_and_tar_bz2_through_spool() {
+    let single = decode_hex("42 5a 68 39 31 41 59 26 53 59 0d ae 3e 14 00 00 1d d9 80 00 10 40 00 10 00 12 44 80 10 20 00 20 a5 50 69 e5 08 32 62 3b 4c 4d 4f 53 13 89 89 a4 d4 fc 5d c9 14 e1 42 40 36 b8 f8 50");
+    let probe = Archive::probe_bytes(&single).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Bz2);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(single).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["data"], b"hello bz2\n".repeat(10));
+
+    let tar_bz2 = decode_hex("42 5a 68 39 31 41 59 26 53 59 97 2d 93 35 00 00 70 fb 80 ca 90 04 00 40 01 75 80 00 08 72 44 9e 50 08 08 20 00 54 34 a7 a9 a1 ea 60 83 21 a6 9e 50 49 24 32 34 69 a0 0d 01 f7 51 1c 84 10 ad 08 44 a8 d0 27 1b 5e 81 0c 0f 71 4c b7 9b c5 63 08 a1 90 3d 96 a9 39 55 13 13 1c 8a 46 cd ed c5 c2 b3 22 b4 7c 99 11 01 f8 bb 92 29 c2 84 84 b9 6c 99 a8");
+    let probe = Archive::probe_bytes(&tar_bz2).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::TarBz2);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(tar_bz2).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["b.txt"], b"hello bz2 tar\n");
+}

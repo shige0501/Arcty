@@ -39,6 +39,8 @@ pub enum ArchiveFormat {
     TarLz4,
     Xz,
     TarXz,
+    Bz2,
+    TarBz2,
 }
 
 impl std::fmt::Display for ArchiveFormat {
@@ -61,6 +63,8 @@ impl std::fmt::Display for ArchiveFormat {
             Self::TarLz4 => "tar.lz4",
             Self::Xz => "xz",
             Self::TarXz => "tar.xz",
+            Self::Bz2 => "bz2",
+            Self::TarBz2 => "tar.bz2",
         })
     }
 }
@@ -244,6 +248,9 @@ impl Archive {
         }
         if prefix.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
             return adapters::sevenz::open_sevenz_spooled(&*input, limits, stage);
+        }
+        if adapters::bzip2::looks_like_bzip2(&prefix) {
+            return adapters::bzip2::open_bzip2_spooled(&*input, path_hint, limits, stage);
         }
         if adapters::xz::looks_like_xz(&prefix) {
             return adapters::xz::open_xz_spooled(&*input, path_hint, limits, stage);
@@ -532,6 +539,14 @@ fn probe_input(
             format,
             entry_count: index.len(),
             warnings: Vec::new(),
+        });
+    }
+    if adapters::bzip2::looks_like_bzip2(&prefix) {
+        let archive = adapters::bzip2::open_bzip2_spooled(input, path_hint, limits, stage)?;
+        return Ok(ProbeReport {
+            format: archive.format,
+            entry_count: archive.index.len(),
+            warnings: archive.warnings,
         });
     }
     if adapters::xz::looks_like_xz(&prefix) {

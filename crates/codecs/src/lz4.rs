@@ -34,6 +34,7 @@ pub enum Lz4Error {
         produced: u64,
     },
     Sink(String),
+    Io(String),
     Allocation,
 }
 
@@ -59,6 +60,7 @@ impl fmt::Display for Lz4Error {
                 "LZ4 output limit {limit} exceeded (already produced {produced})"
             ),
             Self::Sink(message) => write!(f, "LZ4 output sink failed: {message}"),
+            Self::Io(message) => write!(f, "LZ4 input read failed: {message}"),
             Self::Allocation => f.write_str("could not reserve LZ4 output buffer"),
         }
     }
@@ -755,6 +757,206 @@ fn decode_block_stream(
         output.block_produced += match_len as u64;
     }
     Ok(())
+}
+
+fn read_exact_stream<R: std::io::Read>(reader: &mut R, buffer: &mut [u8]) -> Result<(), Lz4Error> {
+    let mut filled = 0usize;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => return Err(Lz4Error::Truncated),
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Lz4Error::Io(error.to_string())),
+        }
+    }
+    Ok(())
+}
+
+fn read_some_stream<R: std::io::Read>(
+    reader: &mut R,
+    buffer: &mut [u8],
+) -> Result<usize, Lz4Error> {
+    loop {
+        match reader.read(buffer) {
+            Ok(count) => return Ok(count),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Lz4Error::Io(error.to_string())),
+        }
+    }
+}
+
+fn read_u32_stream<R: std::io::Read>(reader: &mut R) -> Result<u32, Lz4Error> {
+    let mut bytes = [0u8; 4];
+    read_exact_stream(reader, &mut bytes)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn read_u64_stream<R: std::io::Read>(reader: &mut R) -> Result<u64, Lz4Error> {
+    let mut bytes = [0u8; 8];
+    read_exact_stream(reader, &mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+/// Decode LZ4 frames from a `Read` source without retaining compressed input.
+/// Frame and block checksums, content sizes and output limits match the
+/// slice-based sink decoder. Legacy linked blocks and skippable frames are
+/// supported as well.
+pub fn decompress_lz4_reader_to_sink<R: std::io::Read>(
+    mut reader: R,
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, Lz4Error> {
+    let mut output = StreamOutput::new(sink, max_output);
+    let mut frames = 0usize;
+    loop {
+        let mut magic_bytes = [0u8; 4];
+        let mut_count = read_some_stream(&mut reader, &mut magic_bytes)?;
+        if mut_count == 0 {
+            if frames == 0 {
+                return Err(Lz4Error::InvalidHeader("no LZ4 frame found"));
+            }
+            return Ok(output.total);
+        }
+        if mut_count < 4 {
+            read_exact_stream(&mut reader, &mut magic_bytes[mut_count..])?;
+        }
+        let magic = u32::from_le_bytes(magic_bytes);
+        if (SKIPPABLE_MIN..=SKIPPABLE_MAX).contains(&magic) {
+            let size = read_u32_stream(&mut reader)? as usize;
+            let mut remaining = size;
+            let mut skip = [0u8; 8192];
+            while remaining > 0 {
+                let chunk = remaining.min(skip.len());
+                read_exact_stream(&mut reader, &mut skip[..chunk])?;
+                remaining -= chunk;
+            }
+            continue;
+        }
+        if magic == LEGACY_MAGIC {
+            frames += 1;
+            output.start_frame();
+            loop {
+                let mut size_bytes = [0u8; 4];
+                let count = read_some_stream(&mut reader, &mut size_bytes)?;
+                if count == 0 {
+                    break;
+                }
+                if count < 4 {
+                    read_exact_stream(&mut reader, &mut size_bytes[count..])?;
+                }
+                let size = u32::from_le_bytes(size_bytes) as usize;
+                if size == 0 {
+                    break;
+                }
+                let mut block = vec![0u8; size];
+                read_exact_stream(&mut reader, &mut block)?;
+                output.block_produced = 0;
+                decode_block_stream(&block, &mut output, false, LEGACY_MAX_BLOCK)?;
+            }
+            output.flush()?;
+            continue;
+        }
+        if magic != FRAME_MAGIC {
+            return Err(Lz4Error::InvalidHeader("frame magic mismatch"));
+        }
+        frames += 1;
+        let mut flg_bd = [0u8; 2];
+        read_exact_stream(&mut reader, &mut flg_bd)?;
+        let flg = flg_bd[0];
+        let bd = flg_bd[1];
+        if (flg >> 6) & 0x03 != 1 || flg & 0x02 != 0 {
+            return Err(Lz4Error::InvalidHeader(
+                "unsupported frame version or reserved flag",
+            ));
+        }
+        if bd & 0x8F != 0 {
+            return Err(Lz4Error::InvalidHeader(
+                "reserved block descriptor bits are set",
+            ));
+        }
+        let independent = flg & 0x20 != 0;
+        let block_checksum = flg & 0x10 != 0;
+        let has_content_size = flg & 0x08 != 0;
+        let content_checksum = flg & 0x04 != 0;
+        if flg & 0x01 != 0 {
+            return Err(Lz4Error::UnsupportedDictionary);
+        }
+        let max_block = block_max_size(bd)?;
+        let mut header = vec![flg, bd];
+        let content_size = if has_content_size {
+            let size = read_u64_stream(&mut reader)?;
+            header.extend_from_slice(&size.to_le_bytes());
+            Some(size)
+        } else {
+            None
+        };
+        let mut header_checksum = [0u8; 1];
+        read_exact_stream(&mut reader, &mut header_checksum)?;
+        let actual_header = (xxhash32(&header, 0) >> 8) as u8;
+        if actual_header != header_checksum[0] {
+            return Err(Lz4Error::ChecksumMismatch {
+                kind: "header",
+                expected: u32::from(header_checksum[0]),
+                actual: u32::from(actual_header),
+            });
+        }
+        output.start_frame();
+        loop {
+            let raw_size = read_u32_stream(&mut reader)?;
+            if raw_size == 0 {
+                break;
+            }
+            let uncompressed = raw_size & 0x8000_0000 != 0;
+            let size = (raw_size & 0x7FFF_FFFF) as usize;
+            if size > max_block {
+                return Err(Lz4Error::InvalidBlock("block exceeds maximum block size"));
+            }
+            let mut block = vec![0u8; size];
+            read_exact_stream(&mut reader, &mut block)?;
+            if block_checksum {
+                let expected = read_u32_stream(&mut reader)?;
+                let actual = xxhash32(&block, 0);
+                if expected != actual {
+                    return Err(Lz4Error::ChecksumMismatch {
+                        kind: "block",
+                        expected,
+                        actual,
+                    });
+                }
+            }
+            output.block_produced = 0;
+            if uncompressed {
+                if block.len() > max_block {
+                    return Err(Lz4Error::InvalidBlock(
+                        "stored block exceeds maximum block size",
+                    ));
+                }
+                output.push_bytes(&block)?;
+                output.block_produced = block.len() as u64;
+            } else {
+                decode_block_stream(&block, &mut output, independent, max_block)?;
+            }
+        }
+        output.flush()?;
+        if let Some(expected_size) = content_size {
+            if expected_size != output.frame_len {
+                return Err(Lz4Error::InvalidBlock(
+                    "decoded size disagrees with frame content size",
+                ));
+            }
+        }
+        if content_checksum {
+            let expected = read_u32_stream(&mut reader)?;
+            let actual = output.content_hash.digest();
+            if expected != actual {
+                return Err(Lz4Error::ChecksumMismatch {
+                    kind: "content",
+                    expected,
+                    actual,
+                });
+            }
+        }
+    }
 }
 
 /// Decode LZ4 frames into a caller-provided sink without retaining the decoded

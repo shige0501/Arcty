@@ -234,3 +234,47 @@ fn malformed_legacy_lz4_blocks_never_panic() {
         }
     }
 }
+
+#[test]
+fn reader_streaming_matches_slice_for_multiblock_and_legacy_frames() {
+    use arcty_codecs::lz4::decompress_lz4_reader_to_sink;
+    use std::io::Read;
+    struct Chunked<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(7).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    for name in ["multiblock.lz4", "multiblock_legacy.lz4"] {
+        let frame = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/lz4")
+                .join(name),
+        )
+        .unwrap();
+        let expected = decompress_lz4(&frame, 20_000_000).unwrap();
+        let mut output = Vec::new();
+        decompress_lz4_reader_to_sink(
+            Chunked {
+                data: &frame,
+                pos: 0,
+            },
+            20_000_000,
+            &mut |chunk| {
+                output.extend_from_slice(chunk);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(output, expected, "{name}");
+    }
+}

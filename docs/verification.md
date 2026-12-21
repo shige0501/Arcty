@@ -256,6 +256,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **ZIP 方法 20（旧 Zstd）エイリアス（タスク10）**: `CompressionMethod::from_u16(20)` を `Zstd` にマップし、ZIP のローカルヘッダー検証で中央ディレクトリの正準 method 93 と旧 method 20 の一致を許可。同一参照 ZIP の method を 93/20 に差し替えて verify / extract を確認。
 - **LZ4 legacy 複数ブロックの linked 履歴（タスク9）**: legacy フレームのブロックを独立履歴ではなく同一フレームの履歴を共有して復号するよう修正（一括経路は `decode_block` に frame_start、sink 経路は `decode_block_stream(..., false, ...)`）。`lz4 -l -B4` 生成の複数ブロック legacy 参照フレームで一括・sink 両経路の一致を確認。
 - **CAB ディレクトリ属性（タスク9）**: CFFILE の attribs に 0x10 が立つ場合は `EntryKind::Directory` として分類し、通常ファイルと区別する。既存の plain.cab / mszip.cab テスト通過。
+- **CAB 複数フォルダーの並列復号（タスク3）**: フォルダー記述子を先に解析し、2 フォルダー以上では `available_parallelism` に応じて `decode_cab_folder` を並列実行して元のフォルダー順に結果を回収する経路を追加。単一フォルダーは従来どおり逐次。既存 CAB facade テスト通過（複数フォルダー実フィクスチャでの検証は未追加）。
 - **RAR4 Store 対応（タスク10）**: `open_rar4` で RAR4 の平文ヘッダー（CRC16 検証）を解析し、method 0x30 の Store 項目を入力の遅延範囲として公開する。圧縮項目は `CompressionMethod::Rar(method)` で計画時に拒否、暗号化・分割・ソリッド・複数ボリュームは明示エラー。既存の `rar4_store.rar` フィクスチャで probe / extract（hello.txt）を確認。
 - **RAR4 SFX プレフィックス（タスク10）**: `locate_rar4` が先頭1MiB以内の RAR4 署名と main header の CRC16 を検証し、見つかったオフセットから遅延 Store 範囲を構築する。`MZ` + 510バイトのダミープレフィックス付き rar4_store.rar で probe / extract を確認。
 - **RAR4 Store の CRC 検証テスト（タスク10/12）**: rar4_store.rar のデータバイト改変で `verify` が不一致を報告し、ヘッダー CRC 改変で `open_bytes` がエラーになることを facade テストに追加。

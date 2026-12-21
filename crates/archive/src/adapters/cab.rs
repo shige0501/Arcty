@@ -92,7 +92,7 @@ pub(crate) fn open_cab_spooled(
     } else {
         (36, 0, 0)
     };
-    let mut folders = Vec::with_capacity(folders_count);
+    let mut folder_descriptors = Vec::with_capacity(folders_count);
     for index in 0..folders_count {
         let entry_pos = header_size + index * (8 + cf_folder_reserve);
         let coff_cab_start = u32_at(&bytes, entry_pos)
@@ -107,82 +107,77 @@ pub(crate) fn open_cab_spooled(
                 format!("unsupported CAB compression method {method}"),
             ));
         }
-        let mut pos = coff_cab_start;
-        let mut folder = Vec::new();
-        #[cfg(feature = "deflate")]
-        let mut previous_block: Vec<u8> = Vec::new();
-        for _ in 0..c_cf_data {
-            let checksum = u32_at(&bytes, pos).ok_or_else(|| {
-                format_data(stage, "CAB data block header is truncated".to_owned())
-            })?;
-            let cb_data = u16_at(&bytes, pos + 4).unwrap() as usize;
-            let cb_uncomp = u16_at(&bytes, pos + 6).unwrap() as usize;
-            let data_start = pos + 8 + cf_data_reserve;
-            let data_end = data_start
-                .checked_add(cb_data)
-                .filter(|&end| end <= bytes.len())
-                .ok_or_else(|| format_data(stage, "CAB data block is truncated".to_owned()))?;
-            let block = &bytes[data_start..data_end];
-            if checksum != 0 {
-                let header = [
-                    cb_data as u8,
-                    (cb_data >> 8) as u8,
-                    cb_uncomp as u8,
-                    (cb_uncomp >> 8) as u8,
-                ];
-                let actual = cabinet_checksum(block, cabinet_checksum(&header, 0));
-                if actual != checksum {
-                    return Err(format_data(
-                        stage,
-                        format!("CAB CFDATA checksum mismatch: expected {checksum:08x}, actual {actual:08x}"),
-                    ));
-                }
-            }
-            if method == 0 {
-                if cb_data != cb_uncomp {
-                    return Err(format_data(
-                        stage,
-                        "uncompressed CAB block sizes disagree".to_owned(),
-                    ));
-                }
-                folder.extend_from_slice(block);
-            } else {
-                #[cfg(feature = "deflate")]
-                {
-                    if block.len() < 2 || &block[..2] != b"CK" {
-                        return Err(format_data(
-                            stage,
-                            "MSZIP block is missing the CK signature".to_owned(),
-                        ));
-                    }
-                    let decoded = arcty_codecs::deflate::decompress_with_dictionary(
-                        &block[2..],
-                        cb_uncomp,
-                        &previous_block,
-                    )
-                    .map_err(|error| format_data(stage, format!("invalid MSZIP block: {error}")))?;
-                    if decoded.len() != cb_uncomp {
-                        return Err(format_data(
-                            stage,
-                            "MSZIP block decoded to an unexpected size".to_owned(),
-                        ));
-                    }
-                    folder.extend_from_slice(&decoded);
-                    previous_block = decoded;
-                }
-                #[cfg(not(feature = "deflate"))]
-                {
-                    let _ = (cb_uncomp, block);
-                    return Err(format_data(
-                        stage,
-                        "MSZIP CAB folders require the deflate feature".to_owned(),
-                    ));
-                }
-            }
-            pos = data_end;
-        }
-        folders.push(folder);
+        folder_descriptors.push((coff_cab_start, c_cf_data, method));
     }
+    let folders: Vec<Vec<u8>> = if folder_descriptors.len() > 1 {
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(folder_descriptors.len());
+        if workers > 1 {
+            type Slot = std::sync::Mutex<Option<Result<Vec<u8>, ArchiveError>>>;
+            let results: Vec<Slot> = (0..folder_descriptors.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= folder_descriptors.len() {
+                            break;
+                        }
+                        let (coff_cab_start, c_cf_data, method) = folder_descriptors[index];
+                        let result = decode_cab_folder(
+                            &bytes,
+                            coff_cab_start,
+                            c_cf_data,
+                            method,
+                            cf_data_reserve,
+                            stage,
+                        );
+                        *results[index].lock().unwrap() = Some(result);
+                    });
+                }
+            });
+            let mut decoded = Vec::with_capacity(folder_descriptors.len());
+            for slot in results {
+                let result = slot
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .ok_or_else(|| {
+                        format_data(stage, "CAB folder worker produced no result".to_owned())
+                    })??;
+                decoded.push(result);
+            }
+            decoded
+        } else {
+            let mut decoded = Vec::with_capacity(folder_descriptors.len());
+            for &(coff_cab_start, c_cf_data, method) in &folder_descriptors {
+                decoded.push(decode_cab_folder(
+                    &bytes,
+                    coff_cab_start,
+                    c_cf_data,
+                    method,
+                    cf_data_reserve,
+                    stage,
+                )?);
+            }
+            decoded
+        }
+    } else {
+        let &(coff_cab_start, c_cf_data, method) = folder_descriptors
+            .first()
+            .ok_or_else(|| format_data(stage, "CAB folder count is invalid".to_owned()))?;
+        vec![decode_cab_folder(
+            &bytes,
+            coff_cab_start,
+            c_cf_data,
+            method,
+            cf_data_reserve,
+            stage,
+        )?]
+    };
     if files_count > limits.max_entries {
         return Err(format_data(
             stage,
@@ -272,4 +267,88 @@ pub(crate) fn open_cab_spooled(
             warnings: Vec::new(),
         },
     ))
+}
+
+fn decode_cab_folder(
+    bytes: &[u8],
+    coff_cab_start: usize,
+    c_cf_data: usize,
+    method: u16,
+    cf_data_reserve: usize,
+    stage: ErrorStage,
+) -> Result<Vec<u8>, ArchiveError> {
+    let mut pos = coff_cab_start;
+    let mut folder = Vec::new();
+    #[cfg(feature = "deflate")]
+    let mut previous_block: Vec<u8> = Vec::new();
+    for _ in 0..c_cf_data {
+        let checksum = u32_at(bytes, pos)
+            .ok_or_else(|| format_data(stage, "CAB data block header is truncated".to_owned()))?;
+        let cb_data = u16_at(bytes, pos + 4).unwrap() as usize;
+        let cb_uncomp = u16_at(bytes, pos + 6).unwrap() as usize;
+        let data_start = pos + 8 + cf_data_reserve;
+        let data_end = data_start
+            .checked_add(cb_data)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| format_data(stage, "CAB data block is truncated".to_owned()))?;
+        let block = &bytes[data_start..data_end];
+        if checksum != 0 {
+            let header = [
+                cb_data as u8,
+                (cb_data >> 8) as u8,
+                cb_uncomp as u8,
+                (cb_uncomp >> 8) as u8,
+            ];
+            let actual = cabinet_checksum(block, cabinet_checksum(&header, 0));
+            if actual != checksum {
+                return Err(format_data(
+                    stage,
+                    format!("CAB CFDATA checksum mismatch: expected {checksum:08x}, actual {actual:08x}"),
+                ));
+            }
+        }
+        if method == 0 {
+            if cb_data != cb_uncomp {
+                return Err(format_data(
+                    stage,
+                    "uncompressed CAB block sizes disagree".to_owned(),
+                ));
+            }
+            folder.extend_from_slice(block);
+        } else {
+            #[cfg(feature = "deflate")]
+            {
+                if block.len() < 2 || &block[..2] != b"CK" {
+                    return Err(format_data(
+                        stage,
+                        "MSZIP block is missing the CK signature".to_owned(),
+                    ));
+                }
+                let decoded = arcty_codecs::deflate::decompress_with_dictionary(
+                    &block[2..],
+                    cb_uncomp,
+                    &previous_block,
+                )
+                .map_err(|error| format_data(stage, format!("invalid MSZIP block: {error}")))?;
+                if decoded.len() != cb_uncomp {
+                    return Err(format_data(
+                        stage,
+                        "MSZIP block decoded to an unexpected size".to_owned(),
+                    ));
+                }
+                folder.extend_from_slice(&decoded);
+                previous_block = decoded;
+            }
+            #[cfg(not(feature = "deflate"))]
+            {
+                let _ = (cb_uncomp, block);
+                return Err(format_data(
+                    stage,
+                    "MSZIP CAB folders require the deflate feature".to_owned(),
+                ));
+            }
+        }
+        pos = data_end;
+    }
+    Ok(folder)
 }

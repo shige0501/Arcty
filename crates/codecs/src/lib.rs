@@ -7,6 +7,10 @@ pub mod crc32;
 #[cfg(feature = "deflate")]
 pub mod deflate;
 pub mod error;
+#[cfg(feature = "deflate")]
+pub mod gzip;
 pub mod lz77;
 
 pub use error::{CodecError, HuffmanError};
+#[cfg(feature = "deflate")]
+pub use gzip::{gunzip, gunzip_with_info, GzipError, GzipOutput, GzipPhase};

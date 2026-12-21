@@ -8,11 +8,13 @@
 pub mod error;
 pub mod input;
 pub mod range;
+pub mod tar;
 pub mod zip;
 
 pub use error::{FormatError, FormatErrorKind};
 pub use input::{ArchiveInput, BytesInput, InputError};
 pub use range::ByteRange;
+pub use tar::{TarArchive, TarEntry, TarError, TarLimits, TarResource};
 pub use zip::{
     ArchiveEntry, ArchiveIndex, CompressionMethod, DescriptorKind, EntryId, EntryKind, IndexLimits,
     NameEncoding, UnicodePathIssue, UnicodePathState,

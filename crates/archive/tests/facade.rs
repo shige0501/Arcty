@@ -1971,3 +1971,29 @@ fn malformed_and_truncated_cab_inputs_never_panic() {
         }
     }
 }
+
+#[test]
+fn malformed_and_truncated_7z_and_lha_inputs_never_panic() {
+    let sevenz = sevenz_fixture("lzma2_encoded.7z");
+    for length in 0..sevenz.len() {
+        let _ = Archive::open_bytes(sevenz[..length].to_vec());
+    }
+    for index in 0..sevenz.len().min(96) {
+        for bit in 0..8u8 {
+            let mut mutated = sevenz.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_bytes(mutated);
+        }
+    }
+    let lha = lha_fixture("level2_lh5.lzh");
+    for length in 0..lha.len() {
+        let _ = Archive::open_bytes(lha[..length].to_vec());
+    }
+    for index in 0..lha.len().min(96) {
+        for bit in 0..8u8 {
+            let mut mutated = lha.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_bytes(mutated);
+        }
+    }
+}

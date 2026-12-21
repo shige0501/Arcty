@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（84 件。archive 60、CLI 24）
+### archive / CLI（85 件。archive 61、CLI 24）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **343 件**（codecs 106、formats 112、extract 41、archive 60、CLI 24）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **344 件**（codecs 106、formats 112、extract 41、archive 61、CLI 24）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 343 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 344 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 337 件成功（2026-12-21、ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 ruzstd 追加後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 ruzstd 追加後再確認） |
@@ -221,6 +221,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **履歴リング `copy_match_to` の境界テスト（タスク4/12）**: 重複マッチ（distance 3, length 10）、不正距離（0・履歴長超過）、リング折り返し、distance=32768 の長距離コピーを検証する単体テストを追加。
 - **LZ4 / Zstandard の破損入力耐性テスト（タスク12）**: LZ4 複数ブロック参照フレームの全先頭切り詰めと先頭64バイトの全ビット反転、Zstd 参照フレームの全切り詰めと全ビット反転を実行し、panic せず出力上限内であることを確認。
 - **CAB パーサーの破損入力耐性テスト（タスク12）**: plain.cab の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。
+- **7z / LHA パーサーの破損入力耐性テスト（タスク12）**: `lzma2_encoded.7z` と `level2_lh5.lzh` の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。
 - **XZ 複数ブロックの並列復号（タスク3/9）**: 単一 XZ ストリーム内の独立した LZMA2 ブロックをメタデータ検証後に `available_parallelism` に応じて並列デコードし、元の順序でチェック・sink 出力する経路を追加。`xz --block-size=256` 生成の4ブロック参照ベクターで順序・内容・出力上限を検証。
 - **XZ ARM64 BCJ フィルター（タスク9）**: `xz` 5.8.5 の `--arm64` で生成した参照ベクター（BL 命令 40 個）で、ARM64 の BL/ADRP 分岐先復元を検証。フィルター ID `0x0A`、開始オフセット 0 または 4 バイトに対応。
 - **XZ RISC-V BCJ フィルター（タスク9）**: `xz --riscv` 生成の参照ベクター（JAL と AUIPC+inst2 ペア）で、RISC-V の 32bit 命令復元を検証。フィルター ID `0x0B`、開始オフセット 0 または 4 バイトに対応。

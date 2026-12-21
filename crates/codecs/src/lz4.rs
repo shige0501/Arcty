@@ -302,6 +302,7 @@ pub fn decompress_lz4(input: &[u8], max_output: u64) -> Result<Vec<u8>, Lz4Error
         }
         if magic == LEGACY_MAGIC {
             frames += 1;
+            let frame_start = output.len();
             loop {
                 if pos == input.len() {
                     break;
@@ -313,7 +314,15 @@ pub fn decompress_lz4(input: &[u8], max_output: u64) -> Result<Vec<u8>, Lz4Error
                 let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
                 let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
                 pos = end;
-                decode_block(block, &mut output, 0, 0, LEGACY_MAX_BLOCK, max_output)?;
+                let block_start = output.len();
+                decode_block(
+                    block,
+                    &mut output,
+                    frame_start,
+                    block_start,
+                    LEGACY_MAX_BLOCK,
+                    max_output,
+                )?;
             }
             continue;
         }
@@ -770,6 +779,7 @@ pub fn decompress_lz4_to_sink(
         }
         if magic == LEGACY_MAGIC {
             frames += 1;
+            output.start_frame();
             loop {
                 if pos == input.len() {
                     break;
@@ -781,9 +791,8 @@ pub fn decompress_lz4_to_sink(
                 let end = pos.checked_add(size).ok_or(Lz4Error::Truncated)?;
                 let block = input.get(pos..end).ok_or(Lz4Error::Truncated)?;
                 pos = end;
-                let mut decoded = Vec::new();
-                decode_block(block, &mut decoded, 0, 0, LEGACY_MAX_BLOCK, max_output)?;
-                output.push_bytes(&decoded)?;
+                output.block_produced = 0;
+                decode_block_stream(block, &mut output, false, LEGACY_MAX_BLOCK)?;
             }
             output.flush()?;
             continue;

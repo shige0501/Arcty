@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（107 件）
+### codecs（108 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **345 件**（codecs 107、formats 112、extract 41、archive 61、CLI 24）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **346 件**（codecs 108、formats 112、extract 41、archive 61、CLI 24）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 345 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 346 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 337 件成功（2026-12-21、ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 ruzstd 追加後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 ruzstd 追加後再確認） |
@@ -231,6 +231,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **Zstandard `.zst` / `.tar.zst` / `.cpio.zst` 対応（タスク9）**: pure Rust `ruzstd` 0.9.1（MIT、MSRV 1.87）を `arcty-codecs` の依存に追加し、`decompress_zstd_to_sink` で 64MiB ウィンドウ上限付き・出力上限付きのストリーミング復号を実装。`.zst` はスプール単一ファイル、`.tar.zst` は遅延 TAR、`.cpio.zst` は遅延 CPIO として扱う。`zstd --check` 生成の参照ベクターで content 一致・出力上限・切り詰めを検証し、facade で3形態を確認。
 - **Zstandard の ZIP / 7z / `.deb` 接続（タスク9/10）**: ZIP 方法 93 (`CompressionMethod::Zstd`) を展開エンジンで復号、7z コーダー `04 f7 11 01` を `SevenZMethod::Zstd` として受理、`.deb` の `data.tar.zst` / `control.tar.zst` を `open_deb_member` で復号する。手組み ZIP・py7zr 生成 7z・CLI の `.deb` zst テストを追加。
 - **Zstandard 連結フレーム（タスク9）**: `decompress_zstd_to_sink` が `StreamingDecoder::into_parts` の残りスライスを次フレームへ渡し、連結された複数 Zstd フレームを順に出力するよう対応。2フレーム連結参照ベクターで内容一致を確認。
+- **LZ4 legacy 複数ブロックの linked 履歴（タスク9）**: legacy フレームのブロックを独立履歴ではなく同一フレームの履歴を共有して復号するよう修正（一括経路は `decode_block` に frame_start、sink 経路は `decode_block_stream(..., false, ...)`）。`lz4 -l -B4` 生成の複数ブロック legacy 参照フレームで一括・sink 両経路の一致を確認。
 - **CAB（Microsoft Cabinet）対応（タスク9）**: `crates/archive/src/adapters/cab.rs` で `MSCF` ヘッダー、フォルダー、CFFILE、CFDATA を解析し、非圧縮フォルダーと独立 MSZIP ブロック（`CK` + raw Deflate）をスプールへ展開する。複数キャビネット・LZX/Quantum 等は明示エラー。cabarchive 生成の plain.cab / mszip.cab 参照フィクスチャで facade 抽出を確認。
 - **CAB CFDATA チェックサム検証（タスク9）**: 非ゼロの CFDATA チェックサムをヘッダー（cbData/cbUncomp）を seed とするワード XOR で検証し、不一致を明示エラーにする。plain.cab のチェックサム破損テストを追加。
 - **CAB MSZIP の前ブロック辞書（タスク9）**: raw Deflate に `decompress_with_dictionary` を追加し、MSZIP の各ブロックを前ブロックの非圧縮 32KiB を履歴辞書として復号する。cabarchive 生成の複数ブロック `mszip_multi.cab`（約70KB）で抽出一致を確認。

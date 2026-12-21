@@ -191,3 +191,21 @@ fn malformed_and_truncated_lz4_inputs_never_panic() {
         }
     }
 }
+
+#[test]
+fn decodes_multiple_legacy_lz4_blocks_in_order() {
+    let frame = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/lz4/multiblock_legacy.lz4"),
+    )
+    .unwrap();
+    let expected = b"legacy-multiblock-payload-0123456789\n".repeat(300000);
+    assert_eq!(decompress_lz4(&frame, 20_000_000).unwrap(), expected);
+    let mut streamed = Vec::new();
+    arcty_codecs::lz4::decompress_lz4_to_sink(&frame, 20_000_000, &mut |chunk| {
+        streamed.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(streamed, expected);
+}

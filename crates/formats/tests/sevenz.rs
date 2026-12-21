@@ -954,3 +954,18 @@ fn decodes_7z_bcj_arm_armthumb_powerpc_sparc_and_delta_filters() {
         );
     }
 }
+
+#[test]
+fn decodes_7z_bzip2_and_deflate_coders() {
+    let payload = b"hello 7z bzip2 coder\n".repeat(60);
+    let bytes = fixture("bzip2.7z");
+    let input = BytesInput::new(bytes.clone());
+    let archive = open(bytes);
+    assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), payload);
+
+    let payload = b"hello 7z deflate coder\n".repeat(60);
+    let bytes = fixture("deflate.7z");
+    let input = BytesInput::new(bytes.clone());
+    let archive = open(bytes);
+    assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), payload);
+}

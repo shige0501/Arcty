@@ -93,6 +93,32 @@ pub(super) fn decode_folder(
                 }
                 data
             }
+            SevenZMethod::Bzip2 => arcty_codecs::bzip2::decompress_bzip2(&current, expected)
+                .map_err(|error| {
+                    FormatError::new(
+                        FormatErrorKind::InvalidData(format!("invalid 7z bzip2 stream: {error}")),
+                        None,
+                        None,
+                    )
+                })?,
+            SevenZMethod::Deflate => {
+                #[cfg(feature = "deflate")]
+                {
+                    let limit = usize::try_from(expected).unwrap_or(usize::MAX);
+                    arcty_codecs::deflate::decompress(&current, limit)
+                        .map_err(|error| map_codec_error(error, None))?
+                }
+                #[cfg(not(feature = "deflate"))]
+                {
+                    return Err(FormatError::new(
+                        FormatErrorKind::UnsupportedFeature(
+                            "7z Deflate coder requires the deflate feature",
+                        ),
+                        None,
+                        None,
+                    ));
+                }
+            }
             SevenZMethod::Delta => {
                 let distance = usize::from(step.props[0]) + 1;
                 let mut data = current;

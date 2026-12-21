@@ -234,6 +234,16 @@ pub(super) fn validate_coder_props(
                 ))
             }
         }
+        SevenZMethod::Bzip2 | SevenZMethod::Deflate => {
+            if props.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid(
+                    "7z bzip2/Deflate coder has unexpected properties",
+                    offset,
+                ))
+            }
+        }
         SevenZMethod::Delta => {
             if props.len() == 1 {
                 Ok(())

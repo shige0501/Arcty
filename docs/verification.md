@@ -34,7 +34,7 @@
 | F04（LHA） | `crates/codecs/tests/lha.rs` の 10 テスト（stored、literal-only、重複参照、全 skip、最大距離 lh5/6/7、出力超過、不正表、終端、上限）、CRC-16/ARC 単体テスト |
 | F05（LZMA/LZMA2） | `crates/codecs/tests/lzma.rs` の 13 テスト（liblzma 生成 raw ベクター、辞書/状態/プロパティリセット、継続チャンク、非圧縮チャンク、出力上限、不正距離、切り詰め） |
 
-### formats（108 件）
+### formats（109 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **312 件**（codecs 92、formats 108、extract 41、archive 51、CLI 20）。`--no-default-features` の Store のみビルドでも archive の 43 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **313 件**（codecs 92、formats 109、extract 41、archive 51、CLI 20）。`--no-default-features` の Store のみビルドでも archive の 43 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 312 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 313 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -169,7 +169,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 ## 7. 既知の制約・未実施
 
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、他方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
-- RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）のみ。RAR5 圧縮方式 1〜5、暗号化、ソリッド、複数ボリュームの結合は未実装で、RAR4 は識別のみ。7z は Copy/LZMA/LZMA2・BCJ x86/ARM/ARMThumb/PowerPC/SPARC・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2/IA64 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
+- RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）のみ。RAR5 圧縮方式 1〜5、暗号化、ソリッド、複数ボリュームの結合は未実装で、RAR4 は識別のみ。7z は Copy/LZMA/LZMA2/bzip2/Deflate・BCJ x86/ARM/ARMThumb/PowerPC/SPARC・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2/IA64 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
 - 非 ZIP 形式は初期実装として、アダプターが復号済みペイロードを上限付きメモリバッファ（`max_normalized_bytes`、既定 512 MiB）へ正規化する。`tar.gz`・LHA・7z・RAR5 は開く段階で復号が走るため、ZIP のようなチャンク単位の逐次展開、開く段階の Ctrl-C、進捗通知、巨大書庫の低メモリ処理はまだ保証しない。7z ソリッドの複数項目は項目ごとにフォルダーを復号する。
 - 基本設計の候補形式 `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は未実装。`.xz` / `.bz2` / `.zst` 単体、`.Z`、`.iso`、`.wim`、`.dmg` も未実装。
 - `.deb` は ar メンバーを一覧・選択展開するもので、`control.tar.*` / `data.tar.*` のネストを自動展開しない。`.cpio` は newc/crc のみで旧 binary/odc と gzip 圧縮 initramfs の自動複合展開は未対応。LZ4 はプリセット辞書 ID と legacy 形式を拒否する。
@@ -204,6 +204,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **ZIP 方法 12 (bzip2) / 14 (LZMA)（タスク10）**: `CompressionMethod::Bzip2` / `Lzma` を追加し、計画で許可、展開エンジンで bzip2 / ZIP LZMA ヘッダー（version + props size 5 + props + raw LZMA1）を復号する。Python zipfile 生成の参照 ZIP で verify / extract 一致を確認。ZIP LZMA の辞書上限は 64MiB。
 - **7z BCJ x86 コーダー（タスク10）**: 7z コーダー ID `03 03 01 03` を `SevenZMethod::BcjX86` として解析し、LZMA2 復号後のフォルダー出力へ x86 BCJ 変換を適用する。既存の `bcj.7z` 実フィクスチャで alpha/beta/gamma の展開一致を確認。
 - **7z 追加フィルター（タスク10）**: 7z コーダー ID `03 03 05 01` (ARM)、`03 03 07 01` (ARMThumb)、`03 03 02 05` (PowerPC)、`03 03 08 05` (SPARC)、`03` (Delta) を解析・適用する。py7zr 1.1.4 生成の `arm.7z` / `armthumb.7z` / `powerpc.7z` / `sparc.7z` / `delta.7z` 参照フィクスチャで展開一致を確認（formats テスト）。
+- **7z bzip2 / Deflate コーダー（タスク10）**: 7z コーダー ID `04 02 02` (bzip2) と `04 01 08` (Deflate) を解析・復号する。py7zr 1.1.4 生成の `bzip2.7z` / `deflate.7z` 参照フィクスチャで展開一致を確認。
 - **DEFLATE 動的 Huffman 表の再利用（タスク4）**: `HuffmanTable::rebuild_from_lengths` / `clear_reusable` を追加し、シンボル配列と 9bit 高速ルックアップ表のバッファを動的ブロック・項目間で再利用する（固定表キャッシュと共有中の場合は新しいバッファへフォールバック）。不正なヘッダーでは既存表を変更しない。ポインタ再利用の単体テストを追加。SIMD 化は未実施。
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5 の圧縮項目は未対応のまま。GZIP/LZ4 の圧縮入力自体は `read_all_bounded` でメモリへ読むため、入力側を含む完全な逐次読みは未完了。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

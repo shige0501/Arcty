@@ -599,6 +599,37 @@ impl Archive {
         adapters::cab::open_cab_multi_spooled(cabinets, limits, ErrorStage::Open)
     }
 
+    /// Open a multi-volume RAR4/RAR5 set supplied as ordered volume paths.
+    /// The first path is the first volume; subsequent paths must be the
+    /// continuation volumes in order. Compressed, solid and split entries are
+    /// decoded in archive order into a disk spool.
+    pub fn open_rar_files<P: AsRef<Path>>(
+        paths: &[P],
+        limits: &IndexLimits,
+    ) -> Result<Self, ArchiveError> {
+        let mut parts = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path = path.as_ref();
+            let input = crate::input::FileInput::open(path).map_err(|error| {
+                ArchiveError::io(
+                    ErrorStage::Open,
+                    format!("could not open RAR volume {}: {error}", path.display()),
+                )
+            })?;
+            parts.push(adapters::read_all_bounded(
+                &input,
+                limits,
+                ErrorStage::Open,
+            )?);
+        }
+        Self::open_rar_parts(&parts, limits)
+    }
+
+    /// In-memory equivalent of [`Archive::open_rar_files`].
+    pub fn open_rar_parts(parts: &[Vec<u8>], limits: &IndexLimits) -> Result<Self, ArchiveError> {
+        adapters::rar::open_rar_multi_spooled(parts, limits, ErrorStage::Open)
+    }
+
     /// Build a session from any repeatable input adapter.
     pub fn from_input(
         input: Arc<dyn ArchiveInput>,

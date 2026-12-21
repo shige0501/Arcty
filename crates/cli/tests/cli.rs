@@ -1926,3 +1926,49 @@ fn extract_7z_ppmd_member() {
         b"arcty 7z ppmd fixture line\n".repeat(300)
     );
 }
+
+#[test]
+fn extract_multi_volume_rar_with_rar_part_option() {
+    let temp = TestDir::new("rar-multi");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar");
+    let p1 = base.join("rar5_multi.part1.rar");
+    let p2 = base.join("rar5_multi.part2.rar");
+    let verify = Command::new(binary())
+        .args(["verify", "--rar-part"])
+        .arg(&p2)
+        .arg(&p1)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 1/1 entries"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--rar-part"])
+        .arg(&p2)
+        .args(["-o"])
+        .arg(&out)
+        .arg(&p1)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    let expected: Vec<u8> = (0..3000usize)
+        .map(|i| ((i * 37 + 11) & 255) as u8)
+        .collect();
+    assert_eq!(fs::read(out.join("big.bin")).unwrap(), expected);
+    let reversed = Command::new(binary())
+        .args(["verify", "--rar-part"])
+        .arg(&p1)
+        .arg(&p2)
+        .output()
+        .unwrap();
+    assert_eq!(reversed.status.code(), Some(1));
+    let combined = Command::new(binary())
+        .args(["verify", "--cab-part"])
+        .arg(&p2)
+        .arg("--rar-part")
+        .arg(&p2)
+        .arg(&p1)
+        .output()
+        .unwrap();
+    assert_eq!(combined.status.code(), Some(2));
+}

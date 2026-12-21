@@ -2575,3 +2575,43 @@ fn malformed_multi_cabinet_parts_never_panic() {
         }
     }
 }
+
+#[test]
+fn supports_multi_volume_rar_sets_across_parts() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar");
+    let paths = [
+        base.join("rar5_multi.part1.rar"),
+        base.join("rar5_multi.part2.rar"),
+    ];
+    let archive = Archive::open_rar_files(&paths, &arcty_formats::IndexLimits::default()).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].name, "big.bin");
+    assert_eq!(page.entries[0].uncompressed_size, Some(3000));
+    let expected: Vec<u8> = (0..3000usize)
+        .map(|i| ((i * 37 + 11) & 255) as u8)
+        .collect();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["big.bin"], expected);
+    let parts = [fs::read(&paths[0]).unwrap(), fs::read(&paths[1]).unwrap()];
+    let in_memory =
+        Archive::open_rar_parts(&parts, &arcty_formats::IndexLimits::default()).unwrap();
+    let plan = in_memory
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = in_memory
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["big.bin"], expected);
+    let reversed = [paths[1].clone(), paths[0].clone()];
+    assert!(Archive::open_rar_files(&reversed, &arcty_formats::IndexLimits::default()).is_err());
+}

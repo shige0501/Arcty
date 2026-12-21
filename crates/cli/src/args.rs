@@ -38,6 +38,8 @@ OPTIONS:
   --max-normalized-bytes <BYTES> Memory budget for non-ZIP decoded payloads (default: 512MiB).
   --cab-part <FILE>  Additional cabinet part for a multi-cabinet set; repeat in cabinet order
                      after the primary .cab path. Supported by probe/list/verify/extract.
+  --rar-part <FILE>  Additional RAR volume for a multi-volume set; repeat in volume order after
+                     the primary .rar path. Supported by probe/list/verify/extract.
   --jobs <N>         Worker threads for verify/extract (0=auto, default: 0). In multi-input or
                      directory mode, workers process archives in parallel and each archive runs sequentially.
   -h, --help         Show this help.
@@ -107,6 +109,7 @@ pub(crate) struct Options {
     pub(crate) deb_control: bool,
     pub(crate) zstd_dict: Option<PathBuf>,
     pub(crate) cab_parts: Vec<PathBuf>,
+    pub(crate) rar_parts: Vec<PathBuf>,
 }
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -127,6 +130,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         deb_control: false,
         zstd_dict: None,
         cab_parts: Vec::new(),
+        rar_parts: Vec::new(),
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -228,6 +232,10 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
                     .next()
                     .ok_or("--cab-part requires a cabinet part path")?;
                 options.cab_parts.push(PathBuf::from(value));
+            }
+            Some("--rar-part") => {
+                let value = args.next().ok_or("--rar-part requires a RAR volume path")?;
+                options.rar_parts.push(PathBuf::from(value));
             }
             Some("--jobs") => {
                 let value = args.next().ok_or("--jobs requires a number")?;

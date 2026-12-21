@@ -32,7 +32,12 @@ pub(crate) fn open_archive(
     } else {
         None
     };
-    let archive = if !options.cab_parts.is_empty() {
+    let archive = if !options.rar_parts.is_empty() {
+        let mut paths = Vec::with_capacity(options.rar_parts.len() + 1);
+        paths.push(path.to_path_buf());
+        paths.extend(options.rar_parts.iter().cloned());
+        Archive::open_rar_files(&paths, &limits)?
+    } else if !options.cab_parts.is_empty() {
         let mut paths = Vec::with_capacity(options.cab_parts.len() + 1);
         paths.push(path.to_path_buf());
         paths.extend(options.cab_parts.iter().cloned());

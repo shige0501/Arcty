@@ -554,19 +554,104 @@ fn rar_method_byte(method: rar_reader::Method) -> u8 {
     }
 }
 
-/// Decode RAR4/RAR5 entries (including compressed and solid streams) into a
-/// disk spool with `rar-reader`. Only extracted entries stay in memory during
-/// their write; the archive index references spool ranges.
+fn rar_reader_limits(limits: &IndexLimits) -> rar_reader::Limits {
+    let mut reader_limits = rar_reader::Limits::default();
+    reader_limits.max_entries = u32::try_from(limits.max_entries).unwrap_or(u32::MAX);
+    reader_limits
+}
+
 pub(crate) fn open_rar_spooled(
     input: &dyn ArchiveInput,
     limits: &IndexLimits,
     stage: ErrorStage,
 ) -> Result<crate::archive::Archive, ArchiveError> {
-    let mut reader_limits = rar_reader::Limits::default();
-    reader_limits.max_entries = u32::try_from(limits.max_entries).unwrap_or(u32::MAX);
-    let mut archive =
-        rar_reader::Archive::with_limits(RarInputReader { input, position: 0 }, reader_limits)
-            .map_err(|error| format_data(stage, format!("RAR: {error}")))?;
+    let archive = rar_reader::Archive::with_limits(
+        RarInputReader { input, position: 0 },
+        rar_reader_limits(limits),
+    )
+    .map_err(|error| format_data(stage, format!("RAR: {error}")))?;
+    spool_rar_archive(archive, stage)
+}
+
+/// In-memory volume reader for multi-volume RAR sets.
+struct RarSliceReader<'a> {
+    bytes: &'a [u8],
+    position: u64,
+}
+
+impl std::io::Read for RarSliceReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let len = self.bytes.len() as u64;
+        if self.position >= len || buf.is_empty() {
+            return Ok(0);
+        }
+        let available = usize::try_from(len - self.position).unwrap_or(usize::MAX);
+        let count = available.min(buf.len());
+        let start = self.position as usize;
+        buf[..count].copy_from_slice(&self.bytes[start..start + count]);
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl std::io::Seek for RarSliceReader<'_> {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+        let new_position = match position {
+            std::io::SeekFrom::Start(value) => value,
+            std::io::SeekFrom::Current(delta) => self
+                .position
+                .checked_add_signed(delta)
+                .ok_or_else(|| std::io::Error::other("RAR seek position overflows"))?,
+            std::io::SeekFrom::End(delta) => (self.bytes.len() as u64)
+                .checked_add_signed(delta)
+                .ok_or_else(|| std::io::Error::other("RAR seek position overflows"))?,
+        };
+        self.position = new_position;
+        Ok(new_position)
+    }
+}
+
+/// Decode a multi-volume RAR4/RAR5 set supplied as ordered volume byte slices.
+pub(crate) fn open_rar_multi_spooled(
+    parts: &[Vec<u8>],
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<crate::archive::Archive, ArchiveError> {
+    let Some(first) = parts.first() else {
+        return Err(format_data(
+            stage,
+            "multi-volume RAR requires at least one volume".to_owned(),
+        ));
+    };
+    let archive = rar_reader::Archive::with_volumes(
+        RarSliceReader {
+            bytes: first,
+            position: 0,
+        },
+        |index| {
+            let index = index as usize;
+            if index < parts.len() {
+                Ok(Some(RarSliceReader {
+                    bytes: &parts[index],
+                    position: 0,
+                }))
+            } else {
+                Ok(None)
+            }
+        },
+        rar_reader_limits(limits),
+    )
+    .map_err(|error| format_data(stage, format!("RAR: {error}")))?;
+    spool_rar_archive(archive, stage)
+}
+
+/// Decode RAR4/RAR5 entries (including compressed and solid streams) into a
+/// disk spool with `rar-reader`. Only extracted entries stay in memory during
+/// their write; the archive index references spool ranges.
+fn spool_rar_archive<R: std::io::Read + std::io::Seek>(
+    mut archive: rar_reader::Archive<R>,
+    stage: ErrorStage,
+) -> Result<crate::archive::Archive, ArchiveError> {
     let metadata = archive.entries().to_vec();
     let (mut spool_file, spool_path) = crate::spool::create_spool()
         .map_err(|error| format_data(stage, format!("could not create RAR spool: {error}")))?;

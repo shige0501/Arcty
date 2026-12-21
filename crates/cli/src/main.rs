@@ -41,6 +41,7 @@ fn run() -> u8 {
             || !options.entries.is_empty()
             || options.legacy
             || !options.cab_parts.is_empty()
+            || !options.rar_parts.is_empty()
         {
             return usage_error("export accepts only --workspace and --output");
         }
@@ -61,6 +62,18 @@ fn run() -> u8 {
     {
         return usage_error(
             "--cab-part requires exactly one primary .cab path and cannot be combined with --deb-data, --deb-control, --zstd-dict or batch mode",
+        );
+    }
+    if !options.rar_parts.is_empty()
+        && (options.inputs.len() != 1
+            || options.deb_data
+            || options.deb_control
+            || options.zstd_dict.is_some()
+            || !options.cab_parts.is_empty()
+            || batch::is_batch(&options))
+    {
+        return usage_error(
+            "--rar-part requires exactly one primary .rar path and cannot be combined with --cab-part, --deb-data, --deb-control, --zstd-dict or batch mode",
         );
     }
     if batch::is_batch(&options) {

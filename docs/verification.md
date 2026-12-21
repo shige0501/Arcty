@@ -209,6 +209,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **`.cpio.Z` 自動複合展開（タスク10）**: `.Z` スプール先頭が CPIO `newc`/`crc`/`odc`/binary マジックなら `cpio.Z` として遅延 CPIO 索引化する。facade テストを追加。
 - **TAR GNU base-256 数値フィールド（タスク10）**: 先頭バイトの高位ビットで識別する base-256 数値を size/uid/gid/mtime 等で解析し、負値と u64 オーバーフローは `InvalidOctal` として拒否する。テストを追加。
 - **plain TAR の probe 直読み（タスク1）**: `probe_input` が plain TAR を `read_all_bounded` で全読みしていた経路を修正し、先頭512バイトのヘッダー確認後 `TarArchive::parse_input` で直接索引を数えるようにした。`max_normalized_bytes=128` の TAR 4KiB で probe が成功する facade テストを追加。
+- **LHA / 7z の probe スプール経路（タスク1）**: `probe_input` が LHA / 7z を `read_all_bounded` で全読みしていた経路を修正し、`open_lha_spooled` / `open_sevenz_spooled` を直接使うようにした。
 - **DEFLATE 動的 Huffman 表の再利用（タスク4）**: `HuffmanTable::rebuild_from_lengths` / `clear_reusable` を追加し、シンボル配列と 9bit 高速ルックアップ表のバッファを動的ブロック・項目間で再利用する（固定表キャッシュと共有中の場合は新しいバッファへフォールバック）。不正なヘッダーでは既存表を変更しない。ポインタ再利用の単体テストを追加。SIMD 化は未実施。
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5 の圧縮項目は未対応のまま。GZIP/LZ4 の圧縮入力自体は `read_all_bounded` でメモリへ読むため、入力側を含む完全な逐次読みは未完了。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、DEFLATE 圧縮中心・大容量項目・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

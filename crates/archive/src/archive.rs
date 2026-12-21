@@ -532,7 +532,7 @@ fn probe_input(
     limits: &IndexLimits,
     stage: ErrorStage,
 ) -> Result<ProbeReport, ArchiveError> {
-    let prefix = adapters::read_prefix(input, 16, stage)?;
+    let prefix = adapters::read_prefix(input, 32, stage)?;
     if adapters::looks_like_zip(&prefix) {
         let index = ArchiveIndex::parse_zip(input, limits)
             .map_err(|error| ArchiveError::from_format(stage, error))?;
@@ -565,6 +565,22 @@ fn probe_input(
             format,
             entry_count: index.len(),
             warnings: Vec::new(),
+        });
+    }
+    if prefix.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        let archive = adapters::sevenz::open_sevenz_spooled(input, limits, stage)?;
+        return Ok(ProbeReport {
+            format: archive.format,
+            entry_count: archive.index.len(),
+            warnings: archive.warnings,
+        });
+    }
+    if adapters::lha::looks_like_lha(&prefix) || path_hint.is_some_and(adapters::lha::is_lha_name) {
+        let archive = adapters::lha::open_lha_spooled(input, limits, stage)?;
+        return Ok(ProbeReport {
+            format: archive.format,
+            entry_count: archive.index.len(),
+            warnings: archive.warnings,
         });
     }
     if adapters::compress::looks_like_compress(&prefix) {

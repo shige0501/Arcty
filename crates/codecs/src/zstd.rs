@@ -31,6 +31,109 @@ impl fmt::Display for ZstdError {
 
 impl std::error::Error for ZstdError {}
 
+fn frame_ranges(input: &[u8]) -> Result<Vec<(usize, usize)>, ZstdError> {
+    let mut ranges = Vec::new();
+    let mut pos = 0usize;
+    let read_u32 = |data: &[u8], offset: usize| -> Result<u32, ZstdError> {
+        data.get(offset..offset + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .ok_or_else(|| ZstdError::Decode("truncated Zstandard frame".to_owned()))
+    };
+    while pos < input.len() {
+        let start = pos;
+        let magic = read_u32(input, pos)?;
+        pos += 4;
+        if (0x184D_2A50..=0x184D_2A5F).contains(&magic) {
+            let size = read_u32(input, pos)? as usize;
+            pos += 4;
+            let end = pos
+                .checked_add(size)
+                .filter(|&end| end <= input.len())
+                .ok_or_else(|| ZstdError::Decode("truncated skippable frame".to_owned()))?;
+            pos = end;
+            ranges.push((start, pos));
+            continue;
+        }
+        if magic != 0xFD2F_B528 {
+            return Err(ZstdError::Decode(
+                "Zstandard frame magic mismatch".to_owned(),
+            ));
+        }
+        let descriptor = *input
+            .get(pos)
+            .ok_or_else(|| ZstdError::Decode("truncated Zstandard frame descriptor".to_owned()))?;
+        pos += 1;
+        if descriptor & 0x08 != 0 {
+            return Err(ZstdError::Decode(
+                "reserved Zstandard frame bit is set".to_owned(),
+            ));
+        }
+        let content_size_flag = descriptor >> 6;
+        let single_segment = descriptor & 0x20 != 0;
+        let checksum = descriptor & 0x04 != 0;
+        let dict_id_flag = descriptor & 0x03;
+        if !single_segment {
+            pos += 1;
+            if pos > input.len() {
+                return Err(ZstdError::Decode(
+                    "truncated Zstandard window descriptor".to_owned(),
+                ));
+            }
+        }
+        let dict_size = match dict_id_flag {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 4,
+        };
+        pos += dict_size;
+        let content_size = match content_size_flag {
+            0 => usize::from(single_segment),
+            1 => 2,
+            2 => 4,
+            _ => 8,
+        };
+        pos += content_size;
+        if pos > input.len() {
+            return Err(ZstdError::Decode(
+                "truncated Zstandard frame header".to_owned(),
+            ));
+        }
+        loop {
+            let header = input
+                .get(pos..pos + 3)
+                .ok_or_else(|| ZstdError::Decode("truncated Zstandard block header".to_owned()))?;
+            let value =
+                u32::from(header[0]) | (u32::from(header[1]) << 8) | (u32::from(header[2]) << 16);
+            let last = value & 1 != 0;
+            let block_type = (value >> 1) & 3;
+            let size = (value >> 3) as usize;
+            if block_type == 3 {
+                return Err(ZstdError::Decode(
+                    "reserved Zstandard block type".to_owned(),
+                ));
+            }
+            pos += 3;
+            let payload = if block_type == 1 { 1 } else { size };
+            pos = pos
+                .checked_add(payload)
+                .filter(|&end| end <= input.len())
+                .ok_or_else(|| ZstdError::Decode("truncated Zstandard block".to_owned()))?;
+            if last {
+                break;
+            }
+        }
+        if checksum {
+            pos += 4;
+            if pos > input.len() {
+                return Err(ZstdError::Decode("truncated Zstandard checksum".to_owned()));
+            }
+        }
+        ranges.push((start, pos));
+    }
+    Ok(ranges)
+}
+
 /// Decode one or more concatenated Zstandard frames into a bounded sink.
 pub fn decompress_zstd_to_sink(
     input: &[u8],
@@ -50,6 +153,61 @@ pub fn decompress_zstd_with_dictionary_to_sink(
 ) -> Result<u64, ZstdError> {
     if input.is_empty() {
         return Err(ZstdError::Decode("empty input".to_owned()));
+    }
+    let ranges = frame_ranges(input)?;
+    if ranges.len() > 1 {
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(ranges.len());
+        if workers > 1 {
+            type Slot = std::sync::Mutex<Option<Result<Vec<u8>, ZstdError>>>;
+            let results: Vec<Slot> = (0..ranges.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= ranges.len() {
+                            break;
+                        }
+                        let (start, end) = ranges[index];
+                        let result = match dictionary {
+                            Some(dict) => decompress_zstd_with_dictionary(
+                                &input[start..end],
+                                max_output,
+                                dict,
+                            ),
+                            None => decompress_zstd(&input[start..end], max_output),
+                        };
+                        *results[index].lock().unwrap() = Some(result);
+                    });
+                }
+            });
+            let mut total = 0u64;
+            for slot in results {
+                let result = slot
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .ok_or_else(|| {
+                        ZstdError::Decode("Zstandard frame worker produced no result".to_owned())
+                    })??;
+                let next_total = total
+                    .checked_add(result.len() as u64)
+                    .filter(|&end| end <= max_output)
+                    .ok_or(ZstdError::OutputLimitExceeded {
+                        limit: max_output,
+                        produced: total,
+                    })?;
+                if !result.is_empty() {
+                    sink(&result).map_err(ZstdError::Sink)?;
+                }
+                total = next_total;
+            }
+            return Ok(total);
+        }
     }
     let mut remaining = input;
     let mut total = 0u64;

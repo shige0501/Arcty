@@ -596,9 +596,42 @@ fn supports_7z_and_rar5_store_through_the_cli() {
 
     let compressed_rar =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar/rar5_method1.rar");
-    let denied = Command::new(binary())
+    let verified = Command::new(binary())
         .arg("verify")
         .arg(&compressed_rar)
+        .output()
+        .unwrap();
+    assert!(verified.status.success(), "{}", stderr(&verified));
+    assert!(stdout(&verified).contains("verified 1/1 entries"));
+    let compressed_out = temp.path().join("rar-compressed-out");
+    let extract_compressed = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&compressed_out)
+        .arg(&compressed_rar)
+        .output()
+        .unwrap();
+    assert!(
+        extract_compressed.status.success(),
+        "{}",
+        stderr(&extract_compressed)
+    );
+    assert_eq!(
+        fs::read(compressed_out.join("repeat.txt")).unwrap(),
+        b"arcty rar5 compression fixture line\n".repeat(200)
+    );
+    let rar4_compressed =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar/rar4_method3.rar");
+    let verified = Command::new(binary())
+        .arg("verify")
+        .arg(&rar4_compressed)
+        .output()
+        .unwrap();
+    assert!(verified.status.success(), "{}", stderr(&verified));
+    let denied = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/rar/rar5_encrypted_entry.rar");
+    let denied = Command::new(binary())
+        .arg("verify")
+        .arg(denied)
         .output()
         .unwrap();
     assert_eq!(denied.status.code(), Some(1));

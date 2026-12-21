@@ -1,5 +1,6 @@
 //! RAR5 adapter: plaintext headers and Store entries.
 
+use arcty_codecs::crc32::Crc32;
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
     EntryId, EntryKind, IndexLimits, RarArchive, RarEntryKind, RarError, RarLimits, RarMethod,
@@ -477,4 +478,224 @@ pub(crate) fn open_rar4_at(
         ArchiveFormat::Rar,
         ArchiveIndex::from_normalized_entries(entries),
     ))
+}
+
+/// Reader/Seek adapter over Arcty's range-addressed input for `rar-reader`.
+struct RarInputReader<'a> {
+    input: &'a dyn ArchiveInput,
+    position: u64,
+}
+
+impl std::io::Read for RarInputReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let len = self.input.len();
+        if self.position >= len || buf.is_empty() {
+            return Ok(0);
+        }
+        let count = usize::try_from(len - self.position)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        self.input
+            .read_exact_at(self.position, &mut buf[..count])
+            .map_err(|error| std::io::Error::other(error.message))?;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl std::io::Seek for RarInputReader<'_> {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+        let new_position = match position {
+            std::io::SeekFrom::Start(value) => value,
+            std::io::SeekFrom::Current(delta) => self
+                .position
+                .checked_add_signed(delta)
+                .ok_or_else(|| std::io::Error::other("RAR seek position overflows"))?,
+            std::io::SeekFrom::End(delta) => self
+                .input
+                .len()
+                .checked_add_signed(delta)
+                .ok_or_else(|| std::io::Error::other("RAR seek position overflows"))?,
+        };
+        self.position = new_position;
+        Ok(new_position)
+    }
+}
+
+struct RarHashingWriter<'a> {
+    file: &'a mut std::fs::File,
+    crc: Crc32,
+    length: u64,
+}
+
+impl std::io::Write for RarHashingWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = std::io::Write::write(self.file, buf)?;
+        self.crc.update(&buf[..written]);
+        self.length += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(self.file)
+    }
+}
+
+fn rar_method_byte(method: rar_reader::Method) -> u8 {
+    match method {
+        rar_reader::Method::Store => 0x30,
+        rar_reader::Method::Fastest => 0x31,
+        rar_reader::Method::Fast => 0x32,
+        rar_reader::Method::Normal => 0x33,
+        rar_reader::Method::Good => 0x34,
+        rar_reader::Method::Best => 0x35,
+        rar_reader::Method::Unknown(value) => value,
+        _ => 0xFF,
+    }
+}
+
+/// Decode RAR4/RAR5 entries (including compressed and solid streams) into a
+/// disk spool with `rar-reader`. Only extracted entries stay in memory during
+/// their write; the archive index references spool ranges.
+pub(crate) fn open_rar_spooled(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<crate::archive::Archive, ArchiveError> {
+    let mut reader_limits = rar_reader::Limits::default();
+    reader_limits.max_entries = u32::try_from(limits.max_entries).unwrap_or(u32::MAX);
+    let mut archive =
+        rar_reader::Archive::with_limits(RarInputReader { input, position: 0 }, reader_limits)
+            .map_err(|error| format_data(stage, format!("RAR: {error}")))?;
+    let metadata = archive.entries().to_vec();
+    let (mut spool_file, spool_path) = crate::spool::create_spool()
+        .map_err(|error| format_data(stage, format!("could not create RAR spool: {error}")))?;
+    let mut spool_offset = 0u64;
+    let mut entries = Vec::with_capacity(metadata.len());
+    for (index, entry) in metadata.iter().enumerate() {
+        let kind = match entry.kind {
+            rar_reader::EntryKind::File => EntryKind::File,
+            rar_reader::EntryKind::Directory => EntryKind::Directory,
+            _ => EntryKind::Symlink,
+        };
+        let raw_name = entry.name.as_bytes().to_vec();
+        let mut flags = 0u16;
+        if entry.encrypted {
+            flags |= 0x0001;
+        }
+        let mut method = CompressionMethod::Rar(rar_method_byte(entry.method));
+        let mut data_range = ByteRange::new(spool_offset, 0).expect("empty byte range");
+        let mut crc32_value = 0u32;
+        let mut has_integrity = false;
+        let mut uncompressed_size = entry.size;
+        let mut compressed_size = entry.packed_size;
+        if kind == EntryKind::File && !entry.encrypted {
+            let mut writer = RarHashingWriter {
+                file: &mut spool_file,
+                crc: Crc32::new(),
+                length: 0,
+            };
+            match archive.extract(index, &mut writer) {
+                Ok(length) => {
+                    let crc = writer.crc.clone().finalize();
+                    let _ = writer.length;
+                    data_range = ByteRange::new(spool_offset, length).ok_or_else(|| {
+                        format_data(stage, "RAR spool range overflows".to_owned())
+                    })?;
+                    spool_offset += length;
+                    crc32_value = crc;
+                    has_integrity = true;
+                    uncompressed_size = length;
+                    method = CompressionMethod::Store;
+                }
+                Err(rar_reader::Error::Unsupported(rar_reader::Unsupported::EncryptedData)) => {
+                    flags |= 0x0001;
+                    uncompressed_size = entry.size;
+                    compressed_size = entry.packed_size;
+                }
+                Err(error) => {
+                    crate::spool::discard_spool(spool_file, &spool_path);
+                    return Err(format_data(stage, format!("RAR: {error}")));
+                }
+            }
+        } else if kind != EntryKind::File {
+            method = CompressionMethod::Store;
+            uncompressed_size = 0;
+            compressed_size = 0;
+            data_range = ByteRange::new(spool_offset, 0).expect("empty byte range");
+        }
+        entries.push(ArchiveEntry {
+            id: EntryId(index as u32),
+            raw_name: raw_name.clone(),
+            name_encoding: name_encoding(&raw_name),
+            unicode_path: UnicodePathState::Absent,
+            method,
+            flags,
+            crc32: crc32_value,
+            compressed_size,
+            uncompressed_size,
+            local_header_offset: 0,
+            data_range,
+            descriptor_kind: DescriptorKind::None,
+            kind,
+            external_attributes: 0,
+            version_made_by: 0,
+            decoded: false,
+            has_integrity,
+            zip64: false,
+        });
+    }
+    let spool_input = match crate::spool::finish_spool(spool_file, spool_path.clone()) {
+        Ok(input) => input,
+        Err(error) => {
+            crate::spool::remove_spool_path(&spool_path);
+            return Err(format_data(
+                stage,
+                format!("could not seal RAR spool: {error}"),
+            ));
+        }
+    };
+    Ok(crate::archive::Archive::from_parts(
+        ArchiveFormat::Rar,
+        crate::normalized::NormalizedParts {
+            input: spool_input,
+            index: ArchiveIndex::from_normalized_entries(entries),
+            warnings: Vec::new(),
+        },
+    ))
+}
+
+/// Open RAR4/RAR5 with the lazy Store path when possible, or spool through
+/// `rar-reader` when any file entry needs real decompression.
+pub(crate) fn open_rar_auto(
+    input: std::sync::Arc<dyn ArchiveInput>,
+    rar4: bool,
+    start: u64,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<crate::archive::Archive, ArchiveError> {
+    let (format, index) = if rar4 {
+        open_rar4_at(&*input, start, limits, stage)?
+    } else {
+        open_rar(&*input, limits, stage)?
+    };
+    if needs_rar_spool(&index) {
+        return open_rar_spooled(&*input, limits, stage);
+    }
+    Ok(crate::archive::Archive::from_parts(
+        format,
+        crate::normalized::NormalizedParts {
+            input,
+            index,
+            warnings: Vec::new(),
+        },
+    ))
+}
+
+/// True when the lazy RAR index contains a file that needs real
+/// decompression instead of a direct Store range.
+pub(crate) fn needs_rar_spool(index: &ArchiveIndex) -> bool {
+    index.entries().iter().any(|entry| {
+        entry.kind == EntryKind::File && matches!(entry.method, CompressionMethod::Rar(_))
+    })
 }

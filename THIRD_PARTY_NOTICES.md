@@ -23,6 +23,7 @@ license text.
 | objc2 | 0.6.5 | MIT |
 | objc2-encode | 4.1.0 | MIT |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
+| rar-reader | 0.1.0 | BSD-2-Clause |
 | ruzstd | 0.9.1（`vendor/ruzstd` にローカルパッチ版） | MIT |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
@@ -71,3 +72,31 @@ Apache-2.0. The source is vendored under `vendor/lzxd`; the local patch fixes
 E8 translation for an absolute offset of zero (matching CAB LZX / libmspack
 behavior). The upstream license texts are included as `vendor/lzxd/LICENSE-MIT`
 and `vendor/lzxd/LICENSE-APACHE`.
+
+
+## rar-reader
+
+RAR4/RAR5 compressed, solid, filtered and BLAKE2sp entries are decoded with
+`rar-reader` 0.1.0 (pure Rust, no runtime dependencies beyond std), a port of
+libarchive's RAR readers. It is distributed under the BSD-2-Clause license:
+
+```text
+Copyright (c) 2003-2007 Tim Kientzle
+Copyright (c) 2011 Andres Mejia
+Copyright (c) 2018 Grzegorz Antoniak (http://antoniak.org)
+Copyright (c) 2026 Josh Lambert
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE.
+```

@@ -98,6 +98,7 @@ flags can be checked.
 | `rar5_multi.part1.rar` | 2048 | `b485e4a50119dc685a75bbfbbcfe845863a232af7f9004c63fc0ed25ccfd47f6` | First volume: volume flag, split-after entry, end header points to next volume, 71 bytes of trailing volume padding |
 | `rar5_multi.part2.rar` | 1156 | `fe160d4a8710e2e95d457910391c7aa6dee9a827cbd2894fb9679e91b78f1a1a` | Second volume: volume + volume-number flags (number 1), split-before entry |
 | `rar4_store.rar` | 81 | `745767b0021a39403268be1ca90b886de6c043c094eff888818ed0cdb2422b28` | Real RAR4 Store archive used to check explicit RAR4 rejection |
+| `rar4_method3.rar` | 144 | `362982378043036a3fa87befb0cb018e2e281a775678956190101ebc65b4fc3d` | RAR4 LZSS compressed (`-ma4 -m3`) copy of `repeat.txt`; generated with RAR 6.24 and verified with `unrar t` |
 
 All fixtures are stored in the repository as-is. SFX rejection is tested in
 `crates/formats/tests/rar.rs` by prepending synthetic bytes to the real RAR5

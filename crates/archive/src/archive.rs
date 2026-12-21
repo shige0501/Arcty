@@ -645,22 +645,10 @@ impl Archive {
             });
         }
         if prefix.starts_with(b"Rar!\x1a\x07\x00") {
-            let (format, index) = adapters::rar::open_rar4(&*input, limits, stage)?;
-            return Ok(Self {
-                input,
-                index,
-                format,
-                warnings: Vec::new(),
-            });
+            return adapters::rar::open_rar_auto(input.clone(), true, 0, limits, stage);
         }
         if prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
-            let (format, index) = adapters::open_rar(&*input, limits, stage)?;
-            return Ok(Self {
-                input,
-                index,
-                format,
-                warnings: Vec::new(),
-            });
+            return adapters::rar::open_rar_auto(input.clone(), false, 0, limits, stage);
         }
         if input.len() >= 22 {
             let lha_prefix = adapters::read_prefix(&*input, 22, stage)?;
@@ -716,13 +704,7 @@ impl Archive {
             }
         }
         if let Some(start) = adapters::rar::locate_rar4(&*input, stage)? {
-            let (format, index) = adapters::rar::open_rar4_at(&*input, start, limits, stage)?;
-            return Ok(Self {
-                input,
-                index,
-                format,
-                warnings: Vec::new(),
-            });
+            return adapters::rar::open_rar_auto(input.clone(), true, start, limits, stage);
         }
         let bytes = adapters::read_all_bounded(&*input, limits, stage)?;
         if let Some(parts) =
@@ -994,6 +976,14 @@ fn probe_input(
     }
     if prefix.starts_with(b"Rar!\x1a\x07\x00") {
         let (format, index) = adapters::rar::open_rar4(input, limits, stage)?;
+        if adapters::rar::needs_rar_spool(&index) {
+            let archive = adapters::rar::open_rar_spooled(input, limits, stage)?;
+            return Ok(ProbeReport {
+                format: archive.format,
+                entry_count: archive.index.len(),
+                warnings: archive.warnings,
+            });
+        }
         return Ok(ProbeReport {
             format,
             entry_count: index.len(),
@@ -1002,6 +992,14 @@ fn probe_input(
     }
     if prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
         let (format, index) = adapters::open_rar(input, limits, stage)?;
+        if adapters::rar::needs_rar_spool(&index) {
+            let archive = adapters::rar::open_rar_spooled(input, limits, stage)?;
+            return Ok(ProbeReport {
+                format: archive.format,
+                entry_count: archive.index.len(),
+                warnings: archive.warnings,
+            });
+        }
         return Ok(ProbeReport {
             format,
             entry_count: index.len(),
@@ -1110,6 +1108,14 @@ fn probe_input(
     }
     if let Some(start) = adapters::rar::locate_rar4(input, stage)? {
         let (format, index) = adapters::rar::open_rar4_at(input, start, limits, stage)?;
+        if adapters::rar::needs_rar_spool(&index) {
+            let archive = adapters::rar::open_rar_spooled(input, limits, stage)?;
+            return Ok(ProbeReport {
+                format: archive.format,
+                entry_count: archive.index.len(),
+                warnings: archive.warnings,
+            });
+        }
         return Ok(ProbeReport {
             format,
             entry_count: index.len(),

@@ -752,39 +752,63 @@ fn supports_rar5_store_listing_verification_and_extraction() {
 }
 
 #[test]
-fn rar5_compressed_encrypted_and_rar4_cases_fail_explicitly() {
-    let compressed = rar_fixture("rar5_method1.rar");
-    let archive = Archive::open_bytes(compressed).unwrap();
-    assert_eq!(archive.list(0, 10).entries[0].name, "repeat.txt");
-    let error = archive
-        .plan(Selection::All, &PlanOptions::default())
-        .unwrap_err();
-    assert_eq!(error.stage, ErrorStage::Plan);
-    assert!(matches!(
-        error.kind,
-        ErrorKind::Plan(PlanErrorKind::UnsupportedMethodName(_))
-    ));
+fn rar5_and_rar4_compressed_entries_extract_and_encrypted_cases_fail_explicitly() {
+    let repeat = b"arcty rar5 compression fixture line\n".repeat(200);
+    for method in 1..=5 {
+        let archive =
+            Archive::open_bytes(rar_fixture(&format!("rar5_method{method}.rar"))).unwrap();
+        assert_eq!(archive.list(0, 10).entries[0].name, "repeat.txt");
+        let plan = archive
+            .plan(Selection::All, &PlanOptions::default())
+            .unwrap();
+        let report = archive.verify(&plan).unwrap();
+        assert!(report.is_all_verified(), "method {method}");
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(
+            completed.workspace.files["repeat.txt"], repeat,
+            "method {method}"
+        );
+    }
 
-    let mixed = rar_fixture("rar5_mixed.rar");
-    let archive = Archive::open_bytes(mixed).unwrap();
-    let page = archive.list(0, 10);
-    assert_eq!(page.entries.len(), 2);
-    let store_index = page
-        .entries
-        .iter()
-        .position(|entry| entry.name == "random.bin")
-        .unwrap();
-    let plan = archive
-        .plan(
-            Selection::single(page.entries[store_index].id),
-            &PlanOptions::default(),
-        )
-        .unwrap();
+    let mixed = Archive::open_bytes(rar_fixture("rar5_mixed.rar")).unwrap();
+    let plan = mixed.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let report = mixed.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
     let control = ExtractionControl::for_plan(&plan);
-    let completed = archive
+    let completed = mixed
         .extract_into(&plan, MemoryWorkspace::new(), &control)
         .unwrap();
+    assert_eq!(completed.workspace.files["repeat.txt"], repeat);
     assert_eq!(completed.workspace.files["random.bin"].len(), 2048);
+
+    let solid = Archive::open_bytes(rar_fixture("rar5_solid.rar")).unwrap();
+    let plan = solid.plan(Selection::All, &PlanOptions::default()).unwrap();
+    let report = solid.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = solid
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    let solid_a = b"solid stream shared prefix alpha beta gamma\n".repeat(150);
+    let mut solid_b = solid_a.clone();
+    solid_b.extend_from_slice(b"second file suffix\n");
+    assert_eq!(completed.workspace.files["solid_a.txt"], solid_a);
+    assert_eq!(completed.workspace.files["solid_b.txt"], solid_b);
+
+    let rar4_compressed = Archive::open_bytes(rar_fixture("rar4_method3.rar")).unwrap();
+    let plan = rar4_compressed
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = rar4_compressed.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = rar4_compressed
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["repeat.txt"], repeat);
 
     let encrypted = rar_fixture("rar5_encrypted_entry.rar");
     let archive = Archive::open_bytes(encrypted).unwrap();

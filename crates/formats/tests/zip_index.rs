@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use arcty_codecs::crc32::crc32;
 use arcty_formats::{
-    ArchiveIndex, ArchiveInput, ByteRange, BytesInput, CompressionMethod, EntryId, EntryKind,
-    FormatError, FormatErrorKind, IndexLimits, InputError, NameEncoding, UnicodePathState,
+    ArchiveIndex, ArchiveInput, ByteRange, BytesInput, CompressionMethod, DescriptorKind, EntryId,
+    EntryKind, FormatError, FormatErrorKind, IndexLimits, InputError, NameEncoding,
+    UnicodePathState,
 };
 
 const EOCD_SIG: u32 = 0x0605_4B50;
@@ -279,7 +280,7 @@ fn rejects_eocd_counts_ranges_and_gaps() {
 }
 
 #[test]
-fn identifies_zip64_and_multi_disk_as_unsupported() {
+fn identifies_missing_zip64_records_and_multi_disk_as_unsupported() {
     let entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     let built = build_zip(&[entry], b"");
     let eocd = built.eocd_offset;
@@ -289,7 +290,7 @@ fn identifies_zip64_and_multi_disk_as_unsupported() {
         assert!(matches!(
             parse(&bad),
             Err(FormatError {
-                kind: FormatErrorKind::UnsupportedZip64,
+                kind: FormatErrorKind::InvalidHeader(_),
                 ..
             })
         ));
@@ -300,7 +301,7 @@ fn identifies_zip64_and_multi_disk_as_unsupported() {
         assert!(matches!(
             parse(&bad),
             Err(FormatError {
-                kind: FormatErrorKind::UnsupportedZip64,
+                kind: FormatErrorKind::InvalidHeader(_),
                 ..
             })
         ));
@@ -339,28 +340,18 @@ fn identifies_zip64_and_multi_disk_as_unsupported() {
 }
 
 #[test]
-fn rejects_zip64_extra_fields_and_entry_size_sentinels() {
+fn accepts_empty_zip64_extra_and_rejects_unresolved_sentinels() {
     let mut entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     entry.central_extra = vec![0x01, 0x00, 0x00, 0x00];
     let built = build_zip(&[entry], b"");
-    assert!(matches!(
-        parse(&built.bytes),
-        Err(FormatError {
-            kind: FormatErrorKind::UnsupportedZip64,
-            ..
-        })
-    ));
+    let index = parse(&built.bytes).unwrap();
+    assert!(index.entries()[0].zip64);
 
     let mut entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     entry.local_extra = vec![0x01, 0x00, 0x00, 0x00];
     let built = build_zip(&[entry], b"");
-    assert!(matches!(
-        parse(&built.bytes),
-        Err(FormatError {
-            kind: FormatErrorKind::UnsupportedZip64,
-            ..
-        })
-    ));
+    let index = parse(&built.bytes).unwrap();
+    assert!(!index.entries()[0].zip64);
 
     let mut entry = Entry::new(b"a".to_vec(), b"a".to_vec()).store();
     entry.compressed_size = u32::MAX;
@@ -368,7 +359,7 @@ fn rejects_zip64_extra_fields_and_entry_size_sentinels() {
     assert!(matches!(
         parse(&built.bytes),
         Err(FormatError {
-            kind: FormatErrorKind::UnsupportedZip64,
+            kind: FormatErrorKind::InvalidHeader(_),
             ..
         })
     ));
@@ -984,4 +975,114 @@ fn write_u16(bytes: &mut [u8], offset: usize, value: u16) {
 fn write_u32(bytes: &mut [u8], offset: usize, value: u32) -> u32 {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     value
+}
+
+#[test]
+fn parses_zip64_eocd_extra_fields_and_store_ranges() {
+    let bytes = build_zip64_store(b"big.txt", b"hello", false);
+    let index = parse(&bytes).unwrap();
+    let entry = &index.entries()[0];
+    assert!(entry.zip64);
+    assert_eq!(entry.compressed_size, 5);
+    assert_eq!(entry.uncompressed_size, 5);
+    assert_eq!(entry.local_header_offset, 0);
+    assert_eq!(entry.data_range.offset(), 30 + 7 + 20);
+    assert_eq!(entry.data_range.len(), 5);
+    assert_eq!(entry.descriptor_kind, DescriptorKind::None);
+}
+
+#[test]
+fn parses_zip64_data_descriptor_with_64bit_sizes() {
+    let bytes = build_zip64_store(b"streamed.txt", b"hello", true);
+    let index = parse(&bytes).unwrap();
+    let entry = &index.entries()[0];
+    assert!(entry.zip64);
+    assert_eq!(entry.flags & 0x0008, 0x0008);
+    assert_eq!(entry.compressed_size, 5);
+    assert_eq!(entry.uncompressed_size, 5);
+    assert_eq!(entry.descriptor_kind, DescriptorKind::WithoutSignature);
+    assert_eq!(entry.data_range.len(), 5);
+}
+
+fn build_zip64_store(name: &[u8], data: &[u8], descriptor: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let crc = crc32(data);
+    let len = data.len() as u64;
+    let flags = if descriptor { 0x0008u16 } else { 0 };
+    bytes.extend_from_slice(&LOCAL_SIG.to_le_bytes());
+    bytes.extend_from_slice(&45u16.to_le_bytes());
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&(if descriptor { 0 } else { crc }).to_le_bytes());
+    bytes.extend_from_slice(&(if descriptor { 0 } else { u32::MAX }).to_le_bytes());
+    bytes.extend_from_slice(&(if descriptor { 0 } else { u32::MAX }).to_le_bytes());
+    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    let local_extra_len: u16 = if descriptor { 0 } else { 20 };
+    bytes.extend_from_slice(&local_extra_len.to_le_bytes());
+    bytes.extend_from_slice(name);
+    if !descriptor {
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(&len.to_le_bytes());
+    }
+    bytes.extend_from_slice(data);
+    if descriptor {
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(&len.to_le_bytes());
+    }
+    let cd_offset = bytes.len() as u64;
+    let mut central = Vec::new();
+    central.extend_from_slice(&CENTRAL_SIG.to_le_bytes());
+    central.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes());
+    central.extend_from_slice(&45u16.to_le_bytes());
+    central.extend_from_slice(&flags.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&u32::MAX.to_le_bytes());
+    central.extend_from_slice(&u32::MAX.to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&28u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+    central.extend_from_slice(&u32::MAX.to_le_bytes());
+    central.extend_from_slice(name);
+    central.extend_from_slice(&1u16.to_le_bytes());
+    central.extend_from_slice(&24u16.to_le_bytes());
+    central.extend_from_slice(&len.to_le_bytes());
+    central.extend_from_slice(&len.to_le_bytes());
+    central.extend_from_slice(&0u64.to_le_bytes());
+    let cd_size = central.len() as u64;
+    bytes.extend_from_slice(&central);
+    let zip64_eocd_offset = bytes.len() as u64;
+    bytes.extend_from_slice(&0x0606_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&44u64.to_le_bytes());
+    bytes.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes());
+    bytes.extend_from_slice(&45u16.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&1u64.to_le_bytes());
+    bytes.extend_from_slice(&1u64.to_le_bytes());
+    bytes.extend_from_slice(&cd_size.to_le_bytes());
+    bytes.extend_from_slice(&cd_offset.to_le_bytes());
+    bytes.extend_from_slice(&0x0706_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&zip64_eocd_offset.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&EOCD_SIG.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    bytes.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
 }

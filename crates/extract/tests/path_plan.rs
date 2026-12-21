@@ -154,6 +154,7 @@ fn name_entry(raw: &[u8], flags: u16, unicode_path: UnicodePathState) -> Archive
         version_made_by: 0,
         decoded: false,
         has_integrity: true,
+        zip64: false,
     }
 }
 

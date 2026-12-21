@@ -134,6 +134,8 @@ pub struct ArchiveEntry {
     /// True when `crc32` is an integrity value supplied by the archive format.
     /// TAR, for example, has no per-entry checksum and sets this to false.
     pub has_integrity: bool,
+    /// True when the central header used ZIP64 sentinels or a ZIP64 extra field.
+    pub zip64: bool,
 }
 
 /// Resource limits applied before allocating index storage.

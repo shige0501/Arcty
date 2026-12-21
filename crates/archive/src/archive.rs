@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use arcty_extract::{
     resolve_entry_name, CancelToken, ExtractionControl, ExtractionPlan, LegacyNameEncoding,
-    PlanOptions, Selection, VerificationReport, Workspace,
+    PlanOptions, ProgressEvent, Selection, VerificationReport, Workspace,
 };
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, BytesInput, CompressionMethod, EntryId, EntryKind,
@@ -121,15 +121,18 @@ impl Archive {
     }
 
     pub fn probe_file(path: impl AsRef<Path>) -> Result<ProbeReport, ArchiveError> {
+        Self::probe_file_with_index_limits(path, &IndexLimits::default())
+    }
+
+    /// Validate a file-backed archive with explicit index limits.
+    pub fn probe_file_with_index_limits(
+        path: impl AsRef<Path>,
+        limits: &IndexLimits,
+    ) -> Result<ProbeReport, ArchiveError> {
         let path = path.as_ref();
         let input = FileInput::open(path)
             .map_err(|error| ArchiveError::io(ErrorStage::Probe, error.to_string()))?;
-        probe_input(
-            &input,
-            Some(path),
-            &IndexLimits::default(),
-            ErrorStage::Probe,
-        )
+        probe_input(&input, Some(path), limits, ErrorStage::Probe)
     }
 
     pub fn open_bytes(bytes: impl Into<Vec<u8>>) -> Result<Self, ArchiveError> {
@@ -272,7 +275,17 @@ impl Archive {
         plan: &ExtractionPlan,
         cancel: &CancelToken,
     ) -> Result<VerificationReport, ArchiveError> {
-        arcty_extract::verify(&*self.input, plan, cancel)
+        self.verify_with_cancel_and_progress(plan, cancel, &mut |_| {})
+    }
+
+    /// Verify a plan and report live per-entry and per-chunk progress.
+    pub fn verify_with_cancel_and_progress(
+        &self,
+        plan: &ExtractionPlan,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(ProgressEvent),
+    ) -> Result<VerificationReport, ArchiveError> {
+        arcty_extract::verify_with_progress(&*self.input, plan, cancel, progress)
             .map_err(|error| ArchiveError::from_extract(ErrorStage::Verify, error))
     }
 
@@ -293,6 +306,17 @@ impl Archive {
         workspace_base: impl AsRef<Path>,
         control: &ExtractionControl,
     ) -> Result<ExtractionResult, ArchiveError> {
+        self.extract_with_control_and_progress(plan, workspace_base, control, &mut |_| {})
+    }
+
+    /// Extract into a fresh private workspace while reporting live progress.
+    pub fn extract_with_control_and_progress(
+        &self,
+        plan: &ExtractionPlan,
+        workspace_base: impl AsRef<Path>,
+        control: &ExtractionControl,
+        progress: &mut dyn FnMut(ProgressEvent),
+    ) -> Result<ExtractionResult, ArchiveError> {
         let workspace = match FsWorkspace::create_in(workspace_base.as_ref()) {
             Ok(workspace) => workspace,
             Err(error) => {
@@ -303,8 +327,14 @@ impl Archive {
                 ));
             }
         };
-        let completed = arcty_extract::extract_into(&*self.input, plan, workspace, control)
-            .map_err(|error| ArchiveError::from_extract(ErrorStage::Extract, error))?;
+        let completed = arcty_extract::extract_into_with_progress(
+            &*self.input,
+            plan,
+            workspace,
+            control,
+            progress,
+        )
+        .map_err(|error| ArchiveError::from_extract(ErrorStage::Extract, error))?;
         Ok(ExtractionResult::new(completed))
     }
 
@@ -464,6 +494,7 @@ mod tests {
             version_made_by: 0,
             decoded: false,
             has_integrity: true,
+            zip64: false,
         };
         let info = entry_info(&entry, None);
         assert_eq!(info.name, "日本語.txt");
@@ -491,6 +522,7 @@ mod tests {
             version_made_by: 0,
             decoded: false,
             has_integrity: true,
+            zip64: false,
         };
         assert_eq!(
             entry_info(&entry, None).name,

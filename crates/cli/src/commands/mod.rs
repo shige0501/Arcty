@@ -9,12 +9,29 @@ pub(crate) use extract::extract;
 pub(crate) use query::{list, probe, verify};
 
 use crate::args::Options;
-use arcty_archive::{ArchiveError, ErrorKind, LegacyNameEncoding, PlanOptions, Selection};
+use arcty_archive::{
+    ArchiveError, ErrorKind, IndexLimits, LegacyNameEncoding, Limits, PlanOptions, Selection,
+};
+
+pub(super) fn index_limits(options: &Options) -> IndexLimits {
+    IndexLimits {
+        max_entries: options.max_entries,
+        max_normalized_bytes: options.max_normalized_bytes,
+        ..IndexLimits::default()
+    }
+}
 
 pub(super) fn plan_options(options: &Options) -> PlanOptions {
     PlanOptions {
         legacy_name_encoding: options.legacy.then_some(LegacyNameEncoding::Windows31J),
-        ..PlanOptions::default()
+        limits: Limits {
+            max_file_size: options.max_file_size,
+            max_total_output: options.max_total_output,
+            max_decoded_bytes: options
+                .max_total_output
+                .max(Limits::default().max_decoded_bytes),
+            ..Limits::default()
+        },
     }
 }
 

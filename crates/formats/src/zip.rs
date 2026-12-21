@@ -20,6 +20,10 @@ const EOCD_SEARCH_WINDOW: usize = EOCD_MIN_SIZE + MAX_COMMENT_SIZE;
 const CENTRAL_FIXED_SIZE: usize = 46;
 const LOCAL_FIXED_SIZE: usize = 30;
 const ZIP64_EXTRA_ID: u16 = 0x0001;
+const ZIP64_EOCD_SIG: u32 = 0x0606_4B50;
+const ZIP64_LOCATOR_SIG: u32 = 0x0706_4B50;
+const ZIP64_LOCATOR_SIZE: usize = 20;
+const ZIP64_EOCD_MIN_SIZE: usize = 56;
 const UNICODE_PATH_EXTRA_ID: u16 = 0x7075;
 const ZIP64_SENTINEL_16: u16 = 0xFFFF;
 const ZIP64_SENTINEL_32: u32 = 0xFFFF_FFFF;
@@ -90,27 +94,116 @@ impl ArchiveIndex {
         let cd_size_raw = read_u32(eocd, 12);
         let cd_offset_raw = read_u32(eocd, 16);
 
-        if disk_number == ZIP64_SENTINEL_16
+        let needs_zip64 = disk_number == ZIP64_SENTINEL_16
             || cd_start_disk == ZIP64_SENTINEL_16
             || entries_on_disk == ZIP64_SENTINEL_16
             || entries_total == ZIP64_SENTINEL_16
             || cd_size_raw == ZIP64_SENTINEL_32
-            || cd_offset_raw == ZIP64_SENTINEL_32
-        {
-            return Err(FormatError::new(
-                FormatErrorKind::UnsupportedZip64,
-                Some(eocd_offset),
-                None,
-            ));
-        }
-        if disk_number != 0 || cd_start_disk != 0 || entries_on_disk != entries_total {
+            || cd_offset_raw == ZIP64_SENTINEL_32;
+        let mut cd_size = u64::from(cd_size_raw);
+        let mut cd_offset = u64::from(cd_offset_raw);
+        let mut entries_total_u64 = u64::from(entries_total);
+        let mut management_start = eocd_offset;
+        if needs_zip64 {
+            let locator_offset = eocd_offset
+                .checked_sub(ZIP64_LOCATOR_SIZE as u64)
+                .ok_or_else(|| {
+                    FormatError::invalid("ZIP64 locator is missing", Some(eocd_offset))
+                })?;
+            let mut locator = [0u8; ZIP64_LOCATOR_SIZE];
+            read_exact(input, locator_offset, &mut locator)?;
+            if read_u32(&locator, 0) != ZIP64_LOCATOR_SIG {
+                return Err(FormatError::invalid(
+                    "ZIP64 end-of-central-directory locator is missing",
+                    Some(locator_offset),
+                ));
+            }
+            if read_u32(&locator, 4) != 0 || read_u32(&locator, 16) != 1 {
+                return Err(FormatError::new(
+                    FormatErrorKind::MultiDiskUnsupported,
+                    Some(locator_offset),
+                    None,
+                ));
+            }
+            let zip64_eocd_offset = read_u64(&locator, 8);
+            let zip64_fixed_end = zip64_eocd_offset
+                .checked_add(ZIP64_EOCD_MIN_SIZE as u64)
+                .ok_or_else(|| {
+                    FormatError::invalid("ZIP64 EOCD offset overflows", Some(locator_offset))
+                })?;
+            if zip64_fixed_end > locator_offset {
+                return Err(FormatError::invalid(
+                    "ZIP64 EOCD record is truncated or overlaps its locator",
+                    Some(zip64_eocd_offset),
+                ));
+            }
+            let mut record = [0u8; ZIP64_EOCD_MIN_SIZE];
+            read_exact(input, zip64_eocd_offset, &mut record)?;
+            if read_u32(&record, 0) != ZIP64_EOCD_SIG {
+                return Err(FormatError::invalid(
+                    "ZIP64 EOCD signature mismatch",
+                    Some(zip64_eocd_offset),
+                ));
+            }
+            let record_size = read_u64(&record, 4);
+            if record_size < 44 {
+                return Err(FormatError::invalid(
+                    "ZIP64 EOCD record is too short",
+                    Some(zip64_eocd_offset),
+                ));
+            }
+            let record_end = zip64_eocd_offset
+                .checked_add(12)
+                .and_then(|value| value.checked_add(record_size))
+                .ok_or_else(|| {
+                    FormatError::invalid(
+                        "ZIP64 EOCD record size overflows",
+                        Some(zip64_eocd_offset),
+                    )
+                })?;
+            if record_end != locator_offset {
+                return Err(FormatError::invalid(
+                    "ZIP64 EOCD record does not end at its locator",
+                    Some(zip64_eocd_offset),
+                ));
+            }
+            if read_u32(&record, 16) != 0 || read_u32(&record, 20) != 0 {
+                return Err(FormatError::new(
+                    FormatErrorKind::MultiDiskUnsupported,
+                    Some(zip64_eocd_offset),
+                    None,
+                ));
+            }
+            let disk_entries = read_u64(&record, 24);
+            let total_entries = read_u64(&record, 32);
+            if disk_entries != total_entries {
+                return Err(FormatError::new(
+                    FormatErrorKind::MultiDiskUnsupported,
+                    Some(zip64_eocd_offset),
+                    None,
+                ));
+            }
+            entries_total_u64 = total_entries;
+            cd_size = read_u64(&record, 40);
+            cd_offset = read_u64(&record, 48);
+            management_start = zip64_eocd_offset;
+        } else if disk_number != 0 || cd_start_disk != 0 || entries_on_disk != entries_total {
             return Err(FormatError::new(
                 FormatErrorKind::MultiDiskUnsupported,
                 Some(eocd_offset),
                 None,
             ));
         }
-        let entry_count = usize::from(entries_total);
+        let entry_count = usize::try_from(entries_total_u64).map_err(|_| {
+            FormatError::new(
+                FormatErrorKind::LimitExceeded {
+                    resource: "entries",
+                    limit: limits.max_entries as u64,
+                },
+                Some(eocd_offset),
+                None,
+            )
+        })?;
         if entry_count > limits.max_entries {
             return Err(FormatError::new(
                 FormatErrorKind::LimitExceeded {
@@ -121,8 +214,6 @@ impl ArchiveIndex {
                 None,
             ));
         }
-        let cd_size = u64::from(cd_size_raw);
-        let cd_offset = u64::from(cd_offset_raw);
         if cd_size > limits.max_metadata_bytes {
             return Err(FormatError::new(
                 FormatErrorKind::LimitExceeded {
@@ -136,9 +227,9 @@ impl ArchiveIndex {
         let cd_end = cd_offset.checked_add(cd_size).ok_or_else(|| {
             FormatError::invalid("central directory range overflows", Some(eocd_offset))
         })?;
-        if cd_end != eocd_offset {
+        if cd_end != management_start {
             return Err(FormatError::invalid(
-                "central directory range does not meet the EOCD record",
+                "central directory range does not meet the EOCD or ZIP64 EOCD record",
                 Some(cd_offset),
             ));
         }
@@ -197,23 +288,6 @@ impl ArchiveIndex {
             let external_attributes = read_u32(&fixed, 38);
             let local_offset_raw = read_u32(&fixed, 42);
 
-            if compressed_raw == ZIP64_SENTINEL_32
-                || uncompressed_raw == ZIP64_SENTINEL_32
-                || local_offset_raw == ZIP64_SENTINEL_32
-            {
-                return Err(FormatError::new(
-                    FormatErrorKind::UnsupportedZip64,
-                    Some(cursor),
-                    Some(id),
-                ));
-            }
-            if disk_start != 0 {
-                return Err(FormatError::new(
-                    FormatErrorKind::MultiDiskUnsupported,
-                    Some(cursor),
-                    Some(id),
-                ));
-            }
             if name_len == 0 {
                 return Err(FormatError::invalid_entry(
                     "entry name is empty",
@@ -306,6 +380,71 @@ impl ArchiveIndex {
             let raw_name = variable[..name_len].to_vec();
             let extra = &variable[name_len..name_len + extra_len];
             let unicode_path = parse_central_extra(extra, &raw_name, cursor, id)?;
+            let zip64 = parse_zip64_extra(
+                extra,
+                uncompressed_raw == ZIP64_SENTINEL_32,
+                compressed_raw == ZIP64_SENTINEL_32,
+                local_offset_raw == ZIP64_SENTINEL_32,
+                disk_start == ZIP64_SENTINEL_16,
+                cursor,
+                id,
+            )?;
+            let compressed_size = if compressed_raw == ZIP64_SENTINEL_32 {
+                zip64.compressed.ok_or_else(|| {
+                    FormatError::invalid_entry(
+                        "ZIP64 compressed size is missing from the extra field",
+                        Some(cursor),
+                        id,
+                    )
+                })?
+            } else {
+                u64::from(compressed_raw)
+            };
+            let uncompressed_size = if uncompressed_raw == ZIP64_SENTINEL_32 {
+                zip64.uncompressed.ok_or_else(|| {
+                    FormatError::invalid_entry(
+                        "ZIP64 uncompressed size is missing from the extra field",
+                        Some(cursor),
+                        id,
+                    )
+                })?
+            } else {
+                u64::from(uncompressed_raw)
+            };
+            let local_header_offset = if local_offset_raw == ZIP64_SENTINEL_32 {
+                zip64.local_offset.ok_or_else(|| {
+                    FormatError::invalid_entry(
+                        "ZIP64 local header offset is missing from the extra field",
+                        Some(cursor),
+                        id,
+                    )
+                })?
+            } else {
+                u64::from(local_offset_raw)
+            };
+            let disk_number_entry = if disk_start == ZIP64_SENTINEL_16 {
+                zip64.disk_start.ok_or_else(|| {
+                    FormatError::invalid_entry(
+                        "ZIP64 disk number is missing from the extra field",
+                        Some(cursor),
+                        id,
+                    )
+                })?
+            } else {
+                u32::from(disk_start)
+            };
+            if disk_number_entry != 0 {
+                return Err(FormatError::new(
+                    FormatErrorKind::MultiDiskUnsupported,
+                    Some(cursor),
+                    Some(id),
+                ));
+            }
+            let zip64_entry = zip64.present
+                || compressed_raw == ZIP64_SENTINEL_32
+                || uncompressed_raw == ZIP64_SENTINEL_32
+                || local_offset_raw == ZIP64_SENTINEL_32
+                || disk_start == ZIP64_SENTINEL_16;
             let name_encoding = if flags & 0x0800 != 0 {
                 NameEncoding::Utf8
             } else if raw_name.is_ascii() {
@@ -322,9 +461,9 @@ impl ArchiveIndex {
                 method: CompressionMethod::from_u16(method_raw),
                 flags,
                 crc32: crc,
-                compressed_size: u64::from(compressed_raw),
-                uncompressed_size: u64::from(uncompressed_raw),
-                local_header_offset: u64::from(local_offset_raw),
+                compressed_size,
+                uncompressed_size,
+                local_header_offset,
                 data_range: ByteRange { offset: 0, len: 0 },
                 descriptor_kind: DescriptorKind::None,
                 kind,
@@ -332,6 +471,7 @@ impl ArchiveIndex {
                 version_made_by,
                 decoded: false,
                 has_integrity: true,
+                zip64: zip64_entry,
             });
             cursor = variable_end;
         }
@@ -345,8 +485,8 @@ impl ArchiveIndex {
         let cd_range = ByteRange::new(cd_offset, cd_size).ok_or_else(|| {
             FormatError::invalid("central directory range overflows", Some(cd_offset))
         })?;
-        let eocd_range = ByteRange::new(eocd_offset, file_len - eocd_offset)
-            .ok_or_else(|| FormatError::invalid("EOCD range overflows", Some(eocd_offset)))?;
+        let eocd_range = ByteRange::new(management_start, file_len - management_start)
+            .ok_or_else(|| FormatError::invalid("EOCD range overflows", Some(management_start)))?;
         let mut records = Vec::with_capacity(entries.len());
         for entry in &mut entries {
             let local_offset = entry.local_header_offset;
@@ -390,24 +530,6 @@ impl ArchiveIndex {
                 ));
             }
             let descriptor_present = local_flags & 0x0008 != 0;
-            let local_values_ok = if descriptor_present {
-                (local_crc == 0 || local_crc == entry.crc32)
-                    && (local_compressed == 0
-                        || u64::from(local_compressed) == entry.compressed_size)
-                    && (local_uncompressed == 0
-                        || u64::from(local_uncompressed) == entry.uncompressed_size)
-            } else {
-                local_crc == entry.crc32
-                    && u64::from(local_compressed) == entry.compressed_size
-                    && u64::from(local_uncompressed) == entry.uncompressed_size
-            };
-            if !local_values_ok {
-                return Err(FormatError::invalid_entry(
-                    "local header CRC or sizes disagree with the central directory",
-                    Some(local_offset),
-                    entry.id,
-                ));
-            }
             if local_name_len != entry.raw_name.len() {
                 return Err(FormatError::invalid_entry(
                     "local header name length disagrees with the central directory",
@@ -479,7 +601,47 @@ impl ArchiveIndex {
                     entry.id,
                 ));
             }
-            validate_extra_structure(&variable[local_name_len..], local_offset, entry.id, true)?;
+            let local_extra = &variable[local_name_len..];
+            validate_extra_structure(local_extra, local_offset, entry.id)?;
+            let local_zip64 = parse_zip64_extra(
+                local_extra,
+                local_uncompressed == ZIP64_SENTINEL_32,
+                local_compressed == ZIP64_SENTINEL_32,
+                false,
+                false,
+                local_offset,
+                entry.id,
+            )?;
+            let local_compressed_resolved = if local_compressed == ZIP64_SENTINEL_32 {
+                local_zip64.compressed
+            } else {
+                Some(u64::from(local_compressed))
+            };
+            let local_uncompressed_resolved = if local_uncompressed == ZIP64_SENTINEL_32 {
+                local_zip64.uncompressed
+            } else {
+                Some(u64::from(local_uncompressed))
+            };
+            let local_values_ok = if descriptor_present {
+                (local_crc == 0 || local_crc == entry.crc32)
+                    && (local_compressed == 0
+                        || local_compressed == ZIP64_SENTINEL_32
+                        || local_compressed_resolved == Some(entry.compressed_size))
+                    && (local_uncompressed == 0
+                        || local_uncompressed == ZIP64_SENTINEL_32
+                        || local_uncompressed_resolved == Some(entry.uncompressed_size))
+            } else {
+                local_crc == entry.crc32
+                    && local_compressed_resolved == Some(entry.compressed_size)
+                    && local_uncompressed_resolved == Some(entry.uncompressed_size)
+            };
+            if !local_values_ok {
+                return Err(FormatError::invalid_entry(
+                    "local header CRC or sizes disagree with the central directory",
+                    Some(local_offset),
+                    entry.id,
+                ));
+            }
             let data_range =
                 ByteRange::new(data_offset, entry.compressed_size).ok_or_else(|| {
                     FormatError::invalid_entry(
@@ -496,7 +658,7 @@ impl ArchiveIndex {
                 ));
             }
             let (descriptor_kind, record_end) = if descriptor_present {
-                parse_data_descriptor(input, data_range.end(), cd_offset, entry)?
+                parse_data_descriptor(input, data_range.end(), cd_offset, entry, entry.zip64)?
             } else {
                 (DescriptorKind::None, data_range.end())
             };
@@ -553,16 +715,19 @@ fn parse_data_descriptor(
     descriptor_start: u64,
     data_area_end: u64,
     entry: &ArchiveEntry,
+    zip64: bool,
 ) -> Result<(DescriptorKind, u64), FormatError> {
     let available = data_area_end.saturating_sub(descriptor_start);
-    if available < 12 {
+    let minimum = if zip64 { 20 } else { 12 };
+    if available < minimum {
         return Err(FormatError::invalid_entry(
             "data descriptor is truncated",
             Some(descriptor_start),
             entry.id,
         ));
     }
-    let read_len = usize::try_from(available.min(16)).map_err(|_| {
+    let maximum = if zip64 { 24 } else { 16 };
+    let read_len = usize::try_from(available.min(maximum)).map_err(|_| {
         FormatError::invalid_entry(
             "data descriptor length is not addressable",
             Some(descriptor_start),
@@ -573,6 +738,30 @@ fn parse_data_descriptor(
     read_exact(input, descriptor_start, &mut bytes)?;
 
     let crc_expected = entry.crc32;
+    if zip64 {
+        let without_signature = read_u32(&bytes, 0) == crc_expected
+            && read_u64(&bytes, 4) == entry.compressed_size
+            && read_u64(&bytes, 12) == entry.uncompressed_size;
+        let with_signature = bytes.len() >= 24
+            && read_u32(&bytes, 0) == DESCRIPTOR_SIG
+            && read_u32(&bytes, 4) == crc_expected
+            && read_u64(&bytes, 8) == entry.compressed_size
+            && read_u64(&bytes, 16) == entry.uncompressed_size;
+        return match (with_signature, without_signature) {
+            (true, false) => Ok((DescriptorKind::WithSignature, descriptor_start + 24)),
+            (false, true) => Ok((DescriptorKind::WithoutSignature, descriptor_start + 20)),
+            (true, true) => Err(FormatError::invalid_entry(
+                "ambiguous ZIP64 data descriptor candidates match",
+                Some(descriptor_start),
+                entry.id,
+            )),
+            (false, false) => Err(FormatError::invalid_entry(
+                "ZIP64 data descriptor does not match central directory values",
+                Some(descriptor_start),
+                entry.id,
+            )),
+        };
+    }
     let compressed_expected = u32::try_from(entry.compressed_size).map_err(|_| {
         FormatError::new(
             FormatErrorKind::UnsupportedZip64,
@@ -611,13 +800,92 @@ fn parse_data_descriptor(
     }
 }
 
+#[derive(Default)]
+struct Zip64Extra {
+    present: bool,
+    uncompressed: Option<u64>,
+    compressed: Option<u64>,
+    local_offset: Option<u64>,
+    disk_start: Option<u32>,
+}
+
+fn parse_zip64_extra(
+    extra: &[u8],
+    need_uncompressed: bool,
+    need_compressed: bool,
+    need_local_offset: bool,
+    need_disk_start: bool,
+    offset: u64,
+    entry: EntryId,
+) -> Result<Zip64Extra, FormatError> {
+    let mut result = Zip64Extra::default();
+    let mut cursor = 0usize;
+    while cursor < extra.len() {
+        if extra.len() - cursor < 4 {
+            return Err(FormatError::invalid_entry(
+                "truncated extra-field header",
+                Some(offset),
+                entry,
+            ));
+        }
+        let id = read_u16(extra, cursor);
+        let len = usize::from(read_u16(extra, cursor + 2));
+        let data_start = cursor + 4;
+        if data_start + len > extra.len() {
+            return Err(FormatError::invalid_entry(
+                "truncated extra-field payload",
+                Some(offset),
+                entry,
+            ));
+        }
+        let data = &extra[data_start..data_start + len];
+        if id == ZIP64_EXTRA_ID {
+            result.present = true;
+            let mut pos = 0usize;
+            let mut take = |count: usize| -> Result<&[u8], FormatError> {
+                let end = pos.checked_add(count).ok_or_else(|| {
+                    FormatError::invalid_entry("ZIP64 extra length overflows", Some(offset), entry)
+                })?;
+                let slice = data.get(pos..end).ok_or_else(|| {
+                    FormatError::invalid_entry(
+                        "ZIP64 extra field is shorter than required",
+                        Some(offset),
+                        entry,
+                    )
+                })?;
+                pos = end;
+                Ok(slice)
+            };
+            if need_uncompressed {
+                let raw = take(8)?;
+                result.uncompressed = Some(read_u64(raw, 0));
+            }
+            if need_compressed {
+                let raw = take(8)?;
+                result.compressed = Some(read_u64(raw, 0));
+            }
+            if need_local_offset {
+                let raw = take(8)?;
+                result.local_offset = Some(read_u64(raw, 0));
+            }
+            if need_disk_start {
+                let raw = take(4)?;
+                result.disk_start = Some(read_u32(raw, 0));
+            }
+            break;
+        }
+        cursor = data_start + len;
+    }
+    Ok(result)
+}
+
 fn parse_central_extra(
     extra: &[u8],
     raw_name: &[u8],
     offset: u64,
     entry: EntryId,
 ) -> Result<UnicodePathState, FormatError> {
-    validate_extra_structure(extra, offset, entry, true)?;
+    validate_extra_structure(extra, offset, entry)?;
     let mut unicode_path = UnicodePathState::Absent;
     let mut cursor = 0usize;
     while cursor < extra.len() {
@@ -637,12 +905,7 @@ fn parse_central_extra(
     Ok(unicode_path)
 }
 
-fn validate_extra_structure(
-    extra: &[u8],
-    offset: u64,
-    entry: EntryId,
-    reject_zip64: bool,
-) -> Result<(), FormatError> {
+fn validate_extra_structure(extra: &[u8], offset: u64, entry: EntryId) -> Result<(), FormatError> {
     let mut cursor = 0usize;
     while cursor < extra.len() {
         if extra.len() - cursor < 4 {
@@ -652,7 +915,6 @@ fn validate_extra_structure(
                 entry,
             ));
         }
-        let id = read_u16(extra, cursor);
         let len = usize::from(read_u16(extra, cursor + 2));
         let end = cursor
             .checked_add(4)
@@ -665,13 +927,6 @@ fn validate_extra_structure(
                 "truncated extra-field payload",
                 Some(offset),
                 entry,
-            ));
-        }
-        if reject_zip64 && id == ZIP64_EXTRA_ID {
-            return Err(FormatError::new(
-                FormatErrorKind::UnsupportedZip64,
-                Some(offset),
-                Some(entry),
             ));
         }
         cursor = end;
@@ -751,6 +1006,19 @@ fn read_u32(bytes: &[u8], offset: usize) -> u32 {
     ])
 }
 
+fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,11 +1049,37 @@ mod tests {
             version_made_by: 0,
             decoded: false,
             has_integrity: true,
+            zip64: false,
         };
-        let error = parse_data_descriptor(&BytesInput::new(bytes), 0, 16, &entry).unwrap_err();
+        let error =
+            parse_data_descriptor(&BytesInput::new(bytes), 0, 16, &entry, false).unwrap_err();
         assert!(matches!(
             error.kind,
             FormatErrorKind::InvalidHeader(reason) if reason.contains("ambiguous")
+        ));
+    }
+
+    #[test]
+    fn zip64_extra_preserves_values_above_four_gibibytes() {
+        let uncompressed = 0x1_0000_0005u64;
+        let compressed = 0x2_0000_0007u64;
+        let offset = 0x3_0000_0009u64;
+        let mut extra = vec![0x01, 0x00, 24, 0x00];
+        extra.extend_from_slice(&uncompressed.to_le_bytes());
+        extra.extend_from_slice(&compressed.to_le_bytes());
+        extra.extend_from_slice(&offset.to_le_bytes());
+        let parsed = parse_zip64_extra(&extra, true, true, true, false, 0, EntryId(0)).unwrap();
+        assert!(parsed.present);
+        assert_eq!(parsed.uncompressed, Some(uncompressed));
+        assert_eq!(parsed.compressed, Some(compressed));
+        assert_eq!(parsed.local_offset, Some(offset));
+        let truncated = parse_zip64_extra(&extra[..20], true, true, true, false, 0, EntryId(0));
+        assert!(matches!(
+            truncated,
+            Err(FormatError {
+                kind: FormatErrorKind::InvalidHeader(_),
+                ..
+            })
         ));
     }
 }

@@ -7,9 +7,10 @@ use std::sync::Arc;
 use arcty_codecs::crc32::crc32;
 use arcty_codecs::CodecError;
 use arcty_extract::{
-    extract_into, plan_extraction, verify, CancelOutcome, CancelToken, CompletedExtraction,
-    ExtractError, ExtractionControl, IntegrityFailure, MemoryWorkspace, OutputError, OutputFile,
-    PlanOptions, SafeRelativePath, Selection, VerificationOutcome, Workspace,
+    extract_into, extract_into_with_progress, plan_extraction, verify, verify_with_progress,
+    CancelOutcome, CancelToken, CompletedExtraction, ExtractError, ExtractionControl,
+    IntegrityFailure, MemoryWorkspace, OutputError, OutputFile, PlanOptions, ProgressEvent,
+    SafeRelativePath, Selection, VerificationOutcome, Workspace,
 };
 use arcty_formats::{ArchiveIndex, ArchiveInput, BytesInput, EntryId, IndexLimits, InputError};
 use common::{build_zip, Entry};
@@ -52,6 +53,64 @@ fn sample_plan(
     let index = ArchiveIndex::parse_zip(&input, &IndexLimits::default()).unwrap();
     let plan = plan_extraction(&index, selection, &PlanOptions::default()).unwrap();
     (input, plan)
+}
+
+#[test]
+fn verify_and_extract_emit_live_progress_events() {
+    let bytes = build_zip(&[Entry::store(b"a.txt".to_vec(), b"hello".to_vec())]);
+    let (input, plan) = sample_plan(bytes, Selection::All);
+    let mut events = Vec::new();
+    let report = verify_with_progress(&input, &plan, &CancelToken::new(), &mut |event| {
+        events.push(event)
+    })
+    .unwrap();
+    assert!(report.is_all_verified());
+    assert!(matches!(
+        events.first(),
+        Some(ProgressEvent::EntryStarted {
+            index: 0,
+            total_entries: 1,
+            uncompressed_size: 5,
+            total_bytes: 5,
+            ..
+        })
+    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProgressEvent::EntryProgress {
+            bytes: 5,
+            total_written: 5,
+            ..
+        }
+    )));
+    assert!(matches!(
+        events.last(),
+        Some(ProgressEvent::EntryFinished {
+            index: 0,
+            total_entries: 1,
+            bytes: 5,
+            total_written: 5,
+            ..
+        })
+    ));
+
+    let control = ExtractionControl::for_plan(&plan);
+    let mut events = Vec::new();
+    extract_into_with_progress(
+        &input,
+        &plan,
+        MemoryWorkspace::new(),
+        &control,
+        &mut |event| events.push(event),
+    )
+    .unwrap();
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, ProgressEvent::EntryProgress { bytes: 5, .. })));
+    assert!(matches!(
+        events.last(),
+        Some(ProgressEvent::EntryFinished { bytes: 5, .. })
+    ));
 }
 
 #[test]

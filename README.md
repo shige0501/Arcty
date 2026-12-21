@@ -13,15 +13,15 @@
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
 | 形式検証 | Quint の安全モデルを **Apalache で全実行・全到達状態まで網羅**（Q01）、対照モデルで反例検出、範囲モデルも検証。Lean 4 の LZ77 参照モデル証明。**製品 Rust の Charon/Aeneas 対応証明は未実施** |
 
-対象外（遭遇時は理由を明示して失敗）: ZIP64、暗号化、分割書庫、RAR5 圧縮方式、7z の BCJ/Delta/BCJ2 等のフィルター、LHA の旧方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
+対象外（遭遇時は理由を明示して失敗）: 暗号化、分割書庫、RAR5 圧縮方式、7z の BCJ/Delta/BCJ2 等のフィルター、LHA の旧方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
 
 ## 対応形式と拡張子
 
 | 拡張子 | コンテナ / 方式 | この版の範囲 | 明示的に失敗する範囲 |
 | --- | --- | --- | --- |
-| `.zip` | ZIP32、Store / Deflate | EOCD、中央・ローカルヘッダー、データ記述子（署名あり／なし）、CRC-32、検査付き範囲 | ZIP64、暗号化、分割、Store/Deflate 以外、SFX の先頭ゴミ |
-| `.jar` | ZIP32 コンテナ | ルートに `META-INF/MANIFEST.MF` がある ZIP を JAR と構造分類。一覧・検査・選択展開は ZIP と同じ | ZIP64、暗号化、署名検証（署名は単なるエントリとして扱う） |
-| `.apk` | ZIP32 コンテナ | ルートに `AndroidManifest.xml` がある ZIP を APK と構造分類。APK v2 署名ブロックのような「ローカル記録と中央ディレクトリの間の非重複領域」を許容 | ZIP64、暗号化、署名検証、バイナリ XML / `resources.arsc` の意味解析、未対応方式 |
+| `.zip` | ZIP32 / ZIP64、Store / Deflate | EOCD/ZIP64 EOCD、64bitサイズ・オフセット・件数、extra 0x0001、32/64bitデータ記述子（署名あり／なし）、CRC-32、検査付き範囲 | 暗号化、分割・複数ディスク、Store/Deflate 以外、SFX の先頭ゴミ |
+| `.jar` | ZIP32 / ZIP64 コンテナ | ルートに `META-INF/MANIFEST.MF` がある ZIP を JAR と構造分類。一覧・検査・選択展開は ZIP と同じ | 暗号化、署名検証（署名は単なるエントリとして扱う） |
+| `.apk` | ZIP32 / ZIP64 コンテナ | ルートに `AndroidManifest.xml` がある ZIP を APK と構造分類。APK v2 署名ブロックのような「ローカル記録と中央ディレクトリの間の非重複領域」を許容 | 暗号化、署名検証、バイナリ XML / `resources.arsc` の意味解析、未対応方式 |
 | `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサム | GNU base-256 数値、sparse、リンクの復元、複合フィルター |
 | `.gz` | GZIP (RFC 1952) | 1 ファイルを 1 論理出力として展開。複数メンバー連結、FEXTRA/FNAME/FCOMMENT/FHCRC、CRC-32/ISIZE 検査 | 暗号化・分割・マルチストリームの逐次 API はなし（初期実装は上限付きメモリ展開） |
 | `.tar.gz` / `.tgz` / `.taz` | GZIP + TAR | GZIP を検証展開して TAR として一覧・検査・選択展開 | 同上。TAR の未対応機能も同様 |
@@ -67,6 +67,18 @@ cargo run -p arcty-cli -- list legacy.zip --legacy windows-31j
 ```
 
 CLI の詳細は `cargo run -p arcty-cli -- --help`。終了コードは 0=成功、1=検証不一致・処理失敗・保存未完了、2=引数エラー、130=検証・展開・保存中の Ctrl-C によるキャンセル。`extract` は OS 一時領域の専用作業ディレクトリに検査済みファイルを作り、指定出力先へ上書きせずコピーする。
+
+端末で実行すると `verify` と `extract` は stderr に現在の項目番号・名前・バイト数・進捗率を表示する（100ms 間隔で更新し、完了時に項目ごとの行を確定）。パイプやテストなど stderr が端末でない場合は、既存の出力形式を保つため進捗行を抑止する。
+
+巨大書庫向けに上限を CLI から変更できる。`--entry` を指定した選択展開では、中央ディレクトリ全体を索引化した後、選んだ項目の格納範囲だけを復号する。
+
+```sh
+cargo run -p arcty-cli -- list big.zip --max-entries 200000
+cargo run -p arcty-cli -- extract big.zip --entry 12345 --output /tmp/one \
+  --max-entries 200000 --max-file-size 8G --max-total-output 20G
+```
+
+`--max-entries`、`--max-file-size`、`--max-total-output`、`--max-normalized-bytes` はバイト数または K/M/G/T（1024 進）接尾辞で指定する。非 ZIP 形式は正規化バッファへ全体を展開するため、`--max-normalized-bytes` を上げるとその分メモリを使う。
 
 - 出力先に **内容が異なる既存ファイル**があれば、その項目は保存せず他の項目を続け、終了コード 1 を返す。既存ファイルは変更しない。
 - 内容が完成結果と **完全に一致する既存ファイル**は、書き込み直さず保存済みとして扱う。別プロセスからの再試行で、前回保存済みの項目を安全に読み飛ばすため。
@@ -162,7 +174,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 256 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 264 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 

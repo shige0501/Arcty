@@ -2,11 +2,12 @@
 
 use arcty_archive::{Archive, CancelToken, LegacyNameEncoding, VerificationOutcome};
 
-use super::{install_cancel_handler, is_cancelled, plan_options, selection};
+use super::{index_limits, install_cancel_handler, is_cancelled, plan_options, selection};
 use crate::args::Options;
+use crate::progress::ProgressDisplay;
 
-pub(crate) fn probe(archive_path: &std::path::Path) -> u8 {
-    match Archive::probe_file(archive_path) {
+pub(crate) fn probe(archive_path: &std::path::Path, options: &Options) -> u8 {
+    match Archive::probe_file_with_index_limits(archive_path, &index_limits(options)) {
         Ok(report) => {
             println!("format: {}", report.format);
             println!("entries: {}", report.entry_count);
@@ -22,12 +23,8 @@ pub(crate) fn probe(archive_path: &std::path::Path) -> u8 {
     }
 }
 
-pub(crate) fn list(
-    archive_path: &std::path::Path,
-    page_size: usize,
-    legacy: Option<LegacyNameEncoding>,
-) -> u8 {
-    let archive = match Archive::open_file(archive_path) {
+pub(crate) fn list(archive_path: &std::path::Path, options: &Options) -> u8 {
+    let archive = match Archive::open_file_with_index_limits(archive_path, &index_limits(options)) {
         Ok(archive) => archive,
         Err(error) => {
             eprintln!("open failed: {error}");
@@ -38,6 +35,8 @@ pub(crate) fn list(
         "{:<5} {:<10} {:>12} {:<10} NAME",
         "ID", "METHOD", "SIZE", "CRC32"
     );
+    let page_size = options.page_size;
+    let legacy = options.legacy.then_some(LegacyNameEncoding::Windows31J);
     let mut offset = 0usize;
     loop {
         let page = archive.list_with_legacy(offset, page_size, legacy);
@@ -81,7 +80,7 @@ pub(crate) fn list(
 }
 
 pub(crate) fn verify(archive_path: &std::path::Path, options: &Options) -> u8 {
-    let archive = match Archive::open_file(archive_path) {
+    let archive = match Archive::open_file_with_index_limits(archive_path, &index_limits(options)) {
         Ok(archive) => archive,
         Err(error) => {
             eprintln!("open failed: {error}");
@@ -98,7 +97,10 @@ pub(crate) fn verify(archive_path: &std::path::Path, options: &Options) -> u8 {
     let token = CancelToken::new();
     let handler_token = token.clone();
     install_cancel_handler(move || handler_token.cancel());
-    let report = match archive.verify_with_cancel(&plan, &token) {
+    let mut progress = ProgressDisplay::new();
+    let report = match archive
+        .verify_with_cancel_and_progress(&plan, &token, &mut |event| progress.handle(&event))
+    {
         Ok(report) => report,
         Err(error) => {
             eprintln!("verify failed: {error}");

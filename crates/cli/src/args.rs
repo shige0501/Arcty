@@ -30,10 +30,14 @@ OPTIONS:
   --work-dir <DIR>   Base for the private extraction workspace (default: system temporary directory).
   --workspace <DIR>  Retained workspace path printed by an incomplete `extract` (for `export`).
   --page-size <N>    Entries per list page (default: 100, maximum: 500).
+  --max-entries <N>  Maximum archive entries to index (default: 10000). Raise for large ZIP64/TAR archives.
+  --max-file-size <BYTES>       Maximum size of one output file (default: 512MiB). Suffixes K/M/G/T are binary.
+  --max-total-output <BYTES>    Maximum total output size (default: 1GiB).
+  --max-normalized-bytes <BYTES> Memory budget for non-ZIP decoded payloads (default: 512MiB).
   -h, --help         Show this help.
 
 FORMATS:
-  .zip .jar .apk     ZIP32 Store/Deflate (JAR/APK are classified ZIP containers)
+  .zip .jar .apk     ZIP32/ZIP64 Store/Deflate (JAR/APK are classified ZIP containers)
   .tar               ustar, GNU longname/longlink, pax path/size
   .gz .tar.gz .tgz   GZIP members; tar.gz/tgz are decoded as TAR inside GZIP
   .lzh .lha          LHA header levels 0-2, methods -lh0-, -lh5-, -lh6-, -lh7-
@@ -81,6 +85,10 @@ pub(crate) struct Options {
     pub(crate) entries: Vec<EntryId>,
     pub(crate) legacy: bool,
     pub(crate) page_size: usize,
+    pub(crate) max_entries: usize,
+    pub(crate) max_file_size: u64,
+    pub(crate) max_total_output: u64,
+    pub(crate) max_normalized_bytes: u64,
 }
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -92,6 +100,10 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         entries: Vec::new(),
         legacy: false,
         page_size: 100,
+        max_entries: 10_000,
+        max_file_size: 512 * 1024 * 1024,
+        max_total_output: 1024 * 1024 * 1024,
+        max_normalized_bytes: 512 * 1024 * 1024,
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -142,6 +154,40 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
                 }
                 options.page_size = size;
             }
+            Some("--max-entries") => {
+                let value = args.next().ok_or("--max-entries requires a number")?;
+                let value = value.to_str().ok_or("--max-entries is not valid UTF-8")?;
+                let size: usize = value
+                    .parse()
+                    .map_err(|_| format!("invalid max entries: {value:?}"))?;
+                if size == 0 {
+                    return Err("--max-entries must be at least 1".to_owned());
+                }
+                options.max_entries = size;
+            }
+            Some("--max-file-size") => {
+                let value = args.next().ok_or("--max-file-size requires a byte size")?;
+                let value = value.to_str().ok_or("--max-file-size is not valid UTF-8")?;
+                options.max_file_size = parse_size(value, "--max-file-size")?;
+            }
+            Some("--max-total-output") => {
+                let value = args
+                    .next()
+                    .ok_or("--max-total-output requires a byte size")?;
+                let value = value
+                    .to_str()
+                    .ok_or("--max-total-output is not valid UTF-8")?;
+                options.max_total_output = parse_size(value, "--max-total-output")?;
+            }
+            Some("--max-normalized-bytes") => {
+                let value = args
+                    .next()
+                    .ok_or("--max-normalized-bytes requires a byte size")?;
+                let value = value
+                    .to_str()
+                    .ok_or("--max-normalized-bytes is not valid UTF-8")?;
+                options.max_normalized_bytes = parse_size(value, "--max-normalized-bytes")?;
+            }
             Some(value) if value.starts_with('-') => {
                 return Err(format!("unknown option: {value}"));
             }
@@ -154,6 +200,26 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         }
     }
     Ok(options)
+}
+
+fn parse_size(value: &str, option: &str) -> Result<u64, String> {
+    let (digits, multiplier) = match value.as_bytes().last().copied() {
+        Some(b'k' | b'K') => (&value[..value.len() - 1], 1024u64),
+        Some(b'm' | b'M') => (&value[..value.len() - 1], 1024 * 1024),
+        Some(b'g' | b'G') => (&value[..value.len() - 1], 1024 * 1024 * 1024),
+        Some(b't' | b'T') => (&value[..value.len() - 1], 1024 * 1024 * 1024 * 1024),
+        _ => (value, 1),
+    };
+    let number: u64 = digits
+        .parse()
+        .map_err(|_| format!("invalid size for {option}: {value:?}"))?;
+    let size = number
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("size for {option} overflows: {value:?}"))?;
+    if size == 0 {
+        return Err(format!("{option} must be at least 1 byte"));
+    }
+    Ok(size)
 }
 
 pub(crate) fn usage_error(message: &str) -> u8 {
@@ -188,6 +254,14 @@ mod tests {
             "work",
             "--workspace",
             "ws",
+            "--max-entries",
+            "100000",
+            "--max-file-size",
+            "6G",
+            "--max-total-output",
+            "20G",
+            "--max-normalized-bytes",
+            "2g",
         ])
         .unwrap();
         assert_eq!(
@@ -206,6 +280,10 @@ mod tests {
             options.workspace.as_deref(),
             Some(std::path::Path::new("ws"))
         );
+        assert_eq!(options.max_entries, 100_000);
+        assert_eq!(options.max_file_size, 6 * 1024 * 1024 * 1024);
+        assert_eq!(options.max_total_output, 20 * 1024 * 1024 * 1024);
+        assert_eq!(options.max_normalized_bytes, 2 * 1024 * 1024 * 1024);
     }
 
     #[test]
@@ -218,6 +296,13 @@ mod tests {
             (vec!["--page-size", "0"], "between 1 and 500"),
             (vec!["--page-size", "501"], "between 1 and 500"),
             (vec!["a", "b"], "extra positional"),
+            (vec!["--max-entries", "0"], "at least 1"),
+            (vec!["--max-file-size", "0"], "at least 1 byte"),
+            (vec!["--max-total-output", "huge"], "invalid size"),
+            (
+                vec!["--max-normalized-bytes", "18014398509481984T"],
+                "overflows",
+            ),
         ] {
             let error = parse(&args).unwrap_err();
             assert!(error.contains(expected), "{args:?}: {error}");

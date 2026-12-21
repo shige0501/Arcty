@@ -55,6 +55,37 @@ pub enum VerificationOutcome {
     NotChecked { reason: String },
 }
 
+/// Live progress notification emitted by verification and extraction.
+///
+/// Events are advisory: they never change transaction state and a slow
+/// observer only delays the worker that called it. `bytes` counts verified or
+/// written output bytes, never compressed input bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgressEvent {
+    EntryStarted {
+        entry: EntryId,
+        path: SafeRelativePath,
+        index: usize,
+        total_entries: usize,
+        uncompressed_size: u64,
+        total_bytes: u64,
+    },
+    EntryProgress {
+        entry: EntryId,
+        bytes: u64,
+        uncompressed_size: u64,
+        total_written: u64,
+        total_bytes: u64,
+    },
+    EntryFinished {
+        entry: EntryId,
+        index: usize,
+        total_entries: usize,
+        bytes: u64,
+        total_written: u64,
+    },
+}
+
 impl VerificationOutcome {
     pub const fn is_verified(&self) -> bool {
         matches!(self, Self::Verified { .. })
@@ -218,13 +249,34 @@ pub fn verify(
     plan: &ExtractionPlan,
     cancel: &CancelToken,
 ) -> Result<VerificationReport, ExtractError> {
+    verify_with_progress(input, plan, cancel, &mut |_| {})
+}
+
+/// Verify a plan while reporting live entry and byte progress.
+pub fn verify_with_progress(
+    input: &dyn ArchiveInput,
+    plan: &ExtractionPlan,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(ProgressEvent),
+) -> Result<VerificationReport, ExtractError> {
     let mut results = Vec::with_capacity(plan.entries().len());
-    for entry in plan.entries() {
+    let total_entries = plan.entries().len();
+    let total_bytes = plan.total_output();
+    let mut total_written = 0u64;
+    for (index, entry) in plan.entries().iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled {
                 entry: Some(entry.id),
             });
         }
+        progress(ProgressEvent::EntryStarted {
+            entry: entry.id,
+            path: entry.save_path.clone(),
+            index,
+            total_entries,
+            uncompressed_size: entry.uncompressed_size,
+            total_bytes,
+        });
         let mut crc = Crc32::new();
         let mut actual = 0u64;
         let outcome = {
@@ -241,6 +293,14 @@ pub fn verify(
                 };
                 actual = next;
                 crc.update(chunk);
+                total_written = total_written.saturating_add(length);
+                progress(ProgressEvent::EntryProgress {
+                    entry: entry.id,
+                    bytes: actual,
+                    uncompressed_size: entry.uncompressed_size,
+                    total_written,
+                    total_bytes,
+                });
                 Ok(())
             };
             match stream_entry(input, entry, cancel, &mut sink) {
@@ -278,6 +338,13 @@ pub fn verify(
             path: entry.save_path.clone(),
             outcome,
         });
+        progress(ProgressEvent::EntryFinished {
+            entry: entry.id,
+            index,
+            total_entries,
+            bytes: actual,
+            total_written,
+        });
     }
     Ok(VerificationReport { entries: results })
 }
@@ -292,6 +359,17 @@ pub fn extract_into<W: Workspace>(
     plan: &ExtractionPlan,
     workspace: W,
     control: &ExtractionControl,
+) -> Result<CompletedExtraction<W::Finished>, ExtractError> {
+    extract_into_with_progress(input, plan, workspace, control, &mut |_| {})
+}
+
+/// Execute a plan while reporting live entry and byte progress.
+pub fn extract_into_with_progress<W: Workspace>(
+    input: &dyn ArchiveInput,
+    plan: &ExtractionPlan,
+    workspace: W,
+    control: &ExtractionControl,
+    progress: &mut dyn FnMut(ProgressEvent),
 ) -> Result<CompletedExtraction<W::Finished>, ExtractError> {
     let phase = control.job.phase();
     if phase == JobPhase::Cancelled || control.is_cancelled() {
@@ -316,7 +394,10 @@ pub fn extract_into<W: Workspace>(
 
     let mut workspace = workspace;
     let mut files = Vec::with_capacity(plan.entries().len());
-    for entry in plan.entries() {
+    let total_entries = plan.entries().len();
+    let total_bytes = plan.total_output();
+    let mut total_written = 0u64;
+    for (index, entry) in plan.entries().iter().enumerate() {
         if control.is_cancelled() {
             return abort_with(
                 control,
@@ -326,8 +407,38 @@ pub fn extract_into<W: Workspace>(
                 },
             );
         }
-        match extract_one(&mut workspace, input, entry, control) {
-            Ok(file) => files.push(file),
+        progress(ProgressEvent::EntryStarted {
+            entry: entry.id,
+            path: entry.save_path.clone(),
+            index,
+            total_entries,
+            uncompressed_size: entry.uncompressed_size,
+            total_bytes,
+        });
+        let mut entry_written = 0u64;
+        let mut on_bytes = |bytes: u64| {
+            let delta = bytes.saturating_sub(entry_written);
+            entry_written = bytes;
+            total_written = total_written.saturating_add(delta);
+            progress(ProgressEvent::EntryProgress {
+                entry: entry.id,
+                bytes,
+                uncompressed_size: entry.uncompressed_size,
+                total_written,
+                total_bytes,
+            });
+        };
+        match extract_one(&mut workspace, input, entry, control, &mut on_bytes) {
+            Ok(file) => {
+                progress(ProgressEvent::EntryFinished {
+                    entry: entry.id,
+                    index,
+                    total_entries,
+                    bytes: file.bytes,
+                    total_written,
+                });
+                files.push(file);
+            }
             Err(error) => return abort_with(control, workspace, error),
         }
     }
@@ -387,6 +498,7 @@ fn extract_one<W: Workspace>(
     input: &dyn ArchiveInput,
     entry: &PlannedEntry,
     control: &ExtractionControl,
+    on_bytes: &mut dyn FnMut(u64),
 ) -> Result<CompletedFile, ExtractError> {
     let mut writer =
         workspace
@@ -427,6 +539,7 @@ fn extract_one<W: Workspace>(
                     limit: entry.uncompressed_size,
                 },
             })?;
+            on_bytes(actual);
             Ok(())
         };
         stream_entry(input, entry, &control.token, &mut sink)

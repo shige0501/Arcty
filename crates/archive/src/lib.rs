@@ -21,8 +21,8 @@ pub use arcty_extract::{
     CancelOutcome, CancelToken, CompletedExtraction, CompletedFile, EntryVerification,
     ExtractError, ExtractionControl, ExtractionPlan, IntegrityFailure, Job, JobError, JobPhase,
     LegacyNameEncoding, Limits, MemoryWorkspace, OutputError, OutputFile, PathError, PlanError,
-    PlanErrorKind, PlanOptions, PlannedEntry, SafeRelativePath, Selection, VerificationOutcome,
-    VerificationReport, Workspace,
+    PlanErrorKind, PlanOptions, PlannedEntry, ProgressEvent, SafeRelativePath, Selection,
+    VerificationOutcome, VerificationReport, Workspace,
 };
 pub use arcty_formats::{
     ArchiveInput, CompressionMethod, EntryId, EntryKind, FormatError, FormatErrorKind, IndexLimits,

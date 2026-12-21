@@ -1060,3 +1060,96 @@ fn store_only_build_identifies_deflate_entries_as_unsupported() {
 
 #[allow(dead_code)]
 fn _assert_error_is_send_sync(_: ArchiveError) {}
+
+#[test]
+fn extracts_selected_entry_from_zip64_archive_end_to_end() {
+    let bytes = build_zip64_single_entry(b"big.txt", b"hello zip64\n");
+    let probe = Archive::probe_bytes(&bytes).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Zip);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["big.txt"], b"hello zip64\n");
+}
+
+fn build_zip64_single_entry(name: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let crc = crc32(data);
+    let len = data.len() as u64;
+    bytes.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&45u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&20u16.to_le_bytes());
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(&len.to_le_bytes());
+    bytes.extend_from_slice(&len.to_le_bytes());
+    bytes.extend_from_slice(data);
+    let cd_offset = bytes.len() as u64;
+    let mut central = Vec::new();
+    central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+    central.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes());
+    central.extend_from_slice(&45u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&u32::MAX.to_le_bytes());
+    central.extend_from_slice(&u32::MAX.to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&28u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+    central.extend_from_slice(&u32::MAX.to_le_bytes());
+    central.extend_from_slice(name);
+    central.extend_from_slice(&1u16.to_le_bytes());
+    central.extend_from_slice(&24u16.to_le_bytes());
+    central.extend_from_slice(&len.to_le_bytes());
+    central.extend_from_slice(&len.to_le_bytes());
+    central.extend_from_slice(&0u64.to_le_bytes());
+    let cd_size = central.len() as u64;
+    bytes.extend_from_slice(&central);
+    let zip64_eocd_offset = bytes.len() as u64;
+    bytes.extend_from_slice(&0x0606_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&44u64.to_le_bytes());
+    bytes.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes());
+    bytes.extend_from_slice(&45u16.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&1u64.to_le_bytes());
+    bytes.extend_from_slice(&1u64.to_le_bytes());
+    bytes.extend_from_slice(&cd_size.to_le_bytes());
+    bytes.extend_from_slice(&cd_offset.to_le_bytes());
+    bytes.extend_from_slice(&0x0706_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&zip64_eocd_offset.to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    bytes.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
+}

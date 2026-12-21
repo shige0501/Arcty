@@ -3,6 +3,7 @@
 mod args;
 mod commands;
 mod manifest;
+mod progress;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -56,7 +57,7 @@ fn run() -> u8 {
             {
                 return usage_error("probe accepts only an archive path");
             }
-            commands::probe(&archive_path)
+            commands::probe(&archive_path, &options)
         }
         Command::List => {
             if options.output.is_some()
@@ -68,13 +69,7 @@ fn run() -> u8 {
                     "list accepts only --page-size and --legacy (and an archive path)",
                 );
             }
-            commands::list(
-                &archive_path,
-                options.page_size,
-                options
-                    .legacy
-                    .then_some(arcty_archive::LegacyNameEncoding::Windows31J),
-            )
+            commands::list(&archive_path, &options)
         }
         Command::Verify => {
             if options.output.is_some() || options.work_dir.is_some() || options.workspace.is_some()

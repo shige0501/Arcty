@@ -176,6 +176,7 @@ pub(crate) fn build(
             version_made_by: 0,
             decoded,
             has_integrity,
+            zip64: false,
         });
     }
     Ok(NormalizedParts {

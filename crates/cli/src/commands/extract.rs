@@ -4,16 +4,17 @@ use arcty_archive::{
     Archive, CancelToken, ExportReport, ExportStatus, ExtractionControl, ExtractionResult,
 };
 
-use super::{install_cancel_handler, is_cancelled, plan_options, selection};
+use super::{index_limits, install_cancel_handler, is_cancelled, plan_options, selection};
 use crate::args::Options;
 use crate::manifest::write_manifest;
+use crate::progress::ProgressDisplay;
 
 pub(crate) fn extract(
     archive_path: &std::path::Path,
     output: &std::path::Path,
     options: &Options,
 ) -> u8 {
-    let archive = match Archive::open_file(archive_path) {
+    let archive = match Archive::open_file_with_index_limits(archive_path, &index_limits(options)) {
         Ok(archive) => archive,
         Err(error) => {
             eprintln!("open failed: {error}");
@@ -36,7 +37,13 @@ pub(crate) fn extract(
         handler_export.cancel();
     });
     let workspace_base = options.work_dir.clone().unwrap_or_else(std::env::temp_dir);
-    let result = match archive.extract_with_control(&plan, &workspace_base, &control) {
+    let mut progress = ProgressDisplay::new();
+    let result = match archive.extract_with_control_and_progress(
+        &plan,
+        &workspace_base,
+        &control,
+        &mut |event| progress.handle(&event),
+    ) {
         Ok(result) => result,
         Err(error) => {
             eprintln!("extract failed: {error}");

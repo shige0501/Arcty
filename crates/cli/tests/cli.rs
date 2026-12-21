@@ -652,6 +652,43 @@ fn supports_lha_levels_and_lh7_through_the_cli() {
     assert!(stdout(&listed).contains("sub/random.bin"));
 }
 
+#[test]
+fn cli_limit_options_allow_large_indexes_and_reject_excess_output() {
+    let temp = TestDir::new("limits");
+    let archive = temp.path().join("two.zip");
+    fs::write(
+        &archive,
+        build_multi_store_zip(&[(b"a.txt", b"alpha"), (b"b.txt", b"beta")]),
+    )
+    .unwrap();
+    let rejected = Command::new(binary())
+        .args(["probe", "--max-entries", "1"])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(stderr(&rejected).contains("entries"));
+    let accepted = Command::new(binary())
+        .args(["probe", "--max-entries", "2"])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    let too_small = Command::new(binary())
+        .args(["verify", "--max-total-output", "4"])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert_eq!(too_small.status.code(), Some(1));
+    assert!(stderr(&too_small).contains("plan failed"));
+    let enough = Command::new(binary())
+        .args(["verify", "--max-total-output", "10"])
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(enough.status.success(), "{}", stderr(&enough));
+}
+
 fn build_store_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
     build_multi_store_zip(&[(name, data)])
 }

@@ -272,3 +272,15 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **バッチロックの stale 回収（タスク1/12）**: ロックファイルの `pid=` を読み、Unix で `kill -0` が明示的に No such process を返した場合のみ古いロックを除去して再取得する。生存 PID では拒否、死んだ PID では回収して成功する CLI テストを追加。
 - 残る性能上の制約: LHA / 7z はスプール遅延化したが、開く段階で全項目／全フォルダーを復号してスプールへ書くため、選択項目だけを遅延復号するわけではない。RAR5/RAR4 の圧縮項目は未対応のまま。GZIP/LZ4/Zstandard/bzip2/Unix compress/legacy LZMA1/XZ の圧縮入力は Read／レンジ読みへ移行したが、legacy LZMA1 と XZ の展開結果は一部メモリ経由が残る。単一の巨大項目（並列バッファ上限超）は逐次ストリーミングで、並列化されない。CI のベンチマークは合成 1 バイト Store 項目に対する緩いスモーク回帰チェックであり、複数ホスト・実機ストレージ別の性能基準は未整備。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。
+
+## 8. ラウンド120時点の残課題（完了扱いにしない項目）
+
+2026-12-21 のラウンド120時点で、`./scripts/verify.sh` は成功し、Rust テスト **368 件**（codecs 124、formats 112、extract 41、archive 63、CLI 28）、Store のみビルドの archive テスト 55 件、MSRV 1.88.0 の 368 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
+
+- **タスク1**: RAR5 圧縮方式 1〜5、RAR4 圧縮方式（0x31〜0x35）は未実装。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ の圧縮入力は Read／レンジ読みへ移行したが、legacy LZMA1・XZ の出力側は一部メモリ経由が残る。LHA / 7z は開く段階でフォルダーを復号する。
+- **タスク3**: 単一ブロック／単一巨大 DEFLATE 項目や、履歴を共有する単一 Zstandard フレーム内ブロックはチャンク並列化していない。並列化は独立 ZIP 項目、XZ ブロック、LZ4 独立ブロック、Zstandard 連結フレーム、CAB 複数フォルダーに限られる。
+- **タスク4**: 明示的な SIMD 実装は未着手（DEFLATE / LZ4 はチャンクコピー最適化のみ）。
+- **タスク6**: ベンチマークは単一ホスト（Darwin arm64）の合成データによる複数回スモークまで。複数ホスト・実ストレージ別・長時間統計は未整備。
+- **タスク9**: CAB の LZX / Quantum / 複数キャビネット、Zstandard の単一フレーム内ブロック並列、raw content dictionary は未対応。Zstandard 辞書は標準辞書形式のみ。
+- **タスク10**: 7z の BCJ2 等の複数入出力コーダー、TAR sparse、RAR4 圧縮、LHA レベル3 / lh1〜lh4 / lzs、ZIP の Deflate64 等は未実装。
+- **タスク11・12**: 製品 Rust の Charon/Aeneas 対応証明、D05/Z01/P01 の形式証明、Quint Connect、モバイル FFI、実機検証、長時間ファジング、Miri、体系的な外部差分テスト、複数ホストでの性能検証、依存ライセンス条件の最終確認は未達。Lean の 49 定理と Quint/Apalache の結果は参照モデル／有限モデルに対するものであり、製品 Rust の実装との対応証明ではない。

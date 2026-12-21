@@ -428,6 +428,183 @@ fn recognizes_and_extracts_jar_and_apk_zip_containers() {
     );
 }
 
+#[test]
+fn supports_tar_gzip_and_tar_gz_through_the_cli() {
+    let temp = TestDir::new("tar-gzip");
+    let tar = build_tar(&[("dir/a.txt", b"alpha"), ("b.txt", b"beta")]);
+    let tar_path = temp.path().join("sample.tar");
+    fs::write(&tar_path, &tar).unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&tar_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: tar"));
+    assert!(stdout(&probe).contains("entries: 2"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&tar_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("[no integrity info]"));
+    assert!(stdout(&verify).contains("no integrity information for 2/2 entries"));
+    let tar_out = temp.path().join("tar-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&tar_path)
+        .arg("--output")
+        .arg(&tar_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(tar_out.join("dir/a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(tar_out.join("b.txt")).unwrap(), b"beta");
+
+    let tar_gz_path = temp.path().join("sample.tar.gz");
+    fs::write(&tar_gz_path, build_gzip(&tar, None)).unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&tar_gz_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: tar.gz"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&tar_gz_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("no integrity information for 2/2 entries"));
+    let tgz_out = temp.path().join("tgz-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&tar_gz_path)
+        .arg("--output")
+        .arg(&tgz_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(tgz_out.join("dir/a.txt")).unwrap(), b"alpha");
+
+    let gz_path = temp.path().join("notes.txt.gz");
+    fs::write(&gz_path, build_gzip(b"hello gzip\n", Some("notes.txt"))).unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&gz_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: gzip"));
+    assert!(stdout(&probe).contains("entries: 1"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&gz_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 1/1 entries"));
+    let gz_out = temp.path().join("gz-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&gz_path)
+        .arg("--output")
+        .arg(&gz_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(gz_out.join("notes.txt")).unwrap(), b"hello gzip\n");
+}
+
+#[test]
+fn supports_7z_and_rar5_store_through_the_cli() {
+    let temp = TestDir::new("7z-rar");
+    let sevenz_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/sevenz/copy_unencoded.7z");
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&sevenz_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: 7z"));
+    assert!(stdout(&probe).contains("entries: 9"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&sevenz_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 6/7 entries"));
+    assert!(stdout(&verify).contains("no integrity information for 1/7 entries"));
+    let sevenz_out = temp.path().join("7z-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&sevenz_path)
+        .args(["--entry", "3", "--output"])
+        .arg(&sevenz_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(sevenz_out.join("alpha.txt")).unwrap(),
+        b"hello, 7z! Copy method stores these bytes verbatim.\n"
+    );
+
+    let rar_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar/rar5_store.rar");
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&rar_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: rar5"));
+    assert!(stdout(&probe).contains("entries: 5"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&rar_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 4/4 entries"));
+    let rar_out = temp.path().join("rar-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&rar_path)
+        .args(["--entry", "0", "--output"])
+        .arg(&rar_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(rar_out.join("hello.txt")).unwrap(),
+        b"hello rar5\n"
+    );
+
+    let compressed_rar =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/rar/rar5_method1.rar");
+    let denied = Command::new(binary())
+        .arg("verify")
+        .arg(&compressed_rar)
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(stderr(&denied).contains("plan failed"));
+}
+
 fn build_store_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
     build_multi_store_zip(&[(name, data)])
 }
@@ -483,6 +660,61 @@ fn build_multi_store_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     bytes.extend_from_slice(&cd_offset.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
     bytes
+}
+
+fn build_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    for (name, data) in entries {
+        let is_dir = name.ends_with('/');
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(format!("{:07o}\0", 0o644).as_bytes());
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].fill(b' ');
+        header[156] = if is_dir { b'5' } else { b'0' };
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+        header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        tar.extend_from_slice(&header);
+        if !is_dir {
+            tar.extend_from_slice(data);
+            let padding = (512 - data.len() % 512) % 512;
+            tar.extend(std::iter::repeat_n(0u8, padding));
+        }
+    }
+    tar.extend(std::iter::repeat_n(0u8, 1024));
+    tar
+}
+
+fn build_gzip(data: &[u8], name: Option<&str>) -> Vec<u8> {
+    let mut gz = vec![
+        0x1f,
+        0x8b,
+        8,
+        if name.is_some() { 8 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xff,
+    ];
+    if let Some(name) = name {
+        gz.extend_from_slice(name.as_bytes());
+        gz.push(0);
+    }
+    gz.push(0x01);
+    let len = u16::try_from(data.len()).expect("test gzip payload fits a stored block");
+    gz.extend_from_slice(&len.to_le_bytes());
+    gz.extend_from_slice(&(!len).to_le_bytes());
+    gz.extend_from_slice(data);
+    gz.extend_from_slice(&crc32(data).to_le_bytes());
+    gz.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    gz
 }
 
 fn crc32(bytes: &[u8]) -> u32 {

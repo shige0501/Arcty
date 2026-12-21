@@ -1422,6 +1422,14 @@ fn extract_deb_data_lz4_member() {
         ]),
     )
     .unwrap();
+    let probe = Command::new(binary())
+        .args(["probe", "--deb-data"])
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("deb-data"));
+    assert!(stdout(&probe).contains("entries: 1"));
     let out = temp.path().join("out");
     let extract = Command::new(binary())
         .args(["extract", "--deb-data", "-o"])
@@ -1448,6 +1456,14 @@ fn extract_deb_data_unix_compress_member() {
         ]),
     )
     .unwrap();
+    let probe = Command::new(binary())
+        .args(["probe", "--deb-data"])
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("deb-data"));
+    assert!(stdout(&probe).contains("entries: 1"));
     let out = temp.path().join("out");
     let extract = Command::new(binary())
         .args(["extract", "--deb-data", "-o"])

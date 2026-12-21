@@ -415,23 +415,6 @@ where
     Ok(())
 }
 
-fn emit_decoded<F>(
-    output: &[u8],
-    cancel: &CancelToken,
-    on_output: &mut F,
-) -> Result<(), DecodeFailure>
-where
-    F: FnMut(&[u8]) -> Result<(), ExtractError>,
-{
-    for chunk in output.chunks(65_536) {
-        if cancel.is_cancelled() {
-            return Err(DecodeFailure::Cancelled);
-        }
-        on_output(chunk).map_err(DecodeFailure::Sink)?;
-    }
-    Ok(())
-}
-
 fn stream_bzip2<F>(
     input: &dyn ArchiveInput,
     entry: &PlannedEntry,
@@ -510,14 +493,36 @@ where
         offset: data_start + 9,
         remaining: entry.data_range.len() - 9,
     };
-    let output = arcty_codecs::lzma::decompress_lzma_reader(
+    let mut sink_failure: Option<ExtractError> = None;
+    let mut cancelled = false;
+    let mut sink = |chunk: &[u8]| -> Result<(), String> {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            return Err("cancelled".to_owned());
+        }
+        match on_output(chunk) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                sink_failure = Some(error);
+                Err("sink failed".to_owned())
+            }
+        }
+    };
+    let result = arcty_codecs::lzma::decompress_lzma_reader_to_sink(
         reader,
         &header[4..9],
         entry.uncompressed_size,
         limits,
-    )
-    .map_err(|error| DecodeFailure::Data(format!("lzma: {error}")))?;
-    emit_decoded(&output, cancel, on_output)
+        &mut sink,
+    );
+    if cancelled {
+        return Err(DecodeFailure::Cancelled);
+    }
+    if let Some(error) = sink_failure {
+        return Err(DecodeFailure::Sink(error));
+    }
+    result.map_err(|error| DecodeFailure::Data(format!("lzma: {error}")))?;
+    Ok(())
 }
 
 fn stream_xz<F>(

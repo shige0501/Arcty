@@ -6,7 +6,9 @@
 use std::path::Path;
 
 use arcty_codecs::crc32::Crc32;
-use arcty_codecs::lzma::{decompress_lzma_reader, decompress_lzma_unknown_size_reader, LzmaLimits};
+use arcty_codecs::lzma::{
+    decompress_lzma_reader_to_sink, decompress_lzma_unknown_size_reader_to_sink, LzmaLimits,
+};
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
     EntryId, EntryKind, IndexLimits, UnicodePathState,
@@ -65,21 +67,47 @@ pub(crate) fn open_lzma_spooled(
         ..LzmaLimits::default()
     };
     let body_reader = || SequentialReader { input, offset: 13 };
-    let decoded = if declared_size == u64::MAX {
-        decompress_lzma_unknown_size_reader(body_reader(), properties, lzma_limits)
-    } else {
-        decompress_lzma_reader(body_reader(), properties, declared_size, lzma_limits)
-    }
-    .map_err(|error| format_data(stage, format!("LZMA: {error}")))?;
     let (mut spool_file, spool_path) = spool::create_spool()
         .map_err(|error| format_data(stage, format!("could not create LZMA spool: {error}")))?;
     use std::io::Write;
-    if let Err(error) = spool_file.write_all(&decoded) {
+    let mut crc = Crc32::new();
+    let mut write_failure: Option<std::io::Error> = None;
+    let mut sink = |chunk: &[u8]| -> Result<(), String> {
+        crc.update(chunk);
+        match spool_file.write_all(chunk) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                write_failure = Some(error);
+                Err("spool write failed".to_owned())
+            }
+        }
+    };
+    let result = if declared_size == u64::MAX {
+        decompress_lzma_unknown_size_reader_to_sink(
+            body_reader(),
+            properties,
+            lzma_limits,
+            &mut sink,
+        )
+    } else {
+        decompress_lzma_reader_to_sink(
+            body_reader(),
+            properties,
+            declared_size,
+            lzma_limits,
+            &mut sink,
+        )
+    };
+    if let Some(error) = write_failure {
         spool::discard_spool(spool_file, &spool_path);
         return Err(format_data(
             stage,
             format!("could not write LZMA spool: {error}"),
         ));
+    }
+    if let Err(error) = result {
+        spool::discard_spool(spool_file, &spool_path);
+        return Err(format_data(stage, format!("LZMA: {error}")));
     }
     let spool_input = match spool::finish_spool(spool_file, spool_path.clone()) {
         Ok(input) => input,
@@ -123,8 +151,6 @@ pub(crate) fn open_lzma_spooled(
             parts,
         ));
     }
-    let mut crc = Crc32::new();
-    crc.update(&decoded);
     let raw_name = path_hint
         .and_then(|path| path.file_name())
         .map(|name| {

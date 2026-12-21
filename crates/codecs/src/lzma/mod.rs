@@ -371,6 +371,99 @@ enum ChunkEnd {
     EndMarker,
 }
 
+/// Output abstraction shared by the in-memory decoder and the streaming
+/// decoder. Distances are one-based positions behind the end of the output.
+trait LzmaOutput {
+    fn output_len(&self) -> usize;
+    fn output_byte(&self, distance: usize) -> Option<u8>;
+    fn push_byte(&mut self, byte: u8) -> Result<(), CodecError>;
+}
+
+impl LzmaOutput for Vec<u8> {
+    fn output_len(&self) -> usize {
+        self.len()
+    }
+
+    fn output_byte(&self, distance: usize) -> Option<u8> {
+        if distance == 0 || distance > self.len() {
+            None
+        } else {
+            Some(self[self.len() - distance])
+        }
+    }
+
+    fn push_byte(&mut self, byte: u8) -> Result<(), CodecError> {
+        self.push(byte);
+        Ok(())
+    }
+}
+
+/// Bounded history ring that forwards decoded bytes to a sink in chunks.
+struct StreamingOutput<'a> {
+    ring: Vec<u8>,
+    ring_pos: usize,
+    filled: usize,
+    total: usize,
+    pending: Vec<u8>,
+    sink: &'a mut dyn FnMut(&[u8]) -> Result<(), String>,
+}
+
+impl<'a> StreamingOutput<'a> {
+    fn new(window: usize, sink: &'a mut dyn FnMut(&[u8]) -> Result<(), String>) -> Self {
+        let window = window.max(1);
+        Self {
+            ring: vec![0u8; window],
+            ring_pos: 0,
+            filled: 0,
+            total: 0,
+            pending: Vec::with_capacity(65_536),
+            sink,
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), CodecError> {
+        if !self.pending.is_empty() {
+            let chunk = std::mem::take(&mut self.pending);
+            let result = (self.sink)(&chunk)
+                .map_err(|message| CodecError::Io(format!("LZMA output sink failed: {message}")));
+            self.pending = chunk;
+            self.pending.clear();
+            result?;
+        }
+        Ok(())
+    }
+}
+
+impl LzmaOutput for StreamingOutput<'_> {
+    fn output_len(&self) -> usize {
+        self.total
+    }
+
+    fn output_byte(&self, distance: usize) -> Option<u8> {
+        if distance == 0 || distance > self.filled {
+            return None;
+        }
+        let window = self.ring.len();
+        let index = (self.ring_pos + window - distance) % window;
+        Some(self.ring[index])
+    }
+
+    fn push_byte(&mut self, byte: u8) -> Result<(), CodecError> {
+        let window = self.ring.len();
+        self.ring[self.ring_pos] = byte;
+        self.ring_pos = (self.ring_pos + 1) % window;
+        if self.filled < window {
+            self.filled += 1;
+        }
+        self.total += 1;
+        self.pending.push(byte);
+        if self.pending.len() >= 65_536 {
+            self.flush()?;
+        }
+        Ok(())
+    }
+}
+
 struct LzmaState {
     lc: u32,
     lp: u32,
@@ -473,15 +566,15 @@ impl LzmaState {
         })
     }
 
-    fn copy_match(
-        output: &mut Vec<u8>,
+    fn copy_match<O: LzmaOutput>(
+        output: &mut O,
         distance: usize,
         length: u32,
         target_length: usize,
     ) -> Result<(), CodecError> {
         let length = length as usize;
         let end = output
-            .len()
+            .output_len()
             .checked_add(length)
             .ok_or(CodecError::InvalidLzmaStream("match length overflows"))?;
         if end > target_length {
@@ -489,13 +582,11 @@ impl LzmaState {
                 "match length exceeds the declared unpacked size",
             ));
         }
-        let start = output
-            .len()
-            .checked_sub(distance)
-            .ok_or(CodecError::InvalidLzmaStream("match distance is invalid"))?;
-        for index in 0..length {
-            let byte = output[start + index];
-            output.push(byte);
+        for _ in 0..length {
+            let byte = output
+                .output_byte(distance)
+                .ok_or(CodecError::InvalidLzmaStream("match distance is invalid"))?;
+            output.push_byte(byte)?;
         }
         Ok(())
     }
@@ -503,17 +594,17 @@ impl LzmaState {
     /// Decodes exactly `output_length` bytes from one range-coded chunk,
     /// appending to `output`. `dict_base` is the output index where the
     /// current dictionary started (reset by LZMA2 dictionary resets).
-    fn decode_chunk(
+    fn decode_chunk<O: LzmaOutput>(
         &mut self,
         range: &mut RangeDecoder<'_>,
-        output: &mut Vec<u8>,
+        output: &mut O,
         output_length: usize,
         dict_base: usize,
         allow_end_marker: bool,
     ) -> Result<ChunkEnd, CodecError> {
         let target_length =
             output
-                .len()
+                .output_len()
                 .checked_add(output_length)
                 .ok_or(CodecError::InvalidLzmaStream(
                     "declared unpacked size overflows the output position",
@@ -523,18 +614,20 @@ impl LzmaState {
         let lc = self.lc;
 
         loop {
-            let at_target = output.len() >= target_length;
-            if at_target && (!allow_end_marker || output.len() > target_length) {
+            let at_target = output.output_len() >= target_length;
+            if at_target && (!allow_end_marker || output.output_len() > target_length) {
                 break;
             }
-            let processed = (output.len() - dict_base) as u64;
+            let processed = (output.output_len() - dict_base) as u64;
             let pos_state = ((processed as u32) & pb_mask) as usize;
             let combined = pos_state * NUM_STATES + self.state as usize;
             if range.bit(&mut self.is_match[combined])? == 0 {
                 // Literal byte.
                 let mut context = 0usize;
                 if processed != 0 {
-                    let previous = output[output.len() - 1];
+                    let previous = output.output_byte(1).ok_or(CodecError::InvalidLzmaStream(
+                        "literal context has no previous byte",
+                    ))?;
                     context = ((((processed as u32) & lp_mask) << lc)
                         + (u32::from(previous) >> (8 - lc))) as usize;
                 }
@@ -549,7 +642,11 @@ impl LzmaState {
                     (value - 0x100) as u8
                 } else {
                     let rep0 = self.validate_distance(self.rep0, processed)?;
-                    let mut match_byte = u32::from(output[output.len() - rep0]);
+                    let mut match_byte = u32::from(
+                        output
+                            .output_byte(rep0)
+                            .ok_or(CodecError::InvalidLzmaStream("match distance is invalid"))?,
+                    );
                     let mut offset = 0x100u32;
                     self.state -= if self.state < 10 { 3 } else { 6 };
                     let mut value = 1usize;
@@ -571,7 +668,7 @@ impl LzmaState {
                         "literal follows the declared unpacked size",
                     ));
                 }
-                output.push(symbol);
+                output.push_byte(symbol)?;
                 continue;
             }
 
@@ -651,8 +748,10 @@ impl LzmaState {
                         ));
                     }
                     let rep0 = self.validate_distance(self.rep0, processed)?;
-                    let byte = output[output.len() - rep0];
-                    output.push(byte);
+                    let byte = output
+                        .output_byte(rep0)
+                        .ok_or(CodecError::InvalidLzmaStream("match distance is invalid"))?;
+                    output.push_byte(byte)?;
                     self.state = if self.state < NUM_LIT_STATES { 9 } else { 11 };
                     continue;
                 }
@@ -686,35 +785,21 @@ impl LzmaState {
     }
 }
 
-fn decode_lzma_known(
+fn decode_lzma_known_into<O: LzmaOutput>(
     mut state: LzmaState,
     mut range: RangeDecoder<'_>,
     unpacked_size: u64,
-    limits: LzmaLimits,
-) -> Result<Vec<u8>, CodecError> {
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(usize::try_from(unpacked_size).map_err(|_| {
-            CodecError::OutputLimitExceeded {
-                limit: limits.max_output_size,
-                produced: 0,
-                requested: unpacked_size,
-            }
-        })?)
-        .map_err(|_| CodecError::OutputLimitExceeded {
-            limit: limits.max_output_size,
-            produced: 0,
-            requested: unpacked_size,
-        })?;
+    output: &mut O,
+) -> Result<(), CodecError> {
     let length = usize::try_from(unpacked_size).map_err(|_| CodecError::OutputLimitExceeded {
-        limit: limits.max_output_size,
+        limit: unpacked_size,
         produced: 0,
         requested: unpacked_size,
     })?;
-    state.decode_chunk(&mut range, &mut output, length, 0, false)?;
+    state.decode_chunk(&mut range, output, length, 0, false)?;
     range.normalize()?;
     if range.code != 0 {
-        match state.decode_chunk(&mut range, &mut output, 0, 0, true)? {
+        match state.decode_chunk(&mut range, output, 0, 0, true)? {
             ChunkEnd::EndMarker => {
                 range.normalize()?;
                 if range.code != 0 {
@@ -730,6 +815,29 @@ fn decode_lzma_known(
             }
         }
     }
+    Ok(())
+}
+
+fn decode_lzma_known(
+    state: LzmaState,
+    range: RangeDecoder<'_>,
+    unpacked_size: u64,
+    limits: LzmaLimits,
+) -> Result<Vec<u8>, CodecError> {
+    let length = usize::try_from(unpacked_size).map_err(|_| CodecError::OutputLimitExceeded {
+        limit: limits.max_output_size,
+        produced: 0,
+        requested: unpacked_size,
+    })?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(length)
+        .map_err(|_| CodecError::OutputLimitExceeded {
+            limit: limits.max_output_size,
+            produced: 0,
+            requested: unpacked_size,
+        })?;
+    decode_lzma_known_into(state, range, unpacked_size, &mut output)?;
     Ok(output)
 }
 
@@ -761,18 +869,18 @@ pub fn decompress_lzma_reader<R: std::io::Read>(
     decode_lzma_known(state, range, unpacked_size, limits)
 }
 
-fn decode_lzma_unknown(
+fn decode_lzma_unknown_into<O: LzmaOutput>(
     mut state: LzmaState,
     mut range: RangeDecoder<'_>,
     limits: LzmaLimits,
-) -> Result<Vec<u8>, CodecError> {
+    output: &mut O,
+) -> Result<(), CodecError> {
     let max_len = usize::try_from(limits.max_output_size).unwrap_or(usize::MAX - 1);
-    let mut output = Vec::new();
     loop {
-        let before = output.len();
+        let before = output.output_len();
         let room = max_len.saturating_sub(before);
         let request = room.saturating_add(1);
-        match state.decode_chunk(&mut range, &mut output, request, 0, true)? {
+        match state.decode_chunk(&mut range, output, request, 0, true)? {
             ChunkEnd::EndMarker => {
                 range.normalize()?;
                 if range.code != 0 {
@@ -780,19 +888,29 @@ fn decode_lzma_unknown(
                         "range coder did not finish at zero after the end marker",
                     ));
                 }
-                return Ok(output);
+                return Ok(());
             }
             ChunkEnd::OutputFilled => {
-                if output.len() > max_len {
+                if output.output_len() > max_len {
                     return Err(CodecError::OutputLimitExceeded {
                         limit: limits.max_output_size,
                         produced: before as u64,
-                        requested: (output.len() - before) as u64,
+                        requested: (output.output_len() - before) as u64,
                     });
                 }
             }
         }
     }
+}
+
+fn decode_lzma_unknown(
+    state: LzmaState,
+    range: RangeDecoder<'_>,
+    limits: LzmaLimits,
+) -> Result<Vec<u8>, CodecError> {
+    let mut output = Vec::new();
+    decode_lzma_unknown_into(state, range, limits, &mut output)?;
+    Ok(output)
 }
 
 /// Decode a legacy `.lzma` stream whose header does not declare the unpacked
@@ -821,6 +939,49 @@ pub fn decompress_lzma_unknown_size_reader<R: std::io::Read>(
     let state = LzmaState::new(props);
     let range = RangeDecoder::new_reader(Box::new(reader))?;
     decode_lzma_unknown(state, range, limits)
+}
+
+/// Decode a known-size LZMA1 stream from a `Read` source directly into a
+/// bounded sink. Only a history ring of at most the dictionary size is kept in
+/// memory; decoded chunks are forwarded as they become available.
+pub fn decompress_lzma_reader_to_sink<R: std::io::Read>(
+    reader: R,
+    properties: &[u8],
+    unpacked_size: u64,
+    limits: LzmaLimits,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, CodecError> {
+    let props = LzmaProperties::parse(properties)?;
+    check_limits(props.dictionary_size, unpacked_size, limits)?;
+    let state = LzmaState::new(props);
+    let range = RangeDecoder::new_reader(Box::new(reader))?;
+    let window = usize::try_from(u64::from(props.dictionary_size).min(unpacked_size))
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let mut output = StreamingOutput::new(window, sink);
+    decode_lzma_known_into(state, range, unpacked_size, &mut output)?;
+    output.flush()?;
+    Ok(output.total as u64)
+}
+
+/// Decode an unknown-size (EOS-terminated) LZMA1 stream from a `Read` source
+/// directly into a bounded sink. The dictionary-size history ring is retained
+/// and the output limit is enforced as bytes are produced.
+pub fn decompress_lzma_unknown_size_reader_to_sink<R: std::io::Read>(
+    reader: R,
+    properties: &[u8],
+    limits: LzmaLimits,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, CodecError> {
+    let props = LzmaProperties::parse(properties)?;
+    check_limits(props.dictionary_size, 0, limits)?;
+    let state = LzmaState::new(props);
+    let range = RangeDecoder::new_reader(Box::new(reader))?;
+    let window = usize::try_from(u64::from(props.dictionary_size)).unwrap_or(usize::MAX);
+    let mut output = StreamingOutput::new(window, sink);
+    decode_lzma_unknown_into(state, range, limits, &mut output)?;
+    output.flush()?;
+    Ok(output.total as u64)
 }
 
 fn check_limits(

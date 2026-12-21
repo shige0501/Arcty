@@ -571,6 +571,7 @@ fn is_display_hazard(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorKind;
     use arcty_formats::{ByteRange, DescriptorKind, NameEncoding, UnicodePathState};
 
     #[test]
@@ -638,5 +639,85 @@ mod tests {
         assert!(!rendered.contains('\u{200B}'));
         assert!(rendered.contains("\\u{202e}"));
         assert!(rendered.contains("\\u{200b}"));
+    }
+
+    fn normalized_entry(
+        raw_name: &[u8],
+        method: CompressionMethod,
+        data: Option<Vec<u8>>,
+    ) -> crate::normalized::NormalizedEntry {
+        crate::normalized::NormalizedEntry {
+            raw_name: raw_name.to_vec(),
+            name_encoding: NameEncoding::Utf8,
+            kind: EntryKind::File,
+            method,
+            encrypted: false,
+            crc32: None,
+            declared_size: Some(4),
+            data,
+        }
+    }
+
+    #[test]
+    fn normalized_builder_marks_payload_integrity_and_unsupported_entries() {
+        let archive = NormalizedArchive {
+            entries: vec![
+                normalized_entry(
+                    "日本語.txt".as_bytes(),
+                    CompressionMethod::Lha(*b"-lh5-"),
+                    Some(b"data".to_vec()),
+                ),
+                normalized_entry(b"unsupported.bin", CompressionMethod::Rar(3), None),
+                normalized_entry(b"missing.bin", CompressionMethod::Store, None),
+            ],
+            warnings: vec!["warning".to_owned()],
+        };
+        let built = Archive::from_normalized(
+            ArchiveFormat::Lha,
+            archive,
+            &IndexLimits::default(),
+            ErrorStage::Open,
+        )
+        .unwrap();
+        assert_eq!(built.format(), ArchiveFormat::Lha);
+        assert_eq!(built.warnings(), ["warning"]);
+        assert_eq!(built.index.len(), 3);
+        let decoded = &built.index.entries()[0];
+        assert!(decoded.decoded);
+        assert!(!decoded.has_integrity);
+        assert_eq!(decoded.flags & 0x0800, 0x0800);
+        assert_eq!(decoded.uncompressed_size, 4);
+        let unsupported = &built.index.entries()[1];
+        assert!(!unsupported.decoded);
+        assert_eq!(unsupported.method, CompressionMethod::Rar(3));
+        let guarded = &built.index.entries()[2];
+        assert!(!guarded.decoded);
+        assert_eq!(guarded.method, CompressionMethod::Other(u16::MAX));
+    }
+
+    #[test]
+    fn normalized_builder_enforces_memory_limit_before_allocation() {
+        let archive = NormalizedArchive {
+            entries: vec![normalized_entry(
+                b"a.bin",
+                CompressionMethod::Store,
+                Some(vec![0; 8]),
+            )],
+            warnings: Vec::new(),
+        };
+        let limits = IndexLimits {
+            max_normalized_bytes: 4,
+            ..IndexLimits::default()
+        };
+        let error =
+            Archive::from_normalized(ArchiveFormat::Tar, archive, &limits, ErrorStage::Open)
+                .unwrap_err();
+        assert!(matches!(
+            error.kind,
+            ErrorKind::Format(FormatErrorKind::LimitExceeded {
+                resource: "normalized_bytes",
+                limit: 4
+            })
+        ));
     }
 }

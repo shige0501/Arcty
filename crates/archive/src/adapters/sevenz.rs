@@ -97,3 +97,24 @@ pub(super) fn sevenz_method(method: SevenZMethod) -> CompressionMethod {
         SevenZMethod::Lzma2 => CompressionMethod::SevenZip(0x21),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_supported_7z_method_ids() {
+        assert_eq!(
+            sevenz_method(SevenZMethod::Copy),
+            CompressionMethod::SevenZip(0)
+        );
+        assert_eq!(
+            sevenz_method(SevenZMethod::Lzma),
+            CompressionMethod::SevenZip(0x03_01_01)
+        );
+        assert_eq!(
+            sevenz_method(SevenZMethod::Lzma2),
+            CompressionMethod::SevenZip(0x21)
+        );
+    }
+}

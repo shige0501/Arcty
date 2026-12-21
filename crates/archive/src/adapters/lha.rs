@@ -107,3 +107,21 @@ pub(super) fn normalize_lha(
 fn format_lha(stage: ErrorStage, error: LhaError) -> ArchiveError {
     format_data(stage, format!("LHA: {error}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_lha_method_header_shape_and_extensions() {
+        let mut header = [0u8; 22];
+        header[2..7].copy_from_slice(b"-lh5-");
+        header[20] = 2;
+        assert!(looks_like_lha(&header));
+        header[20] = 3;
+        assert!(!looks_like_lha(&header));
+        assert!(is_lha_name(Path::new("archive.LZH")));
+        assert!(is_lha_name(Path::new("archive.lha")));
+        assert!(!is_lha_name(Path::new("archive.zip")));
+    }
+}

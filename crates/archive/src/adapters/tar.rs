@@ -65,3 +65,15 @@ pub(super) fn normalize_tar(
 fn format_tar(stage: ErrorStage, error: TarError) -> ArchiveError {
     super::format_data(stage, format!("TAR: {error}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_tar_extension_case_insensitively() {
+        assert!(is_tar_name(Path::new("archive.tar")));
+        assert!(is_tar_name(Path::new("ARCHIVE.TAR")));
+        assert!(!is_tar_name(Path::new("archive.tar.gz")));
+    }
+}

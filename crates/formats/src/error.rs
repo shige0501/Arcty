@@ -108,3 +108,31 @@ impl fmt::Display for FormatError {
 }
 
 impl std::error::Error for FormatError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_is_format_neutral_and_carries_entry_and_offset() {
+        let error = FormatError::new(
+            FormatErrorKind::UnsupportedMethod(vec![0x03, 0x03, 0x01, 0x03]),
+            Some(12),
+            Some(EntryId(2)),
+        );
+        let rendered = error.to_string();
+        assert!(rendered.contains("entry 2"));
+        assert!(rendered.contains("unsupported method 03030103"));
+        assert!(rendered.contains("offset 12"));
+        assert!(!rendered.contains("7z"));
+
+        let encrypted = FormatError::new(FormatErrorKind::Encrypted, None, None);
+        assert!(encrypted.to_string().contains("encrypted archive content"));
+        let data = FormatError::new(
+            FormatErrorKind::InvalidData("bad crc".to_owned()),
+            None,
+            None,
+        );
+        assert!(data.to_string().contains("invalid archive data: bad crc"));
+    }
+}

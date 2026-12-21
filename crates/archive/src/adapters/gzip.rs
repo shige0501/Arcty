@@ -94,3 +94,28 @@ pub(super) fn is_tar_gz_name(path: &Path) -> bool {
         .unwrap_or_default();
     name.ends_with(".tar.gz") || name.ends_with(".tgz") || name.ends_with(".taz")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derives_single_gzip_names_and_tar_gzip_extensions() {
+        #[cfg(feature = "deflate")]
+        {
+            assert_eq!(
+                default_gzip_name(Some(Path::new("/tmp/notes.txt.gz"))),
+                Some(b"notes.txt".to_vec())
+            );
+            assert_eq!(
+                default_gzip_name(Some(Path::new("plain"))),
+                Some(b"plain".to_vec())
+            );
+            assert_eq!(default_gzip_name(None), None);
+        }
+        assert!(is_tar_gz_name(Path::new("archive.tar.gz")));
+        assert!(is_tar_gz_name(Path::new("archive.TGZ")));
+        assert!(is_tar_gz_name(Path::new("archive.taz")));
+        assert!(!is_tar_gz_name(Path::new("archive.gz")));
+    }
+}

@@ -193,3 +193,39 @@ impl ArchiveIndex {
         self.entries.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_display_and_zip_numeric_mapping() {
+        assert_eq!(CompressionMethod::from_u16(0), CompressionMethod::Store);
+        assert_eq!(CompressionMethod::from_u16(8), CompressionMethod::Deflate);
+        assert_eq!(
+            CompressionMethod::from_u16(12),
+            CompressionMethod::Other(12)
+        );
+        assert_eq!(CompressionMethod::Store.as_u16(), 0);
+        assert_eq!(CompressionMethod::Deflate.as_u16(), 8);
+        assert_eq!(CompressionMethod::Other(12).as_u16(), 12);
+        assert_eq!(CompressionMethod::Lha(*b"-lh5-").to_string(), "-lh5-");
+        assert_eq!(CompressionMethod::SevenZip(0).to_string(), "copy");
+        assert_eq!(CompressionMethod::SevenZip(0x21).to_string(), "7z-21");
+        assert_eq!(CompressionMethod::Rar(0).to_string(), "rar-store");
+        assert_eq!(CompressionMethod::Rar(3).to_string(), "rar-m3");
+        assert_eq!(CompressionMethod::Gzip.to_string(), "gzip");
+    }
+
+    #[test]
+    fn default_limits_match_mobile_trial_values() {
+        let limits = IndexLimits::default();
+        assert_eq!(limits.max_entries, 10_000);
+        assert_eq!(limits.max_metadata_bytes, 16 * 1024 * 1024);
+        assert_eq!(limits.max_normalized_bytes, 512 * 1024 * 1024);
+        let index = ArchiveIndex::from_normalized_entries(Vec::new());
+        assert!(index.is_empty());
+        assert_eq!(index.len(), 0);
+        assert!(index.entry(EntryId(0)).is_none());
+    }
+}

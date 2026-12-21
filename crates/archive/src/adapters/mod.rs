@@ -177,3 +177,51 @@ pub(super) fn format_data(stage: ErrorStage, reason: String) -> ArchiveError {
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arcty_formats::BytesInput;
+
+    #[test]
+    fn detects_zip_magic_and_name_encodings() {
+        assert!(looks_like_zip(b"PK\x03\x04rest"));
+        assert!(looks_like_zip(b"PK\x05\x06"));
+        assert!(!looks_like_zip(b"not zip"));
+        assert_eq!(name_encoding(b"ascii.txt"), NameEncoding::Ascii);
+        assert_eq!(name_encoding("日本語.txt".as_bytes()), NameEncoding::Utf8);
+        assert_eq!(name_encoding(&[0x97, 0x5c]), NameEncoding::Unknown);
+    }
+
+    #[test]
+    fn prefix_and_bounded_input_reads_respect_limits() {
+        let input = BytesInput::new(b"0123456789".to_vec());
+        assert_eq!(read_prefix(&input, 4, ErrorStage::Open).unwrap(), b"0123");
+        let limits = IndexLimits::default();
+        assert_eq!(
+            read_all_bounded(&input, &limits, ErrorStage::Open).unwrap(),
+            b"0123456789"
+        );
+        struct HugeInput;
+        impl ArchiveInput for HugeInput {
+            fn len(&self) -> u64 {
+                u64::MAX
+            }
+            fn read_exact_at(&self, offset: u64, _buf: &mut [u8]) -> Result<(), InputError> {
+                Err(InputError {
+                    offset,
+                    message: "not read".to_owned(),
+                })
+            }
+        }
+        let error =
+            read_all_bounded(&HugeInput, &IndexLimits::default(), ErrorStage::Open).unwrap_err();
+        assert!(matches!(
+            error.kind,
+            crate::error::ErrorKind::Format(FormatErrorKind::LimitExceeded {
+                resource: "input_bytes",
+                ..
+            })
+        ));
+    }
+}

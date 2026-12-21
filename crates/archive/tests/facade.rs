@@ -2003,3 +2003,18 @@ fn malformed_and_truncated_7z_and_lha_inputs_never_panic() {
         }
     }
 }
+
+#[test]
+fn malformed_and_truncated_rar4_inputs_never_panic() {
+    let good = rar_fixture("rar4_store.rar");
+    for length in 0..good.len() {
+        let _ = Archive::open_bytes(good[..length].to_vec());
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            let _ = Archive::open_bytes(mutated);
+        }
+    }
+}

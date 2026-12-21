@@ -6,14 +6,31 @@
 
 | 領域 | 状態 |
 | --- | --- |
-| コンテナ | ZIP32・単一ディスク・非暗号。EOCD、中央ディレクトリ、ローカルヘッダー、データ記述子（署名あり／なし）、重複・管理領域・入力外の範囲を検証 |
-| 方式 | Store、raw DEFLATE（非圧縮・固定・動的 Huffman、複数ブロック、32 KiB 履歴、重複コピー、分割入力・分割出力の再開）を自前実装 |
+| コンテナ | ZIP32（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5 の平文ヘッダー |
+| 方式 | Store / raw DEFLATE、GZIP、LHA `-lh0-` / `-lh5-` / `-lh6-` / `-lh7-`、7z Copy / LZMA / LZMA2、RAR5 Store を自前実装 |
 | ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
 | 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
 | 形式検証 | Quint の安全モデルを **Apalache で全実行・全到達状態まで網羅**（Q01）、対照モデルで反例検出、範囲モデルも検証。Lean 4 の LZ77 参照モデル証明。**製品 Rust の Charon/Aeneas 対応証明は未実施** |
 
-対象外（遭遇時は理由を明示して失敗）: ZIP64、暗号化、分割書庫、Store/Deflate 以外の方式、TAR/GZIP/LZH/7z/RAR、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
+対象外（遭遇時は理由を明示して失敗）: ZIP64、暗号化、分割書庫、RAR5 圧縮方式、7z の BCJ/Delta/BCJ2 等のフィルター、LHA の旧方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
+
+## 対応形式と拡張子
+
+| 拡張子 | コンテナ / 方式 | この版の範囲 | 明示的に失敗する範囲 |
+| --- | --- | --- | --- |
+| `.zip` | ZIP32、Store / Deflate | EOCD、中央・ローカルヘッダー、データ記述子（署名あり／なし）、CRC-32、検査付き範囲 | ZIP64、暗号化、分割、Store/Deflate 以外、SFX の先頭ゴミ |
+| `.jar` | ZIP32 コンテナ | ルートに `META-INF/MANIFEST.MF` がある ZIP を JAR と構造分類。一覧・検査・選択展開は ZIP と同じ | ZIP64、暗号化、署名検証（署名は単なるエントリとして扱う） |
+| `.apk` | ZIP32 コンテナ | ルートに `AndroidManifest.xml` がある ZIP を APK と構造分類。APK v2 署名ブロックのような「ローカル記録と中央ディレクトリの間の非重複領域」を許容 | ZIP64、暗号化、署名検証、バイナリ XML / `resources.arsc` の意味解析、未対応方式 |
+| `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、ヘッダーチェックサム | GNU base-256 数値、sparse、リンクの復元、複合フィルター |
+| `.gz` | GZIP (RFC 1952) | 1 ファイルを 1 論理出力として展開。複数メンバー連結、FEXTRA/FNAME/FCOMMENT/FHCRC、CRC-32/ISIZE 検査 | 暗号化・分割・マルチストリームの逐次 API はなし（初期実装は上限付きメモリ展開） |
+| `.tar.gz` / `.tgz` / `.taz` | GZIP + TAR | GZIP を検証展開して TAR として一覧・検査・選択展開 | 同上。TAR の未対応機能も同様 |
+| `.lzh` / `.lha` | LHA ヘッダーレベル 0〜2 | `-lh0-`（無圧縮）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、CRC-16、ディレクトリ・シンボリックリンクの列挙 | ヘッダーレベル 3、`-lh1-`〜`-lh4-`、`-lzs-` 等、分割・SFX |
+| `.7z` | 単一ボリューム 7z | Copy、LZMA、LZMA2、平文・圧縮ヘッダー、ソリッドフォルダ、単純なマルチコーダー連鎖、CRC-32 | BCJ / Delta / BCJ2 等のフィルター、7zAES、分割（`.7z.001`）、PPMd 等、複雑な多入出力コーダー |
+| `.rar`（RAR5） / `.partNN.rar` | RAR5 平文ヘッダー | 一覧、ヘッダー CRC、Store（方式 0）の検査・展開。`.partNN.rar` はヘッダーを読める範囲で列挙 | 圧縮方式 1〜5、予約方式 6〜7、暗号化、ソリッド、分割・複数ボリュームの結合、Store 以外の復元 |
+| `.rar` / `.r00`（RAR4） | RAR4 | シグネチャ識別のみ | 一覧・展開は明示エラー |
+
+基本設計の「候補」にあった `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は、この版ではまだ対応していません。
 
 ## クイックスタート
 
@@ -33,6 +50,14 @@ cargo run -p arcty-cli -- extract archive-design-examples.zip --output /tmp/arct
 ```sh
 cargo run -p arcty-cli -- verify  archive-design-examples.zip --entry 4
 cargo run -p arcty-cli -- extract archive-design-examples.zip --entry 4 --output /tmp/arcty-out
+```
+
+形式は拡張子ではなく内容から判定する。例えば次のように、TAR・GZIP・LHA・7z・RAR5 のフィクスチャも同じ CLI で確認できる。
+
+```sh
+cargo run -p arcty-cli -- probe  tests/corpus/sevenz/copy_unencoded.7z
+cargo run -p arcty-cli -- verify tests/corpus/rar/rar5_store.rar
+cargo run -p arcty-cli -- list   crates/formats/tests/fixtures/lha/level2_lh7.lzh
 ```
 
 旧日本語名は一覧でも明示的にデコードできる。
@@ -96,9 +121,9 @@ crates/archive   公開窓口、FileInput、FsWorkspace、export
     ├──────────────┐
 crates/extract   計画・安全パス・名前解決・Job・Workspace 契約・検証／展開エンジン
     ├──────────────┤
-crates/formats   ZIP32 索引、ByteRange、項目メタデータ
+crates/formats   ZIP32/JAR/APK、TAR、LHA、7z、RAR5 の索引・ヘッダー・検査付き範囲
     │
-crates/codecs    CRC-32、BitReader、Huffman、HistoryWindow、raw DEFLATE（OS 非依存）
+crates/codecs    CRC-32/CRC-16、DEFLATE、GZIP、LZMA/LZMA2、LHA LH5/6/7（OS 非依存）
 
 spec/quint       ジョブと範囲の有限モデル（実行時依存なし）
 proofs/lean      LZ77 参照モデルの定理（実行時依存なし）
@@ -108,7 +133,8 @@ tests/corpus     実データ回帰テスト
 - 全クレートで `unsafe` を禁止。コアの `arcty-codecs` は標準ライブラリだけで、ファイル・パス・時計・スレッド・乱数を知らない。
 - ファイル I/O は `ArchiveInput`（再読可能な範囲読み取り）と `Workspace`（排他出力）の外側アダプターに隔離する。デコーダーへファイル作成権限や項目名を渡さない。
 - コーデックと形式解析は実行時外部依存なし。名前変換に `encoding_rs`、衝突検査に `unicode-normalization`、CLI の Ctrl-C に `ctrlc` を使う。既存の圧縮・書庫解析ライブラリは実行時依存に含めない。
-- 各方式は Cargo feature で個別ビルド可能。`--no-default-features` では Store のみ有効になり、Deflate 項目は `UnsupportedMethod(8)` を返す。
+- `deflate` feature を無効にすると ZIP は Store のみ、GZIP は無効になり、Deflate/GZIP 項目は明示エラーになる。TAR・LHA・7z・RAR5 のリーダーは引き続きビルドされる。
+- **非 ZIP 形式の初期実装上の制約**: TAR/GZIP/LHA/7z/RAR5 はアダプターがペイロードを上限付きメモリバッファへ正規化してから、共通の計画・検査・ジョブ・安全パス・出力エンジンへ渡す（`IndexLimits.max_normalized_bytes`、既定 512 MiB）。`tar.gz` や圧縮 7z は開く段階で全体を復号するため、ZIP のようなチャンク単位の逐次展開・開く段階での Ctrl-C キャンセル・進捗通知はまだない。7z ソリッドの複数項目は各項目取得時にフォルダを復号する。巨大書庫向けのストリーミング化は次の拡張点。
 
 ## 検証
 
@@ -136,7 +162,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 109 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 239 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 

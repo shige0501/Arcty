@@ -18,13 +18,13 @@
                          │              │
           ┌──────────────▼────┐  ┌──────▼──────────────────┐
           │ crates/extract    │  │ crates/formats          │
-          │ 計画・ジョブ・予算  │─▶│ ZIP 索引・格納範囲       │
+          │ 計画・ジョブ・予算  │─▶│ ZIP/TAR/LHA/7z/RAR5 索引 │
           │ 安全パス・ユースケース│  └──────────┬──────────────┘
           └─────────┬─────────┘             │
                     └───────────┬───────────┘
                                 ▼
                       crates/codecs
-                      CRC-32 / BitReader / Huffman / LZ77 / DEFLATE
+                      CRC-32/16 / DEFLATE / GZIP / LZMA/LZMA2 / LHA
                       標準ライブラリのみ・OS 操作なし
 
 spec/quint      … ジョブと予算の有限状態モデル（実行時依存なし）
@@ -43,8 +43,8 @@ tests/corpus    … 実データ回帰テスト
 
 | コンテキスト | 実装 | 所有する値 | 明示的に知らないこと |
 | --- | --- | --- | --- |
-| 書庫の解釈 | `arcty-formats::zip`, `ArchiveIndex`, `ArchiveEntry`, `ByteRange`, `EntryId` | EOCD、中央ディレクトリ、ローカルヘッダー、データ記述子、CRC とサイズの申告、生の項目名、方式、フラグ | 保存名、展開先、ユーザー選択、ファイル作成 |
-| データの復元 | `arcty-codecs::deflate`, `BitReader`, `HuffmanTable`, `HistoryWindow`, `DeflateDecoder` | ビットカーソル、Huffman 表、32 KiB 履歴、未完了マッチ、出力上限 | ZIP の項目名、ディレクトリ、選択、パス、OS |
+| 書庫の解釈 | `arcty-formats::{zip,tar,lha,sevenz,rar}`、`arcty-archive::adapters` | ZIP の EOCD・中央・ローカルヘッダーと記述子、TAR の ustar/GNU/pax、LHA レベル 0〜2、7z のフォルダー・コーダー・ヘッダー、RAR5 の vint ヘッダー・extra 記録、生の項目名と方式 | 保存名、展開先、ユーザー選択、ファイル作成 |
+| データの復元 | `arcty-codecs::{deflate,gzip,lzma,lha,lz77}`、`BitReader`、`HuffmanTable`、`HistoryWindow` | DEFLATE のビットカーソル・Huffman・履歴、GZIP ヘッダーと CRC/ISIZE、LZMA/LZMA2、LHA の静的 Huffman LZSS、出力上限 | 項目名、ディレクトリ、選択、パス、OS |
 | 展開と検査 | `arcty-extract::{plan, job, path, engine}` | `ExtractionPlan`, `Job`, `Budget`, `CancelToken`, `SafeRelativePath`, 検証結果、`Workspace` 契約 | DEFLATE のビット表現、Android/iOS の権限 API |
 | 実行アダプター | `arcty-archive::{input, workspace, export}`、`arcty-cli` | 読み取り専用ファイル、作業ディレクトリ、保存先、表示 | ドメインの判断を迂回する操作 |
 
@@ -87,7 +87,8 @@ let export = result.export_to(destination);
 
 - 32/64 ビット幅やエンディアンに依存しない。ZIP の多バイト値は明示的にリトルエンディアンで読む。
 - 位置と長さは最初から `u64`。加算は `checked_add`、スライス添字への変換は `usize::try_from` と範囲検査を経る。
-- メモリ確保は、件数・名前長・メタデータ長・出力上限を検査した後。中央ディレクトリだけでなくローカルヘッダーの extra も同じ累積メタデータ予算に計上する。入力全体を `Vec` に読み込まず、格納範囲をチャンク単位で読む。
+- メモリ確保は、件数・名前長・メタデータ長・出力上限を検査した後。ZIP は中央ディレクトリだけでなくローカルヘッダーの extra も同じ累積メタデータ予算に計上し、入力全体を `Vec` に読み込まず格納範囲をチャンク単位で読む。
+- **非 ZIP 形式の初期正規化パイプライン**: TAR/GZIP/LHA/7z/RAR5 は `arcty-archive::adapters` が形式別に検証・復号し、上限付きの正規化バッファ（`IndexLimits.max_normalized_bytes`、既定 512 MiB）へ入れてから、ZIP と同じ計画・ジョブ・安全パス・検証／展開エンジンへ渡す。`tar.gz` は GZIP 全体を復号してから TAR を解析し、7z はソリッドフォルダー単位で復号する。このため現段階では非 ZIP の巨大書庫はメモリ上限の対象であり、開く段階の逐次処理・進捗・キャンセルは ZIP より制約が大きい。将来は `ArchiveInput` の範囲読み取りとストリーム／一時ファイルのスプールへ置き換える。
 - ファイル I/O は `ArchiveInput`（ランダムアクセス読み取り）と `Workspace`（排他的ファイル作成）に隔離する。将来のシーク不能入力はアダプターが許可された上限付き一時ファイルへスプールする。コアは再読可能性だけを要求する。
 - モバイル文書プロバイダーの security-scoped URL、Android の ContentResolver、権限失効、リンク・再解析ポイントは OS アダプターの責務。コアの `SafeRelativePath` と相対操作はその前提を提供する。
 
@@ -102,15 +103,15 @@ let export = result.export_to(destination);
 
 ### 機能フラグ
 
-- `deflate` は既定で有効。無効にすると Store のみビルドでき、方式 8 の項目は `UnsupportedMethod(8)` として明示的に失敗する。
+- `deflate` は既定で有効。無効にすると ZIP は Store のみ、GZIP は無効になり、方式 8 と GZIP は明示的に失敗する。TAR/LHA/7z/RAR5 のリーダーは引き続きビルドされる。
 - コアの `unsafe` は禁止。ライブラリの実行時依存は `encoding_rs`（Windows-31J 名の変換）と `unicode-normalization`（衝突検査）だけ。CLI は Ctrl-C 通知に `ctrlc` を使う。圧縮・書庫解析の既存ライブラリは実行時依存に含めない。
 
 ## 5. エラーと観測
 
 エラーは `stage`（Probe/Open/Plan/Verify/Extract/Export）、`entry`、`offset`、`kind` を持つ。主な原因:
 
-- 構造: `InvalidHeader`, `UnsupportedZip64`, `MultiDiskUnsupported`, `LimitExceeded`
-- 項目: `UnsupportedMethod(u16)`, `Encrypted`, `UnsupportedEntryKind`, `AmbiguousNameEncoding`, `UnsafePath`, `NameConflict`
+- 構造: `InvalidHeader`, `InvalidData`, `UnsupportedZip64`, `MultiDiskUnsupported`, `UnsupportedMethod`（7z の生 ID）, `UnsupportedFeature`, `MissingVolume`, `LimitExceeded`
+- 項目: `UnsupportedMethod(u16)` / `UnsupportedMethodName`, `Encrypted`, `UnsupportedEntryKind`, `AmbiguousNameEncoding`, `UnsafePath`, `NameConflict`
 - データ: `InvalidCompressedData(CodecError)`, `ChecksumMismatch`, `SizeMismatch`
 - 制御: `Cancelled`, `TooLate`, `Io`, `Output`
 
@@ -123,7 +124,7 @@ let export = result.export_to(destination);
 ## 6. 形式追加のための拡張点
 
 1. `ArchiveInput` を実装するアダプターを追加してもドメインは変わらない。
-2. 新形式は `arcty-formats` に独自の索引型を追加し、`ExtractionPlan` の `PlannedEntry` を「直接範囲」「順次走査」「ソリッドブロック」の列へ拡張する。公開の `Selection` / `Verify` / `Extract` は維持する。
+2. 新形式は `arcty-formats` に独自の索引型を追加する。現在の TAR/GZIP/LHA/7z/RAR5 は `arcty-archive::adapters` が上限付き正規化バッファへ変換し、`PlannedEntry` の `decoded` フラグで共通エンジンへ渡す。次の段階では「直接範囲」「順次走査」「ソリッドブロック」のストリーミング源へ置き換え、公開の `Selection` / `Verify` / `Extract` は維持する。
 3. 新方式は `arcty-codecs` に状態機械として追加し、同じ `DecodeStatus`（入力待ち・出力待ち・完了）を守る。
 4. 保存名ポリシーは `arcty-extract::name` に追加し、パス衝突検査を再実行する。
 5. 各機能は仕様 ID と検証台帳（[verification.md](verification.md)）の行を追加してから実装する。

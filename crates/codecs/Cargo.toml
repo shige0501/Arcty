@@ -15,3 +15,4 @@ deflate = []
 workspace = true
 
 [dependencies]
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }

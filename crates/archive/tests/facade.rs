@@ -1835,3 +1835,49 @@ fn supports_legacy_lz4_single_file_and_tar() {
         b"hello legacy lz4 tar\n"
     );
 }
+
+#[test]
+fn supports_zstd_single_tar_and_cpio() {
+    let single = decode_hex("28 b5 2f fd 04 58 c5 00 00 88 68 65 6c 6c 6f 20 7a 73 74 64 20 77 6f 72 6c 64 0a 01 00 81 48 9d 4b 35 3c fc 3a");
+    let probe = Archive::probe_bytes(&single).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Zstd);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(single).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["data"],
+        b"hello zstd world\n".repeat(20)
+    );
+
+    let tar = decode_hex("28 b5 2f fd 04 58 95 02 00 74 03 7a 2e 74 78 74 00 30 30 30 30 36 34 34 30 30 30 30 30 31 37 00 00 30 30 36 37 35 35 00 20 30 00 75 73 74 61 72 00 30 68 65 6c 6c 6f 20 7a 73 74 64 20 74 61 72 0a 00 09 00 da 0b e0 17 02 14 10 6f 48 0d 00 c9 01 06 d0 6a 80 63 e5 32 3b 81 22 09 25 da 26");
+    let probe = Archive::probe_bytes(&tar).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::TarZstd);
+    let archive = Archive::open_bytes(tar).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["z.txt"], b"hello zstd tar\n");
+
+    let cpio = decode_hex("28 b5 2f fd 04 58 85 02 00 14 03 30 37 30 37 30 31 30 38 31 61 34 38 30 61 30 68 65 6c 6c 6f 2e 74 78 74 00 68 69 20 7a 73 74 64 0a 62 30 54 52 41 49 4c 45 52 21 21 21 00 00 00 00 0d 00 20 c3 a0 0c 80 00 84 c0 c0 f8 00 b2 16 bc 06 c4 96 22 02 24 00 41 2b 17 0c c0 08 f5 45 3a 21");
+    let probe = Archive::probe_bytes(&cpio).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::ZstdCpio);
+    let archive = Archive::open_bytes(cpio).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hi zstd\n");
+}

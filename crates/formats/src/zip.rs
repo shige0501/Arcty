@@ -522,7 +522,9 @@ impl ArchiveIndex {
             let local_uncompressed = read_u32(&fixed, 22);
             let local_name_len = usize::from(read_u16(&fixed, 26));
             let local_extra_len = usize::from(read_u16(&fixed, 28));
-            if local_flags != entry.flags || local_method != entry.method.as_u16() {
+            let method_matches = local_method == entry.method.as_u16()
+                || (entry.method == CompressionMethod::Zstd && local_method == 20);
+            if local_flags != entry.flags || !method_matches {
                 return Err(FormatError::invalid_entry(
                     "local header flags or method disagree with the central directory",
                     Some(local_offset),

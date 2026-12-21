@@ -19,7 +19,7 @@
 
 | 拡張子 | コンテナ / 方式 | この版の範囲 | 明示的に失敗する範囲 |
 | --- | --- | --- | --- |
-| `.zip` | ZIP32 / ZIP64、Store / Deflate / bzip2 (12) / LZMA (14) / Zstd (93) / XZ (95) | EOCD/ZIP64 EOCD、64bitサイズ・オフセット・件数、extra 0x0001、32/64bitデータ記述子（署名あり／なし）、CRC-32、検査付き範囲 | 暗号化、分割・複数ディスク、上記以外の方式、SFX の先頭ゴミ |
+| `.zip` | ZIP32 / ZIP64、Store / Deflate / bzip2 (12) / LZMA (14) / Zstd (93, 旧 20) / XZ (95) | EOCD/ZIP64 EOCD、64bitサイズ・オフセット・件数、extra 0x0001、32/64bitデータ記述子（署名あり／なし）、CRC-32、検査付き範囲 | 暗号化、分割・複数ディスク、上記以外の方式、SFX の先頭ゴミ |
 | `.jar` | ZIP32 / ZIP64 コンテナ | ルートに `META-INF/MANIFEST.MF` がある ZIP を JAR と構造分類。一覧・検査・選択展開は ZIP と同じ | 暗号化、署名検証（署名は単なるエントリとして扱う） |
 | `.apk` | ZIP32 / ZIP64 コンテナ | ルートに `AndroidManifest.xml` がある ZIP を APK と構造分類。APK v2 署名ブロックのような「ローカル記録と中央ディレクトリの間の非重複領域」を許容 | 暗号化、署名検証、バイナリ XML / `resources.arsc` の意味解析、未対応方式 |
 | `.tar` | ustar / GNU / pax | 通常ファイル・ディレクトリ・シンボリックリンクの列挙、ustar prefix、GNU longname/longlink、pax `path`/`size`、GNU base-256 数値（非負）、ヘッダーチェックサム | sparse、リンクの復元、複合フィルター |

@@ -40,7 +40,7 @@ impl CompressionMethod {
             12 => Self::Bzip2,
             14 => Self::Lzma,
             95 => Self::Xz,
-            93 => Self::Zstd,
+            93 | 20 => Self::Zstd,
             other => Self::Other(other),
         }
     }

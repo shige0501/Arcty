@@ -16,6 +16,8 @@ const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 const FILTER_LZMA2: u64 = 0x21;
 const FILTER_DELTA: u64 = 0x03;
 const FILTER_ARM: u64 = 0x07;
+const FILTER_POWERPC: u64 = 0x05;
+const FILTER_SPARC: u64 = 0x09;
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +202,36 @@ fn arm_bcj_decode(data: &mut [u8], now_pos: u32) {
             data[index + 2] = (dest >> 16) as u8;
             data[index + 1] = (dest >> 8) as u8;
             data[index] = dest as u8;
+        }
+        index += 4;
+    }
+}
+
+fn powerpc_bcj_decode(data: &mut [u8], now_pos: u32) {
+    let mut index = 0usize;
+    while index + 4 <= data.len() {
+        let src = u32::from_be_bytes(data[index..index + 4].try_into().unwrap());
+        if (src >> 26) == 0x12 {
+            let offset = now_pos.wrapping_add(index as u32);
+            let dest = src.wrapping_sub(offset);
+            let dest = (dest & 0x03FF_FFFF) | (src & 0xFC00_0003);
+            data[index..index + 4].copy_from_slice(&dest.to_be_bytes());
+        }
+        index += 4;
+    }
+}
+
+fn sparc_bcj_decode(data: &mut [u8], now_pos: u32) {
+    let mut index = 0usize;
+    while index + 4 <= data.len() {
+        let src = u32::from_be_bytes(data[index..index + 4].try_into().unwrap());
+        if (src >> 22) == 0x100 {
+            // SPARC stores the displacement in words, so the byte position is
+            // converted to a word index before subtracting.
+            let offset = now_pos.wrapping_add(index as u32) / 4;
+            let dest = src.wrapping_sub(offset);
+            let dest = (dest & 0x3FFF_FFFF) | (src & 0xC000_0000);
+            data[index..index + 4].copy_from_slice(&dest.to_be_bytes());
         }
         index += 4;
     }
@@ -396,7 +428,8 @@ fn decompress_xz_single_to_sink(
         for (filter_id, props) in &filters[..filters.len() - 1] {
             match *filter_id {
                 FILTER_DELTA if props.len() == 1 => {}
-                FILTER_ARM if props.is_empty() || props.len() == 4 => {}
+                FILTER_ARM | FILTER_POWERPC | FILTER_SPARC
+                    if props.is_empty() || props.len() == 4 => {}
                 other => return Err(XzError::UnsupportedFilter(other)),
             }
         }
@@ -482,13 +515,18 @@ fn decompress_xz_single_to_sink(
                         decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
                     }
                 }
-                FILTER_ARM => {
+                FILTER_ARM | FILTER_POWERPC | FILTER_SPARC => {
                     let now_pos = if props.len() == 4 {
                         u32::from_le_bytes(props.as_slice().try_into().unwrap())
                     } else {
                         0
                     };
-                    arm_bcj_decode(&mut decoded, now_pos);
+                    match *filter_id {
+                        FILTER_ARM => arm_bcj_decode(&mut decoded, now_pos),
+                        FILTER_POWERPC => powerpc_bcj_decode(&mut decoded, now_pos),
+                        FILTER_SPARC => sparc_bcj_decode(&mut decoded, now_pos),
+                        _ => unreachable!(),
+                    }
                 }
                 other => return Err(XzError::UnsupportedFilter(other)),
             }

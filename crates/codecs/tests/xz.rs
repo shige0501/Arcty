@@ -101,3 +101,19 @@ fn decodes_arm_bcj_filter() {
     }
     assert_eq!(decompress_xz(&bytes, 4096).unwrap(), expected);
 }
+
+#[test]
+fn decodes_powerpc_and_sparc_bcj_filters() {
+    let mut ppc_expected = Vec::new();
+    for i in 0..40u32 {
+        let w = 0x48000000 | ((i * 4 + 1) & 0x03FFFFFC) | 1;
+        ppc_expected.extend_from_slice(&w.to_be_bytes());
+    }
+    assert_eq!(decompress_xz(&decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 01 05 00 21 01 16 00 a8 55 69 d4 e0 00 9f 00 46 5d 00 24 00 2c 03 08 60 b5 1e cb f2 f0 75 76 7d 3e 96 3f 52 86 6e d2 9d e3 b3 cb cc af 74 53 20 a0 7a 1c 59 a1 3d 42 ba cf 2e 56 e1 ff 61 f1 57 07 c5 71 bb 14 91 2e 87 77 75 43 cc ed ba 73 e9 5d 79 63 66 1f a3 86 84 00 00 00 e8 89 73 da 53 a0 0e c5 00 01 62 a0 01 00 00 00 7f 82 f2 4e b1 c4 67 fb 02 00 00 00 00 04 59 5a"), 4096).unwrap(), ppc_expected);
+    let mut sparc_expected = Vec::new();
+    for i in 0..40u32 {
+        let w = 0x40000000 | ((i * 4) & 0x3FFFFFFF);
+        sparc_expected.extend_from_slice(&w.to_be_bytes());
+    }
+    assert_eq!(decompress_xz(&decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 01 09 00 21 01 16 00 d3 95 ab a3 e0 00 9f 00 44 5d 00 20 00 30 21 0c 0b a2 1c ce 0e ec 5b 9e a2 24 6a 84 a2 13 7f 69 4c 37 1b 71 18 d3 40 92 f5 4a 31 14 0f bc e3 17 34 db b8 07 ab 1c 9d b5 84 d0 54 0c 3c 37 d4 86 b0 3f c4 91 2f b2 b2 a0 be a9 7f 9e 32 fb 00 00 d0 b4 f0 d2 89 b9 e4 d3 00 01 60 a0 01 00 00 00 74 23 3a 03 b1 c4 67 fb 02 00 00 00 00 04 59 5a"), 4096).unwrap(), sparc_expected);
+}

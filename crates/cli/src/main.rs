@@ -363,6 +363,8 @@ fn cmd_verify(archive_path: &std::path::Path, options: &Options) -> u8 {
         }
     };
     let mut verified = 0usize;
+    let mut no_integrity = 0usize;
+    let mut failed = false;
     for entry in &report.entries {
         match &entry.outcome {
             VerificationOutcome::Verified { bytes } => {
@@ -370,21 +372,30 @@ fn cmd_verify(archive_path: &std::path::Path, options: &Options) -> u8 {
                 println!("[verified] #{} {} ({bytes} bytes)", entry.id.0, entry.path);
             }
             VerificationOutcome::Mismatch { failure } => {
+                failed = true;
                 println!("[mismatch] #{} {}: {failure}", entry.id.0, entry.path);
             }
             VerificationOutcome::NoIntegrityInformation => {
+                no_integrity += 1;
                 println!("[no integrity info] #{} {}", entry.id.0, entry.path);
             }
             VerificationOutcome::NotChecked { reason } => {
+                failed = true;
                 println!("[not checked] #{} {}: {reason}", entry.id.0, entry.path);
             }
         }
     }
     println!("verified {verified}/{} entries", report.entries.len());
-    if report.is_all_verified() {
-        0
-    } else {
+    if no_integrity > 0 {
+        println!(
+            "no integrity information for {no_integrity}/{} entries (structure and sizes checked)",
+            report.entries.len()
+        );
+    }
+    if failed {
         1
+    } else {
+        0
     }
 }
 

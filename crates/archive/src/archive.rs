@@ -1,18 +1,22 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use arcty_codecs::crc32::crc32;
 use arcty_extract::{
     resolve_entry_name, CancelToken, ExtractionControl, ExtractionPlan, LegacyNameEncoding,
     PlanOptions, Selection, VerificationReport, Workspace,
 };
 use arcty_formats::{
-    ArchiveEntry, ArchiveIndex, ArchiveInput, BytesInput, CompressionMethod, EntryId, EntryKind,
-    IndexLimits, UnicodePathState,
+    ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, BytesInput, CompressionMethod,
+    DescriptorKind, EntryId, EntryKind, FormatError, FormatErrorKind, IndexLimits, NameEncoding,
+    UnicodePathState,
 };
 
+use crate::adapters;
 use crate::error::{ArchiveError, ErrorStage};
 use crate::export::ExtractionResult;
 use crate::input::FileInput;
+use crate::normalized::NormalizedArchive;
 use crate::workspace::FsWorkspace;
 
 /// Formats that passed full structural probing.
@@ -21,6 +25,13 @@ pub enum ArchiveFormat {
     Zip,
     Jar,
     Apk,
+    Tar,
+    Gzip,
+    TarGzip,
+    Lha,
+    SevenZ,
+    Rar,
+    Rar4,
 }
 
 impl std::fmt::Display for ArchiveFormat {
@@ -29,6 +40,13 @@ impl std::fmt::Display for ArchiveFormat {
             Self::Zip => "zip",
             Self::Jar => "jar",
             Self::Apk => "apk",
+            Self::Tar => "tar",
+            Self::Gzip => "gzip",
+            Self::TarGzip => "tar.gz",
+            Self::Lha => "lha",
+            Self::SevenZ => "7z",
+            Self::Rar => "rar5",
+            Self::Rar4 => "rar4",
         })
     }
 }
@@ -75,6 +93,7 @@ pub struct Archive {
     input: Arc<dyn ArchiveInput>,
     index: ArchiveIndex,
     format: ArchiveFormat,
+    warnings: Vec<String>,
 }
 
 impl std::fmt::Debug for Archive {
@@ -83,6 +102,7 @@ impl std::fmt::Debug for Archive {
             .field("format", &self.format)
             .field("entries", &self.index.len())
             .field("input_len", &self.input.len())
+            .field("warnings", &self.warnings)
             .finish()
     }
 }
@@ -93,14 +113,7 @@ impl Archive {
         input: &dyn ArchiveInput,
         limits: &IndexLimits,
     ) -> Result<ProbeReport, ArchiveError> {
-        let index = ArchiveIndex::parse_zip(input, limits)
-            .map_err(|error| ArchiveError::from_format(ErrorStage::Probe, error))?;
-        let format = classify_zip_format(&index);
-        Ok(ProbeReport {
-            format,
-            entry_count: index.len(),
-            warnings: Vec::new(),
-        })
+        probe_input(input, None, limits, ErrorStage::Probe)
     }
 
     pub fn probe_bytes(bytes: &[u8]) -> Result<ProbeReport, ArchiveError> {
@@ -108,9 +121,15 @@ impl Archive {
     }
 
     pub fn probe_file(path: impl AsRef<Path>) -> Result<ProbeReport, ArchiveError> {
+        let path = path.as_ref();
         let input = FileInput::open(path)
             .map_err(|error| ArchiveError::io(ErrorStage::Probe, error.to_string()))?;
-        Self::probe(&input, &IndexLimits::default())
+        probe_input(
+            &input,
+            Some(path),
+            &IndexLimits::default(),
+            ErrorStage::Probe,
+        )
     }
 
     pub fn open_bytes(bytes: impl Into<Vec<u8>>) -> Result<Self, ArchiveError> {
@@ -132,9 +151,10 @@ impl Archive {
         path: impl AsRef<Path>,
         limits: &IndexLimits,
     ) -> Result<Self, ArchiveError> {
+        let path = path.as_ref();
         let input = FileInput::open(path)
             .map_err(|error| ArchiveError::io(ErrorStage::Open, error.to_string()))?;
-        Self::from_input(Arc::new(input), limits)
+        Self::from_input_with_path(Arc::new(input), Some(path), limits, ErrorStage::Open)
     }
 
     /// Build a session from any repeatable input adapter.
@@ -142,13 +162,178 @@ impl Archive {
         input: Arc<dyn ArchiveInput>,
         limits: &IndexLimits,
     ) -> Result<Self, ArchiveError> {
-        let index = ArchiveIndex::parse_zip(&*input, limits)
-            .map_err(|error| ArchiveError::from_format(ErrorStage::Open, error))?;
-        let format = classify_zip_format(&index);
+        Self::from_input_with_path(input, None, limits, ErrorStage::Open)
+    }
+
+    fn from_input_with_path(
+        input: Arc<dyn ArchiveInput>,
+        path_hint: Option<&Path>,
+        limits: &IndexLimits,
+        stage: ErrorStage,
+    ) -> Result<Self, ArchiveError> {
+        let prefix = adapters::read_prefix(&*input, 16, stage)?;
+        if adapters::looks_like_zip(&prefix) {
+            let index = ArchiveIndex::parse_zip(&*input, limits)
+                .map_err(|error| ArchiveError::from_format(stage, error))?;
+            let format = classify_zip_format(&index);
+            return Ok(Self {
+                input,
+                index,
+                format,
+                warnings: Vec::new(),
+            });
+        }
+        let bytes = adapters::read_all_bounded(&*input, limits, stage)?;
+        let (format, normalized) = adapters::normalize_bytes(&bytes, path_hint, limits, stage)?;
+        Self::from_normalized(format, normalized, limits, stage)
+    }
+
+    pub(crate) fn from_normalized(
+        format: ArchiveFormat,
+        archive: NormalizedArchive,
+        limits: &IndexLimits,
+        stage: ErrorStage,
+    ) -> Result<Self, ArchiveError> {
+        if archive.entries.len() > limits.max_entries {
+            return Err(ArchiveError::from_format(
+                stage,
+                FormatError {
+                    kind: FormatErrorKind::LimitExceeded {
+                        resource: "entries",
+                        limit: limits.max_entries as u64,
+                    },
+                    offset: None,
+                    entry: None,
+                },
+            ));
+        }
+        let mut total = 0u64;
+        for entry in &archive.entries {
+            if let Some(data) = &entry.data {
+                total = total
+                    .checked_add(data.len() as u64)
+                    .filter(|&value| value <= limits.max_normalized_bytes)
+                    .ok_or_else(|| {
+                        ArchiveError::from_format(
+                            stage,
+                            FormatError {
+                                kind: FormatErrorKind::LimitExceeded {
+                                    resource: "normalized_bytes",
+                                    limit: limits.max_normalized_bytes,
+                                },
+                                offset: None,
+                                entry: None,
+                            },
+                        )
+                    })?;
+            }
+        }
+        let capacity = usize::try_from(total).map_err(|_| {
+            ArchiveError::from_format(
+                stage,
+                FormatError {
+                    kind: FormatErrorKind::LimitExceeded {
+                        resource: "normalized_bytes",
+                        limit: limits.max_normalized_bytes,
+                    },
+                    offset: None,
+                    entry: None,
+                },
+            )
+        })?;
+        let mut buffer = Vec::new();
+        buffer.try_reserve(capacity).map_err(|error| {
+            ArchiveError::from_format(
+                stage,
+                FormatError {
+                    kind: FormatErrorKind::Io {
+                        offset: 0,
+                        message: format!("could not reserve normalized archive buffer: {error}"),
+                    },
+                    offset: None,
+                    entry: None,
+                },
+            )
+        })?;
+        let mut entries = Vec::with_capacity(archive.entries.len());
+        for (index, entry) in archive.entries.into_iter().enumerate() {
+            let id = EntryId(index as u32);
+            let mut flags = 0u16;
+            if entry.encrypted {
+                flags |= 0x0001;
+            }
+            if entry.name_encoding == NameEncoding::Utf8 {
+                flags |= 0x0800;
+            }
+            let method = if entry.data.is_none()
+                && !entry.encrypted
+                && matches!(
+                    entry.method,
+                    CompressionMethod::Store | CompressionMethod::Deflate
+                ) {
+                // An adapter without payload must never look like a directly
+                // decodable Store/Deflate entry.
+                CompressionMethod::Other(u16::MAX)
+            } else {
+                entry.method
+            };
+            let (
+                data_range,
+                decoded,
+                has_integrity,
+                crc32_value,
+                uncompressed_size,
+                compressed_size,
+            ) = if let Some(data) = entry.data {
+                let start = buffer.len() as u64;
+                let len = data.len() as u64;
+                let expected_crc = entry.crc32;
+                let actual_crc = expected_crc.unwrap_or_else(|| crc32(&data));
+                buffer.extend_from_slice(&data);
+                (
+                    ByteRange::new(start, len).expect("buffer range is bounded"),
+                    true,
+                    expected_crc.is_some(),
+                    actual_crc,
+                    len,
+                    len,
+                )
+            } else {
+                let size = entry.declared_size.unwrap_or(0);
+                (
+                    ByteRange::new(buffer.len() as u64, 0).expect("empty range"),
+                    false,
+                    entry.crc32.is_some(),
+                    entry.crc32.unwrap_or(0),
+                    size,
+                    0,
+                )
+            };
+            entries.push(ArchiveEntry {
+                id,
+                raw_name: entry.raw_name,
+                name_encoding: entry.name_encoding,
+                unicode_path: UnicodePathState::Absent,
+                method,
+                flags,
+                crc32: crc32_value,
+                compressed_size,
+                uncompressed_size,
+                local_header_offset: 0,
+                data_range,
+                descriptor_kind: DescriptorKind::None,
+                kind: entry.kind,
+                external_attributes: 0,
+                version_made_by: 0,
+                decoded,
+                has_integrity,
+            });
+        }
         Ok(Self {
-            input,
-            index,
+            input: Arc::new(BytesInput::new(buffer)),
+            index: ArchiveIndex::from_normalized_entries(entries),
             format,
+            warnings: archive.warnings,
         })
     }
 
@@ -161,6 +346,10 @@ impl Archive {
     /// the same validated ZIP32 Store/Deflate path.
     pub const fn format(&self) -> ArchiveFormat {
         self.format
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Return one page of entries. IDs are dense positions in central-directory
@@ -262,6 +451,33 @@ impl Archive {
         arcty_extract::extract_into(&*self.input, plan, workspace, control)
             .map_err(|error| ArchiveError::from_extract(ErrorStage::Extract, error))
     }
+}
+
+fn probe_input(
+    input: &dyn ArchiveInput,
+    path_hint: Option<&Path>,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<ProbeReport, ArchiveError> {
+    let prefix = adapters::read_prefix(input, 16, stage)?;
+    if adapters::looks_like_zip(&prefix) {
+        let index = ArchiveIndex::parse_zip(input, limits)
+            .map_err(|error| ArchiveError::from_format(stage, error))?;
+        let format = classify_zip_format(&index);
+        return Ok(ProbeReport {
+            format,
+            entry_count: index.len(),
+            warnings: Vec::new(),
+        });
+    }
+    let bytes = adapters::read_all_bounded(input, limits, stage)?;
+    let (format, normalized) = adapters::normalize_bytes(&bytes, path_hint, limits, stage)?;
+    let archive = Archive::from_normalized(format, normalized, limits, stage)?;
+    Ok(ProbeReport {
+        format: archive.format,
+        entry_count: archive.index.len(),
+        warnings: archive.warnings,
+    })
 }
 
 fn entry_info(entry: &ArchiveEntry, legacy: Option<LegacyNameEncoding>) -> EntryInfo {

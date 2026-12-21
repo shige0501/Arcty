@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use arcty_archive::{
     Archive, ArchiveError, ArchiveFormat, CancelToken, EntryId, ErrorKind, ErrorStage,
     ExportStatus, ExtractionControl, FileInput, MemoryWorkspace, PathError, PlanErrorKind,
-    PlanOptions, Selection,
+    PlanOptions, Selection, VerificationOutcome,
 };
 #[cfg(feature = "deflate")]
 use arcty_archive::{CompressionMethod, EntryKind};
@@ -467,6 +467,279 @@ fn file_input_is_read_only_range_addressed_and_reports_short_reads() {
     assert_eq!(&buf, b"3456");
     let mut too_big = [0u8; 4];
     assert!(input.read_exact_at(8, &mut too_big).is_err());
+}
+
+#[test]
+fn supports_tar_archives_and_distinguishes_missing_per_entry_integrity() {
+    let tar = build_tar(&[("dir/a.txt", b"alpha"), ("b.txt", b"beta")]);
+    let probe = Archive::probe_bytes(&tar).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Tar);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_bytes(tar).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Tar);
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[0].name, "dir/a.txt");
+    assert_eq!(page.entries[1].name, "b.txt");
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(!report.is_all_verified());
+    assert_eq_no_integrity(&report.entries);
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["dir/a.txt"], b"alpha");
+    assert_eq!(completed.workspace.files["b.txt"], b"beta");
+    assert!(control.job().is_visible());
+}
+
+fn assert_eq_no_integrity(entries: &[arcty_archive::EntryVerification]) {
+    assert!(!entries.is_empty());
+    assert!(entries
+        .iter()
+        .all(|entry| entry.outcome == VerificationOutcome::NoIntegrityInformation));
+}
+
+#[cfg(feature = "deflate")]
+#[test]
+fn supports_single_gzip_with_header_name_and_path_derived_name() {
+    let gz = build_gzip(b"hello gzip\n", Some("hello.txt"));
+    let probe = Archive::probe_bytes(&gz).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Gzip);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(gz).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Gzip);
+    assert_eq!(archive.list(0, 10).entries[0].name, "hello.txt");
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    assert_eq!(
+        report.entries[0].outcome,
+        VerificationOutcome::Verified { bytes: 11 }
+    );
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hello gzip\n");
+
+    let temp = TestDir::new("gzip-name");
+    let path = temp.path().join("notes.txt.gz");
+    fs::write(&path, build_gzip(b"payload", None)).unwrap();
+    let archive = Archive::open_file(&path).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Gzip);
+    assert_eq!(archive.list(0, 10).entries[0].name, "notes.txt");
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["notes.txt"], b"payload");
+}
+
+#[cfg(feature = "deflate")]
+#[test]
+fn supports_tar_gz_as_a_composite_archive() {
+    let tar = build_tar(&[("dir/a.txt", b"alpha"), ("b.txt", b"beta")]);
+    let gz = build_gzip(&tar, None);
+    let probe = Archive::probe_bytes(&gz).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::TarGzip);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_bytes(gz).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::TarGzip);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert_eq_no_integrity(&report.entries);
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["dir/a.txt"], b"alpha");
+    assert_eq!(completed.workspace.files["b.txt"], b"beta");
+    assert!(control.job().is_visible());
+}
+
+#[cfg(feature = "deflate")]
+#[test]
+fn corrupt_gzip_crc_is_rejected_before_an_archive_is_opened() {
+    let mut gz = build_gzip(b"payload", Some("a.txt"));
+    let trailer_crc = gz.len() - 8;
+    gz[trailer_crc] ^= 0xff;
+    let error = Archive::open_bytes(gz).unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Open);
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Format(FormatErrorKind::InvalidData(_))
+    ));
+}
+
+fn rar_fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/rar")
+        .join(name);
+    fs::read(path).expect("read RAR fixture")
+}
+
+#[test]
+fn supports_rar5_store_listing_verification_and_extraction() {
+    let bytes = rar_fixture("rar5_store.rar");
+    let probe = Archive::probe_bytes(&bytes).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Rar);
+    assert_eq!(probe.entry_count, 5);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    assert_eq!(archive.format(), ArchiveFormat::Rar);
+    let names: Vec<String> = archive
+        .list(0, 10)
+        .entries
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "hello.txt",
+            "dir/nested.bin",
+            "empty.txt",
+            "unicode/日本語.txt",
+            "empty-dir"
+        ]
+    );
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    assert_eq!(plan.entries().len(), 4);
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hello rar5\n");
+    assert_eq!(
+        completed.workspace.files["unicode/日本語.txt"],
+        "日本語の内容\n".as_bytes()
+    );
+    assert!(completed.workspace.files["empty.txt"].is_empty());
+    assert_eq!(completed.workspace.files["dir/nested.bin"].len(), 266);
+}
+
+#[test]
+fn rar5_compressed_encrypted_and_rar4_cases_fail_explicitly() {
+    let compressed = rar_fixture("rar5_method1.rar");
+    let archive = Archive::open_bytes(compressed).unwrap();
+    assert_eq!(archive.list(0, 10).entries[0].name, "repeat.txt");
+    let error = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Plan);
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Plan(PlanErrorKind::UnsupportedMethodName(_))
+    ));
+
+    let mixed = rar_fixture("rar5_mixed.rar");
+    let archive = Archive::open_bytes(mixed).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries.len(), 2);
+    let store_index = page
+        .entries
+        .iter()
+        .position(|entry| entry.name == "random.bin")
+        .unwrap();
+    let plan = archive
+        .plan(
+            Selection::single(page.entries[store_index].id),
+            &PlanOptions::default(),
+        )
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["random.bin"].len(), 2048);
+
+    let encrypted = rar_fixture("rar5_encrypted_entry.rar");
+    let archive = Archive::open_bytes(encrypted).unwrap();
+    let error = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap_err();
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Plan(PlanErrorKind::Encrypted)
+    ));
+
+    let rar4 = rar_fixture("rar4_store.rar");
+    let error = Archive::open_bytes(rar4).unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Open);
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Format(FormatErrorKind::InvalidData(_))
+    ));
+}
+
+fn build_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    for (name, data) in entries {
+        let is_dir = name.ends_with('/');
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(format!("{:07o}\0", 0o644).as_bytes());
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].fill(b' ');
+        header[156] = if is_dir { b'5' } else { b'0' };
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+        header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        tar.extend_from_slice(&header);
+        if !is_dir {
+            tar.extend_from_slice(data);
+            let padding = (512 - data.len() % 512) % 512;
+            tar.extend(std::iter::repeat_n(0u8, padding));
+        }
+    }
+    tar.extend(std::iter::repeat_n(0u8, 1024));
+    tar
+}
+
+#[cfg(feature = "deflate")]
+fn build_gzip(data: &[u8], name: Option<&str>) -> Vec<u8> {
+    let mut gz = vec![
+        0x1f,
+        0x8b,
+        8,
+        if name.is_some() { 8 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xff,
+    ];
+    if let Some(name) = name {
+        gz.extend_from_slice(name.as_bytes());
+        gz.push(0);
+    }
+    gz.push(0x01); // final stored DEFLATE block
+    let len = u16::try_from(data.len()).expect("test gzip payload fits a stored block");
+    gz.extend_from_slice(&len.to_le_bytes());
+    gz.extend_from_slice(&(!len).to_le_bytes());
+    gz.extend_from_slice(data);
+    gz.extend_from_slice(&crc32(data).to_le_bytes());
+    gz.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    gz
 }
 
 fn build_store_zip(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {

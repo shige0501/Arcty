@@ -32,6 +32,7 @@ impl FormatError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatErrorKind {
     InvalidHeader(&'static str),
+    InvalidData(String),
     UnsupportedZip64,
     MultiDiskUnsupported,
     LimitExceeded { resource: &'static str, limit: u64 },
@@ -47,6 +48,7 @@ impl fmt::Display for FormatError {
             FormatErrorKind::InvalidHeader(reason) => {
                 write!(f, "invalid archive header: {reason}")?
             }
+            FormatErrorKind::InvalidData(reason) => write!(f, "invalid archive data: {reason}")?,
             FormatErrorKind::UnsupportedZip64 => f.write_str("ZIP64 is not supported")?,
             FormatErrorKind::MultiDiskUnsupported => {
                 f.write_str("multi-disk or split archives are not supported")?

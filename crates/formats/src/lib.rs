@@ -11,20 +11,20 @@
 pub mod error;
 pub mod input;
 pub mod range;
-pub mod tar;
 pub mod rar;
+pub mod tar;
 pub mod zip;
 
 pub use error::{FormatError, FormatErrorKind};
 pub use input::{ArchiveInput, BytesInput, InputError};
 pub use range::ByteRange;
-pub use tar::{TarArchive, TarEntry, TarError, TarLimits, TarResource};
 pub use rar::{
     detect_signature, RarArchive, RarCompressionInfo, RarEncryption, RarEntry, RarEntryId,
     RarEntryKind, RarError, RarGeneration, RarHostOs, RarLimits, RarMainHeader, RarMethod,
     RarRedirection, RarRedirectionType, RarUnsupported, RarVintIssue, RAR4_SIGNATURE,
     RAR5_SIGNATURE, RAR_SFX_MAX_PREFIX,
 };
+pub use tar::{TarArchive, TarEntry, TarError, TarLimits, TarResource};
 pub use zip::{
     ArchiveEntry, ArchiveIndex, CompressionMethod, DescriptorKind, EntryId, EntryKind, IndexLimits,
     NameEncoding, UnicodePathIssue, UnicodePathState,

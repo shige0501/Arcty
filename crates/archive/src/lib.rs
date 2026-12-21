@@ -3,10 +3,12 @@
 //! Application and CLI code should depend on this crate. Domain types needed
 //! to build a plan, control a job, or interpret a report are re-exported here.
 
+mod adapters;
 pub mod archive;
 pub mod error;
 pub mod export;
 pub mod input;
+mod normalized;
 pub mod workspace;
 
 pub use archive::{Archive, ArchiveFormat, EntryInfo, EntryPage, ProbeReport};

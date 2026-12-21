@@ -210,78 +210,6 @@ impl Archive {
                 )
             })?;
         let suffix = &entry.raw_name[member.len()..];
-        let decoded = match suffix {
-            b"" => compressed,
-            b".xz" => arcty_codecs::xz::decompress_xz(&compressed, u64::MAX).map_err(|error| {
-                adapters::format_data(ErrorStage::Open, format!("deb data xz: {error}"))
-            })?,
-            b".bz2" => {
-                arcty_codecs::bzip2::decompress_bzip2(&compressed, u64::MAX).map_err(|error| {
-                    adapters::format_data(ErrorStage::Open, format!("deb data bzip2: {error}"))
-                })?
-            }
-            b".zst" => {
-                let result = match dictionary {
-                    Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary(
-                        &compressed,
-                        u64::MAX,
-                        dict,
-                    ),
-                    None => arcty_codecs::zstd::decompress_zstd(&compressed, u64::MAX),
-                };
-                result.map_err(|error| {
-                    adapters::format_data(ErrorStage::Open, format!("deb member zstd: {error}"))
-                })?
-            }
-            b".Z" => arcty_codecs::compress::decompress_compress(&compressed, u64::MAX).map_err(
-                |error| {
-                    adapters::format_data(ErrorStage::Open, format!("deb data compress: {error}"))
-                },
-            )?,
-            b".lz4" => {
-                arcty_codecs::lz4::decompress_lz4(&compressed, u64::MAX).map_err(|error| {
-                    adapters::format_data(ErrorStage::Open, format!("deb data lz4: {error}"))
-                })?
-            }
-            b".lzma" => {
-                if compressed.len() < 13 {
-                    return Err(adapters::format_data(
-                        ErrorStage::Open,
-                        "deb data lzma header is truncated".to_owned(),
-                    ));
-                }
-                let declared = u64::from_le_bytes(compressed[5..13].try_into().unwrap());
-                let body = &compressed[13..];
-                let limits = arcty_codecs::lzma::LzmaLimits {
-                    max_output_size: u64::MAX,
-                    ..arcty_codecs::lzma::LzmaLimits::default()
-                };
-                if declared == u64::MAX {
-                    arcty_codecs::lzma::decompress_lzma_unknown_size(body, &compressed[..5], limits)
-                } else {
-                    arcty_codecs::lzma::decompress_lzma(body, &compressed[..5], declared, limits)
-                }
-                .map_err(|error| {
-                    adapters::format_data(ErrorStage::Open, format!("deb data lzma: {error}"))
-                })?
-            }
-            b".gz" => {
-                #[cfg(feature = "deflate")]
-                {
-                    arcty_codecs::gzip::gunzip(&compressed, u64::MAX).map_err(|error| {
-                        adapters::format_data(ErrorStage::Open, format!("deb data gzip: {error}"))
-                    })?
-                }
-                #[cfg(not(feature = "deflate"))]
-                {
-                    return Err(adapters::format_data(
-                        ErrorStage::Open,
-                        "deb data.tar.gz requires the deflate feature".to_owned(),
-                    ));
-                }
-            }
-            _ => unreachable!(),
-        };
         let (mut spool_file, spool_path) = crate::spool::create_spool().map_err(|error| {
             adapters::format_data(
                 ErrorStage::Open,
@@ -289,12 +217,144 @@ impl Archive {
             )
         })?;
         use std::io::Write;
-        if let Err(error) = spool_file.write_all(&decoded) {
+        let mut write_failure: Option<std::io::Error> = None;
+        let result: Result<u64, ArchiveError> = {
+            let mut sink = |chunk: &[u8]| -> Result<(), String> {
+                match spool_file.write_all(chunk) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        write_failure = Some(error);
+                        Err("spool write failed".to_owned())
+                    }
+                }
+            };
+            match suffix {
+                b"" => sink(&compressed)
+                    .map(|()| compressed.len() as u64)
+                    .map_err(|message| {
+                        ArchiveError::io(
+                            ErrorStage::Open,
+                            format!("could not write deb data spool: {message}"),
+                        )
+                    }),
+                b".xz" => arcty_codecs::xz::decompress_xz_to_sink(&compressed, u64::MAX, &mut sink)
+                    .map_err(|error| {
+                        adapters::format_data(ErrorStage::Open, format!("deb data xz: {error}"))
+                    }),
+                b".bz2" => {
+                    arcty_codecs::bzip2::decompress_bzip2_to_sink(&compressed, u64::MAX, &mut sink)
+                        .map_err(|error| {
+                            adapters::format_data(
+                                ErrorStage::Open,
+                                format!("deb data bzip2: {error}"),
+                            )
+                        })
+                }
+                b".zst" => {
+                    let result = match dictionary {
+                        Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary_to_sink(
+                            &compressed,
+                            u64::MAX,
+                            Some(dict),
+                            &mut sink,
+                        ),
+                        None => arcty_codecs::zstd::decompress_zstd_to_sink(
+                            &compressed,
+                            u64::MAX,
+                            &mut sink,
+                        ),
+                    };
+                    result.map_err(|error| {
+                        adapters::format_data(ErrorStage::Open, format!("deb member zstd: {error}"))
+                    })
+                }
+                b".Z" => arcty_codecs::compress::decompress_compress_to_sink(
+                    &compressed,
+                    u64::MAX,
+                    &mut sink,
+                )
+                .map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb data compress: {error}"))
+                }),
+                b".lz4" => {
+                    arcty_codecs::lz4::decompress_lz4_to_sink(&compressed, u64::MAX, &mut sink)
+                        .map_err(|error| {
+                            adapters::format_data(
+                                ErrorStage::Open,
+                                format!("deb data lz4: {error}"),
+                            )
+                        })
+                }
+                b".lzma" => {
+                    if compressed.len() < 13 {
+                        Err(adapters::format_data(
+                            ErrorStage::Open,
+                            "deb data lzma header is truncated".to_owned(),
+                        ))
+                    } else {
+                        let declared = u64::from_le_bytes(compressed[5..13].try_into().unwrap());
+                        let body = &compressed[13..];
+                        let limits = arcty_codecs::lzma::LzmaLimits {
+                            max_output_size: u64::MAX,
+                            ..arcty_codecs::lzma::LzmaLimits::default()
+                        };
+                        let result = if declared == u64::MAX {
+                            arcty_codecs::lzma::decompress_lzma_unknown_size_reader_to_sink(
+                                body,
+                                &compressed[..5],
+                                limits,
+                                &mut sink,
+                            )
+                        } else {
+                            arcty_codecs::lzma::decompress_lzma_reader_to_sink(
+                                body,
+                                &compressed[..5],
+                                declared,
+                                limits,
+                                &mut sink,
+                            )
+                        };
+                        result.map_err(|error| {
+                            adapters::format_data(
+                                ErrorStage::Open,
+                                format!("deb data lzma: {error}"),
+                            )
+                        })
+                    }
+                }
+                b".gz" => {
+                    #[cfg(feature = "deflate")]
+                    {
+                        arcty_codecs::gzip::gunzip_with_sink(&compressed, u64::MAX, &mut sink)
+                            .map(|_| 0u64)
+                            .map_err(|error| {
+                                adapters::format_data(
+                                    ErrorStage::Open,
+                                    format!("deb data gzip: {error}"),
+                                )
+                            })
+                    }
+                    #[cfg(not(feature = "deflate"))]
+                    {
+                        Err(adapters::format_data(
+                            ErrorStage::Open,
+                            "deb data.tar.gz requires the deflate feature".to_owned(),
+                        ))
+                    }
+                }
+                _ => unreachable!(),
+            }
+        };
+        if let Some(error) = write_failure {
             crate::spool::discard_spool(spool_file, &spool_path);
             return Err(ArchiveError::io(
                 ErrorStage::Open,
                 format!("could not write deb data spool: {error}"),
             ));
+        }
+        if let Err(error) = result {
+            crate::spool::discard_spool(spool_file, &spool_path);
+            return Err(error);
         }
         let spool_input = match crate::spool::finish_spool(spool_file, spool_path.clone()) {
             Ok(input) => input,

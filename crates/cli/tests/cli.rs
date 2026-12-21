@@ -1690,3 +1690,40 @@ fn extract_zstd_with_raw_content_dictionary_option() {
     expected.extend_from_slice(b"end of raw dictionary payload\n");
     assert_eq!(fs::read(out.join("raw_dict_payload")).unwrap(), expected);
 }
+
+#[test]
+fn extract_deb_data_legacy_lzma_member_streams_to_tar() {
+    let temp = TestDir::new("deb-data-lzma");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/lzma");
+    let data_lzma = fs::read(base.join("deb_data.tar.lzma")).unwrap();
+    let deb_path = temp.path().join("sample.deb");
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.lzma", &data_lzma),
+        ]),
+    )
+    .unwrap();
+    let probe = Command::new(binary())
+        .args(["probe", "--deb-data"])
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("deb-data"));
+    assert!(stdout(&probe).contains("entries: 1"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--deb-data", "-o"])
+        .arg(&out)
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(
+        fs::read(out.join("z.txt")).unwrap(),
+        b"hello lzma deb tar\n"
+    );
+}

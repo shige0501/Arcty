@@ -14,6 +14,7 @@ use crate::lzma::{decompress_lzma2, LzmaLimits};
 const XZ_MAGIC: [u8; 6] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 const FILTER_LZMA2: u64 = 0x21;
+const FILTER_DELTA: u64 = 0x03;
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,9 +338,6 @@ pub fn decompress_xz_to_sink(
             return Err(XzError::InvalidData("reserved block flag is set"));
         }
         let filter_count = usize::from(flags & 0x03) + 1;
-        if filter_count != 1 {
-            return Err(XzError::UnsupportedFilter(0));
-        }
         let mut pos = 2usize;
         let header_compressed = if flags & 0x40 != 0 {
             Some(read_vint(header, &mut pos)?)
@@ -351,18 +349,28 @@ pub fn decompress_xz_to_sink(
         } else {
             None
         };
-        let filter_id = read_vint(header, &mut pos)?;
-        if filter_id != FILTER_LZMA2 {
-            return Err(XzError::UnsupportedFilter(filter_id));
+        let mut filters: Vec<(u64, u8)> = Vec::with_capacity(filter_count);
+        for _ in 0..filter_count {
+            let filter_id = read_vint(header, &mut pos)?;
+            let props_len = read_vint(header, &mut pos)?;
+            if props_len != 1 {
+                return Err(XzError::InvalidData("filter must have one property byte"));
+            }
+            let property = *header.get(pos).ok_or(XzError::Truncated)?;
+            pos += 1;
+            filters.push((filter_id, property));
         }
-        let props_len = read_vint(header, &mut pos)?;
-        if props_len != 1 {
-            return Err(XzError::InvalidData(
-                "LZMA2 filter must have one property byte",
-            ));
+        let Some(&(last_id, property)) = filters.last() else {
+            return Err(XzError::InvalidData("block has no filters"));
+        };
+        if last_id != FILTER_LZMA2 {
+            return Err(XzError::UnsupportedFilter(last_id));
         }
-        let property = *header.get(pos).ok_or(XzError::Truncated)?;
-        pos += 1;
+        for &(filter_id, _) in &filters[..filters.len() - 1] {
+            if filter_id != FILTER_DELTA {
+                return Err(XzError::UnsupportedFilter(filter_id));
+            }
+        }
         while pos < header.len() - 4 {
             if header[pos] != 0 {
                 return Err(XzError::InvalidData("non-zero block header padding"));
@@ -433,8 +441,21 @@ pub fn decompress_xz_to_sink(
             max_output_size: max_output,
             ..LzmaLimits::default()
         };
-        let decoded =
+        let mut decoded =
             decompress_lzma2(compressed, property, uncompressed, limits).map_err(XzError::Lzma)?;
+        // Filters are listed outermost-first; undo them in reverse order after
+        // the final LZMA2 filter has produced the bytes.
+        for &(filter_id, property) in filters[..filters.len() - 1].iter().rev() {
+            match filter_id {
+                FILTER_DELTA => {
+                    let distance = usize::from(property) + 1;
+                    for index in distance..decoded.len() {
+                        decoded[index] = decoded[index].wrapping_add(decoded[index - distance]);
+                    }
+                }
+                other => return Err(XzError::UnsupportedFilter(other)),
+            }
+        }
         verify_check(check_type, &input[check_start..check_end], &decoded)?;
         sink(&decoded).map_err(XzError::Sink)?;
         produced_total = next_total;

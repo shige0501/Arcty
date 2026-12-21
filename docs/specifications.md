@@ -59,7 +59,7 @@
 | F07 | Unix ar はマジック、60 バイトヘッダー、偶数パディング、ASCII 数値、GNU `//` 長名テーブル・`/offset` 名・BSD `#1/length` 名、記号表のスキップを検証する。`debian-binary` を持つ ar は Deb と分類する | 通常メンバー、GNU 長名、BSD 長名、`.deb` の `debian-binary`/`control.tar.gz`/`data.tar.gz` 列挙 | 壊れたヘッダー・範囲外、重複名前、記号表以外の未知メタデータ、ネストした tar の自動展開、署名検証 |
 | F08 | CPIO は `newc`/`crc` の 110 バイト ASCII hex ヘッダー、名前・データの 4 バイト整列、ファイル/ディレクトリ/シンボリックリンク、`TRAILER!!!` を検証する。crc 形式はバイトサム一致を要求する | newc の複数種別、crc の checksum 一致、上限、旧形式拒否 | 旧 binary/odc、暗号化、名前なし、チェックサム不一致、範囲外、gz 圧縮 initramfs の複合展開 |
 | F09 | LZ4 frame はマジック、FLG/BD 予約ビット、ヘッダー checksum、独立/連鎖ブロック、Store/圧縮ブロック、ブロック・コンテンツの xxHash32、コンテンツサイズ、複数フレーム、スキップ可能フレームを検証する。LZ4 を復号した結果が TAR なら TAR.LZ4 として項目を公開する | ハンドクラフト frame の Store/圧縮ブロック、全 checksum、複数フレーム、tar.lz4、上限、辞書 ID 拒否 | プリセット辞書 ID、legacy LZ4、壊れた checksum、出力上限超過、未知フレーム |
-| F10 | XZ は単一ストリームのヘッダー/footer/index/ブロックヘッダーを CRC32 で検証し、LZMA2 フィルターのブロックを復号して None/CRC32/CRC64/SHA-256 チェックを照合する。`.xz` は単一ファイル、`.tar.xz` はスプールから TAR を遅延索引化する | liblzma 生成 CRC64/CRC32/None ベクター、破損 CRC、切り詰め、出力上限、`.tar.xz` 抽出 | BCJ/Delta フィルター、連結ストリーム、legacy `.lzma`、複数ストリーム |
+| F10 | XZ は単一ストリームのヘッダー/footer/index/ブロックヘッダーを CRC32 で検証し、LZMA2 および Delta+LZMA2 のブロックを復号して None/CRC32/CRC64/SHA-256 チェックを照合する。`.xz` は単一ファイル、`.tar.xz` はスプールから TAR を遅延索引化する | liblzma 生成 CRC64/CRC32/None ベクター、破損 CRC、切り詰め、出力上限、`.tar.xz` 抽出 | BCJ/x86/ARM 等のフィルター、連結ストリーム、legacy `.lzma`、複数ストリーム |
 
 ## CLI バッチ入力モデル
 

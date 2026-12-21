@@ -70,3 +70,11 @@ fn decodes_sha256_check_and_rejects_corruption() {
         Err(XzError::InvalidData(_))
     ));
 }
+
+#[test]
+fn decodes_delta_lzma2_filter_chains() {
+    let delta1 = decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 01 03 01 00 21 01 16 79 20 c4 ee e0 01 2b 00 19 5d 00 34 3f 3c e0 00 21 95 0c 6c 51 07 68 11 61 79 14 0e a8 07 42 e1 3f f6 80 00 00 00 00 00 d8 c1 8b 3f cd bb fc f0 00 01 35 ac 02 00 00 00 df f8 3c 88 b1 c4 67 fb 02 00 00 00 00 04 59 5a");
+    let delta4 = decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 01 03 01 03 21 01 16 97 8f 71 fc e0 01 2b 00 1c 5d 00 34 19 49 ee 1c 4b 24 59 09 6b 2c 39 18 65 49 ec a3 82 ce 8a 7a 75 ee 49 f1 64 00 00 00 d8 c1 8b 3f cd bb fc f0 00 01 38 ac 02 00 00 00 01 eb a2 34 b1 c4 67 fb 02 00 00 00 00 04 59 5a");
+    assert_eq!(decompress_xz(&delta1, 1024).unwrap(), PAYLOAD);
+    assert_eq!(decompress_xz(&delta4, 1024).unwrap(), PAYLOAD);
+}

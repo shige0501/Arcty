@@ -908,3 +908,49 @@ fn unknown_entry_and_folder_ids_are_rejected() {
         alpha()
     );
 }
+
+#[test]
+fn decodes_7z_bcj_arm_armthumb_powerpc_sparc_and_delta_filters() {
+    let mut arm = Vec::new();
+    for i in 0..40u8 {
+        arm.extend_from_slice(&[
+            i.wrapping_mul(7),
+            i.wrapping_mul(3),
+            i.wrapping_mul(5),
+            0xEB,
+        ]);
+    }
+    let mut armthumb = Vec::new();
+    for i in 0..40u8 {
+        armthumb.extend_from_slice(&[
+            i.wrapping_mul(7),
+            0xF0 | (i.wrapping_mul(3) & 7),
+            i.wrapping_mul(5),
+            0xF8 | (i.wrapping_mul(2) & 7),
+        ]);
+    }
+    let mut powerpc = Vec::new();
+    let mut sparc = Vec::new();
+    for i in 0..40u32 {
+        powerpc.extend_from_slice(&(0x48000000 | ((i * 4 + 1) & 0x03FFFFFC) | 1).to_be_bytes());
+        sparc.extend_from_slice(&(0x40000000 | ((i * 4) & 0x3FFFFFFF)).to_be_bytes());
+    }
+    let delta = b"hello delta filter payload\n".repeat(30);
+    for (name, expected) in [
+        ("arm.7z", arm),
+        ("armthumb.7z", armthumb),
+        ("powerpc.7z", powerpc),
+        ("sparc.7z", sparc),
+        ("delta.7z", delta),
+    ] {
+        let bytes = fixture(name);
+        let input = BytesInput::new(bytes.clone());
+        let archive = open(bytes);
+        assert_eq!(archive.len(), 1, "{name}");
+        assert_eq!(
+            archive.read_entry(&input, EntryId(0)).unwrap(),
+            expected,
+            "{name}"
+        );
+    }
+}

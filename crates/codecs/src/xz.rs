@@ -192,7 +192,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 
 /// Decode ARM BL (0xEB) branch targets. XZ simple filters apply the same
 /// arithmetic to every aligned 4-byte word whose top byte is 0xEB.
-fn arm_bcj_decode(data: &mut [u8], now_pos: u32) {
+pub fn arm_bcj_decode(data: &mut [u8], now_pos: u32) {
     let mut index = 0usize;
     while index + 4 <= data.len() {
         if data[index + 3] == 0xEB {
@@ -210,7 +210,7 @@ fn arm_bcj_decode(data: &mut [u8], now_pos: u32) {
     }
 }
 
-fn armthumb_bcj_decode(data: &mut [u8], now_pos: u32) {
+pub fn armthumb_bcj_decode(data: &mut [u8], now_pos: u32) {
     if data.len() < 4 {
         return;
     }
@@ -330,7 +330,7 @@ pub fn x86_bcj_decode(data: &mut [u8], now_pos: u32) {
     }
 }
 
-fn powerpc_bcj_decode(data: &mut [u8], now_pos: u32) {
+pub fn powerpc_bcj_decode(data: &mut [u8], now_pos: u32) {
     let mut index = 0usize;
     while index + 4 <= data.len() {
         let src = u32::from_be_bytes(data[index..index + 4].try_into().unwrap());
@@ -344,7 +344,7 @@ fn powerpc_bcj_decode(data: &mut [u8], now_pos: u32) {
     }
 }
 
-fn sparc_bcj_decode(data: &mut [u8], now_pos: u32) {
+pub fn sparc_bcj_decode(data: &mut [u8], now_pos: u32) {
     let mut index = 0usize;
     while index + 4 <= data.len() {
         let src = u32::from_be_bytes(data[index..index + 4].try_into().unwrap());

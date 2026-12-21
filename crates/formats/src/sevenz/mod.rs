@@ -120,6 +120,12 @@ pub enum SevenZMethod {
     Lzma2,
     /// Method ID `03 03 01 03`: x86 BCJ branch filter.
     BcjX86,
+    BcjArm,
+    BcjArmThumb,
+    BcjPowerPc,
+    BcjSparc,
+    /// Method ID `03`: delta filter with a one-byte distance property.
+    Delta,
 }
 
 impl SevenZMethod {
@@ -129,6 +135,11 @@ impl SevenZMethod {
             Self::Lzma => "lzma",
             Self::Lzma2 => "lzma2",
             Self::BcjX86 => "bcj-x86",
+            Self::BcjArm => "bcj-arm",
+            Self::BcjArmThumb => "bcj-armthumb",
+            Self::BcjPowerPc => "bcj-powerpc",
+            Self::BcjSparc => "bcj-sparc",
+            Self::Delta => "delta",
         }
     }
 }

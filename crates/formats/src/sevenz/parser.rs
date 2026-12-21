@@ -220,12 +220,26 @@ pub(super) fn validate_coder_props(
             }
             Ok(())
         }
-        SevenZMethod::BcjX86 => {
+        SevenZMethod::BcjX86
+        | SevenZMethod::BcjArm
+        | SevenZMethod::BcjArmThumb
+        | SevenZMethod::BcjPowerPc
+        | SevenZMethod::BcjSparc => {
             if props.is_empty() || props.len() == 4 {
                 Ok(())
             } else {
                 Err(invalid(
-                    "7z BCJ x86 properties must be empty or four bytes",
+                    "7z BCJ properties must be empty or four bytes",
+                    offset,
+                ))
+            }
+        }
+        SevenZMethod::Delta => {
+            if props.len() == 1 {
+                Ok(())
+            } else {
+                Err(invalid(
+                    "7z Delta coder properties must be exactly one byte",
                     offset,
                 ))
             }

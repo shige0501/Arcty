@@ -48,6 +48,11 @@ pub(super) fn parse_folder(
             [0x03, 0x01, 0x01] => SevenZMethod::Lzma,
             [0x21] => SevenZMethod::Lzma2,
             [0x03, 0x03, 0x01, 0x03] => SevenZMethod::BcjX86,
+            [0x03, 0x03, 0x05, 0x01] => SevenZMethod::BcjArm,
+            [0x03, 0x03, 0x07, 0x01] => SevenZMethod::BcjArmThumb,
+            [0x03, 0x03, 0x02, 0x05] => SevenZMethod::BcjPowerPc,
+            [0x03, 0x03, 0x08, 0x05] => SevenZMethod::BcjSparc,
+            [0x03] => SevenZMethod::Delta,
             [0x06, 0xF1, 0x07, 0x01] => {
                 return Err(FormatError::new(
                     FormatErrorKind::Encrypted,

@@ -66,14 +66,39 @@ pub(super) fn decode_folder(
                 lzma::decompress_lzma(&current, &step.props, expected, lzma_limits)
                     .map_err(|error| map_codec_error(error, None))?
             }
-            SevenZMethod::BcjX86 => {
+            SevenZMethod::BcjX86
+            | SevenZMethod::BcjArm
+            | SevenZMethod::BcjArmThumb
+            | SevenZMethod::BcjPowerPc
+            | SevenZMethod::BcjSparc => {
                 let now_pos = if step.props.len() == 4 {
                     u32::from_le_bytes(step.props.as_slice().try_into().unwrap())
                 } else {
                     0
                 };
                 let mut data = current;
-                arcty_codecs::xz::x86_bcj_decode(&mut data, now_pos);
+                match step.method {
+                    SevenZMethod::BcjX86 => arcty_codecs::xz::x86_bcj_decode(&mut data, now_pos),
+                    SevenZMethod::BcjArm => arcty_codecs::xz::arm_bcj_decode(&mut data, now_pos),
+                    SevenZMethod::BcjArmThumb => {
+                        arcty_codecs::xz::armthumb_bcj_decode(&mut data, now_pos)
+                    }
+                    SevenZMethod::BcjPowerPc => {
+                        arcty_codecs::xz::powerpc_bcj_decode(&mut data, now_pos)
+                    }
+                    SevenZMethod::BcjSparc => {
+                        arcty_codecs::xz::sparc_bcj_decode(&mut data, now_pos)
+                    }
+                    _ => unreachable!(),
+                }
+                data
+            }
+            SevenZMethod::Delta => {
+                let distance = usize::from(step.props[0]) + 1;
+                let mut data = current;
+                for index in distance..data.len() {
+                    data[index] = data[index].wrapping_add(data[index - distance]);
+                }
                 data
             }
             SevenZMethod::Lzma2 => {

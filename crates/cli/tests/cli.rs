@@ -1312,7 +1312,7 @@ fn probe_deb_data_and_extract_deb_control() {
     )
     .unwrap();
     let probe = Command::new(binary())
-        .args(["probe", "--deb-data"])
+        .args(["probe", "--deb-data", "--max-normalized-bytes", "128"])
         .arg(&deb_path)
         .output()
         .unwrap();
@@ -1346,7 +1346,13 @@ fn extract_deb_data_zst_member() {
     .unwrap();
     let out = temp.path().join("out");
     let extract = Command::new(binary())
-        .args(["extract", "--deb-data", "-o"])
+        .args([
+            "extract",
+            "--deb-data",
+            "--max-normalized-bytes",
+            "128",
+            "-o",
+        ])
         .arg(&out)
         .arg(&deb_path)
         .output()
@@ -1707,7 +1713,7 @@ fn extract_deb_data_legacy_lzma_member_streams_to_tar() {
     )
     .unwrap();
     let probe = Command::new(binary())
-        .args(["probe", "--deb-data"])
+        .args(["probe", "--deb-data", "--max-normalized-bytes", "128"])
         .arg(&deb_path)
         .output()
         .unwrap();
@@ -1716,7 +1722,13 @@ fn extract_deb_data_legacy_lzma_member_streams_to_tar() {
     assert!(stdout(&probe).contains("entries: 1"));
     let out = temp.path().join("out");
     let extract = Command::new(binary())
-        .args(["extract", "--deb-data", "-o"])
+        .args([
+            "extract",
+            "--deb-data",
+            "--max-normalized-bytes",
+            "128",
+            "-o",
+        ])
         .arg(&out)
         .arg(&deb_path)
         .output()
@@ -1809,4 +1821,45 @@ fn cab_part_option_lists_set_and_rejects_invalid_combinations() {
             stderr(&output)
         );
     }
+}
+
+#[test]
+fn extract_deb_data_gzip_member_streams_beyond_normalized_limit() {
+    let temp = TestDir::new("deb-data-gzip-stream");
+    let payload = b"deb streaming gzip payload\n".repeat(1200);
+    let tar = build_tar(&[("big.txt", &payload)]);
+    assert!(tar.len() < u16::MAX as usize);
+    let gz = build_gzip(&tar, None);
+    let deb_path = temp.path().join("sample.deb");
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.gz", &gz),
+        ]),
+    )
+    .unwrap();
+    let probe = Command::new(binary())
+        .args(["probe", "--deb-data", "--max-normalized-bytes", "128"])
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("entries: 1"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args([
+            "extract",
+            "--deb-data",
+            "--max-normalized-bytes",
+            "128",
+            "-o",
+        ])
+        .arg(&out)
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("big.txt")).unwrap(), payload);
 }

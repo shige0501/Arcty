@@ -188,6 +188,7 @@ impl Archive {
                         | Some(b".lzma")
                         | Some(b".zst")
                         | Some(b".lz4")
+                        | Some(b".Z")
                 )
             })
             .ok_or_else(|| {
@@ -232,6 +233,11 @@ impl Archive {
                     adapters::format_data(ErrorStage::Open, format!("deb member zstd: {error}"))
                 })?
             }
+            b".Z" => arcty_codecs::compress::decompress_compress(&compressed, u64::MAX).map_err(
+                |error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb data compress: {error}"))
+                },
+            )?,
             b".lz4" => {
                 arcty_codecs::lz4::decompress_lz4(&compressed, u64::MAX).map_err(|error| {
                     adapters::format_data(ErrorStage::Open, format!("deb data lz4: {error}"))

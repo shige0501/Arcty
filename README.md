@@ -8,10 +8,10 @@
 | --- | --- |
 | コンテナ | ZIP32・単一ディスク・非暗号。EOCD、中央ディレクトリ、ローカルヘッダー、データ記述子（署名あり／なし）、重複・管理領域・入力外の範囲を検証 |
 | 方式 | Store、raw DEFLATE（非圧縮・固定・動的 Huffman、複数ブロック、32 KiB 履歴、重複コピー、分割入力・分割出力の再開）を自前実装 |
-| ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、キャンセル、完成結果の非上書き export と失敗項目の再試行 |
+| ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
 | 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
-| 形式検証 | Quint の安全モデル・対照モデル・範囲モデル、Lean 4 の LZ77 参照モデル証明。**製品 Rust の Charon/Aeneas 対応証明は未実施** |
+| 形式検証 | Quint の安全モデルを **Apalache で全実行・全到達状態まで網羅**（Q01）、対照モデルで反例検出、範囲モデルも検証。Lean 4 の LZ77 参照モデル証明。**製品 Rust の Charon/Aeneas 対応証明は未実施** |
 
 対象外（遭遇時は理由を明示して失敗）: ZIP64、暗号化、分割書庫、Store/Deflate 以外の方式、TAR/GZIP/LZH/7z/RAR、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
 
@@ -35,7 +35,18 @@ cargo run -p arcty-cli -- verify  archive-design-examples.zip --entry 4
 cargo run -p arcty-cli -- extract archive-design-examples.zip --entry 4 --output /tmp/arcty-out
 ```
 
-CLI の詳細は `cargo run -p arcty-cli -- --help`。終了コードは 0=成功、1=検証不一致・処理失敗・保存未完了、2=引数エラー、130=検証・展開中の Ctrl-C によるキャンセル。`extract` は OS 一時領域の専用作業ディレクトリに検査済みファイルを作り、指定出力先へ上書きせずコピーする。出力先に既存ファイルがあればその項目は保存せず、他の項目を続けたうえで終了コード 1 を返す。
+旧日本語名は一覧でも明示的にデコードできる。
+
+```sh
+cargo run -p arcty-cli -- list legacy.zip --legacy windows-31j
+```
+
+CLI の詳細は `cargo run -p arcty-cli -- --help`。終了コードは 0=成功、1=検証不一致・処理失敗・保存未完了、2=引数エラー、130=検証・展開・保存中の Ctrl-C によるキャンセル。`extract` は OS 一時領域の専用作業ディレクトリに検査済みファイルを作り、指定出力先へ上書きせずコピーする。
+
+- 出力先に **内容が異なる既存ファイル**があれば、その項目は保存せず他の項目を続け、終了コード 1 を返す。既存ファイルは変更しない。
+- 内容が完成結果と **完全に一致する既存ファイル**は、書き込み直さず保存済みとして扱う。別プロセスからの再試行で、前回保存済みの項目を安全に読み飛ばすため。
+- 保存が未完了またはキャンセルされた場合、専用作業ディレクトリを削除せず残し、`retry: arcty export --workspace <DIR> --output <DIR>` を表示する。競合を解消してから再実行すると、再展開せず未保存項目だけをコピーし、成功後に作業ディレクトリを解放する。再試行しない場合は表示されたディレクトリを手動で削除する。
+- `export` 中も Ctrl-C でキャンセルできる。書きかけのコピー先ファイルは削除を試み、削除に失敗した場合は `Unknown` と表示する。
 
 ## ライブラリとして使う
 
@@ -74,7 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-別スレッドから `control.cancel()` を呼ぶと、検証・展開の読み書き境界でキャンセルする。確定が先に成功していれば `CancelOutcome::TooLate` を返し、完成結果を取り消さない。確定後の `export_to` は完成結果を再展開せずコピーする別操作であり、このキャンセル制御の対象外（CLI の Ctrl-C も保存中はコピーを中断しない）。`result` を破棄すると専用作業ディレクトリを削除する。完成結果を独自の一時領域やテスト用メモリへ渡す場合は `Workspace` / `OutputFile` を実装し `Archive::extract_into` を使う。
+別スレッドから `control.cancel()` を呼ぶと、検証・展開の読み書き境界でキャンセルする。確定が先に成功していれば `CancelOutcome::TooLate` を返し、完成結果を取り消さない。保存をキャンセルしたい場合は `result.export_to_with_cancel(destination, &token)` を使う。`export_to` はキャンセルなしの簡易版。保存が未完了なら `result.preserve()` で作業領域を残し、`ExtractionResult::from_existing_workspace` で別プロセスから再開できる。`result` を破棄すると専用作業ディレクトリを削除する。完成結果を独自の一時領域やテスト用メモリへ渡す場合は `Workspace` / `OutputFile` を実装し `Archive::extract_into` を使う。
 
 ## 設計と依存関係
 
@@ -118,12 +129,16 @@ quint test spec/quint/job.qnt --backend=typescript --seed=42
 quint run spec/quint/job.qnt --backend=typescript --seed=42 \
   --max-samples=1000 --max-steps=8 --invariant=safe
 
+# 網羅検証: 最大8ステップの全実行を Apalache が探索（Q01 は状態変化が最大5ステップ）
+quint verify spec/quint/job.qnt --invariant=safe --max-steps=8
+quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
+
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 107 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。詳細な対応表、Quint のトレース統計、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 109 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
-**証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint も有限回のシミュレーションと遷移テストであり、網羅的なモデル検査や Rust とのリファインメント証明ではない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
+**証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 
 ## ライセンス
 

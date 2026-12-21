@@ -1,6 +1,6 @@
 # 検証台帳
 
-この台帳は「何を、どの方法で、どこまで確認したか」を誇張せずに記録する。状態は **実装・テスト済み**、**参照モデル証明済み**（Lean）、**有限モデル検査済み**（Quint のシミュレーション／単体遷移テスト）、**未着手** を区別する。2026-12-21 時点の結果。
+この台帳は「何を、どの方法で、どこまで確認したか」を誇張せずに記録する。状態は **実装・テスト済み**、**参照モデル証明済み**（Lean）、**有限モデルを網羅検査済み**（Quint + Apalache）、**シミュレーション／単体遷移テスト済み**、**未着手** を区別する。2026-12-21 時点の結果。
 
 ## 1. 形式手法の現在地
 
@@ -8,8 +8,8 @@
 | --- | --- | --- | --- |
 | D01–D03 | Lean 4.37.1 で証明。履歴への重複参照コピーが周期列の先頭 n バイトになること、不正距離・長さ・上限超過で出力が増えないこと、成功時の長さ上限 | `arcty_codecs::lz77::copy_match` と `HistoryWindow` の単体・生成テスト | **未着手**。Charon/Aeneas は未導入で、翻訳後の製品関数に定理を適用していない |
 | D04 | Lean の 32 KiB リングモデルで、読み戻し・論理履歴・コピー後履歴が参照モデルと一致することを証明 | `HistoryWindow` の折り返し・最大距離・全長・生成テスト | **未着手**。参照モデルと Rust のテスト結果が一致するだけで、形式対応証明ではない |
-| J01 | Quint 0.35.0 の安全モデル（11 単体テスト、seed 42・最大 8 ステップ・1,000 トレース）と意図的に壊した対照モデル | `Job` の状態遷移テストと 300 回の確定／キャンセル競合テスト | **未着手**。Quint Connect による操作列再生や細分化関係の証明はない |
-| Z01 | Quint `ranges.qnt` の抽象範囲モデル（6 テスト、seed 42・1,000 トレース）。Lean では参照コピーとリングの範囲を扱う | `ByteRange`・ZIP 索引の検査付き算術と異常系テスト | **未着手**（Quint モデルと Rust の対応証明なし） |
+| J01 | Quint 0.35.0 の安全モデルを **Apalache で最大8ステップの全実行について網羅検査**（状態変化は最大5ステップなので全到達状態を含む）。5つの到達可能性観測も成立。加えて 11 単体テスト、seed 42 のシミュレーション、壊した対照モデル | `Job` の状態遷移テストと 300 回の確定／キャンセル競合テスト | **未着手**。Quint Connect による操作列再生や細分化関係の証明はない |
+| Z01 | Quint `ranges.qnt` の抽象範囲モデルを Apalache で固定有限領域について網羅検査（6 テスト、seed 42 のシミュレーションも併用）。Lean では参照コピーとリングの範囲を扱う | `ByteRange`・ZIP 索引の検査付き算術と異常系テスト | **未着手**（Quint モデルと Rust の対応証明なし） |
 | P01 | Rust のポリシーテストと OS 結合テストのみ | `SafeRelativePath`・衝突検査・`FsWorkspace` | **未着手**（形式証明なし） |
 
 基本設計の決定事項 01（配布 Rust を Charon/Aeneas で Lean に翻訳し、参照仕様との対応を証明する）は、今回の実装ではまだ満たしていない。README・本台帳では「参照モデルを証明済み」と「製品コードを証明済み」を混同しない。D05（Huffman 表の一意復号・ビットカーソル境界・分割入力の一致）と部品結合の形式証明も未着手であり、テストで補っている。
@@ -57,17 +57,17 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（17 件。archive 13、CLI 4）
+### archive / CLI（19 件。archive 15、CLI 4）
 
 | 仕様 ID | テスト |
 | --- | --- |
-| I01 | `workspace::tests::workspace_is_private_exclusive_and_cleaned_on_drop`, `workspace::tests::symlinked_parent_inside_workspace_is_rejected_without_touching_target`, `archive::tests::list_entry_info_prefers_valid_unicode_path_and_keeps_raw_name`, `archive::tests::display_name_escapes_bidi_and_zero_width_format_characters`, `facade::file_input_is_read_only_range_addressed_and_reports_short_reads`, `facade::probe_list_verify_extract_export_and_close_the_corpus_end_to_end`（deflate 有効時）, `cli::probe_list_help_and_usage_exit_codes`, `cli::extract_selected_all_and_refuses_to_overwrite_existing_output` |
-| I02 | `facade::export_refuses_to_overwrite_and_retries_only_unsaved_items_without_reextracting`, `facade::export_to_an_unusable_destination_reports_every_item_as_not_saved`, `facade::export_cache_rechecks_targets_and_normalizes_destination_aliases`, `facade::export_rejects_symlinked_destination_root_and_internal_parents`, `cli::extract_selected_all_and_refuses_to_overwrite_existing_output` |
+| I01 | `workspace::tests::workspace_is_private_exclusive_and_cleaned_on_drop`, `workspace::tests::symlinked_parent_inside_workspace_is_rejected_without_touching_target`, `archive::tests::list_entry_info_prefers_valid_unicode_path_and_keeps_raw_name`, `archive::tests::list_entry_info_can_show_explicitly_decoded_legacy_name`, `archive::tests::display_name_escapes_bidi_and_zero_width_format_characters`, `facade::file_input_is_read_only_range_addressed_and_reports_short_reads`, `facade::probe_list_verify_extract_export_and_close_the_corpus_end_to_end`（deflate 有効時）, `cli::probe_list_help_and_usage_exit_codes`, `cli::extract_selected_all_and_refuses_to_overwrite_existing_output`（競合時に作業領域を残し、別プロセスの `arcty export --workspace` で再開して解放するところまで確認） |
+| I02 | `facade::export_refuses_to_overwrite_and_retries_only_unsaved_items_without_reextracting`, `facade::export_to_an_unusable_destination_reports_every_item_as_not_saved`, `facade::export_cache_rechecks_targets_and_normalizes_destination_aliases`, `facade::export_rejects_symlinked_destination_root_and_internal_parents`, `facade::export_with_cancelled_token_writes_nothing_and_can_be_retried_with_a_fresh_token`, `cli::extract_selected_all_and_refuses_to_overwrite_existing_output`（既存の同一内容ファイルの読み飛ばしと、内容が異なるファイルの非上書きを含む） |
 | エラー段階 | `facade::facade_reports_plan_verify_and_extract_errors_with_stage_and_entry`, `facade::invalid_archives_report_probe_or_open_stage`, `cli::verify_reports_success_selection_and_corruption_with_exit_status` |
-| 名前・キャンセル | `facade::archive_control_can_cancel_and_memory_workspace_is_supported_through_the_facade`（deflate 有効時）, `cli::legacy_cp932_names_require_explicit_cli_opt_in_and_extract_after_decoding` |
+| 名前・キャンセル | `facade::archive_control_can_cancel_and_memory_workspace_is_supported_through_the_facade`（deflate 有効時）, `cli::legacy_cp932_names_require_explicit_cli_opt_in_and_extract_after_decoding`（`list --legacy windows-31j` を含む） |
 | feature 分離 | `facade::store_only_build_identifies_deflate_entries_as_unsupported`（`--no-default-features` 時） |
 
-既定機能での Rust テスト合計は **107 件**（codecs 31、formats 20、extract 39、archive 13、CLI 4）。`--no-default-features` の Store のみビルドでも archive の 12 件が通過し、Deflate 項目が `UnsupportedMethod(8)` になることを確認する。
+既定機能での Rust テスト合計は **109 件**（codecs 31、formats 20、extract 39、archive 15、CLI 4）。`--no-default-features` の Store のみビルドでも archive の 14 件が通過し、Deflate 項目が `UnsupportedMethod(8)` になることを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -93,8 +93,12 @@
 | `job_control_bad.qnt`（対照） | 同条件の `run` および `--max-steps=1`、`quint test` | 安全不変条件の違反を検出。1 ステップの反例は未検査のまま Done/visible。テスト 1 件成功 |
 | `job_phases.qnt`（段階 1） | 同条件の `run` | 違反なし。Done 12、Cancelled 491、Failed 497（付録の記録と一致） |
 | `ranges.qnt`（抽象範囲） | `quint typecheck`、`quint test`、`run --max-samples=1000 --max-steps=8 --invariant=safe` | 型検査成功、6 テスト成功、違反なし |
+| `job.qnt`（Q01 網羅） | `quint verify --invariant=safe --max-steps=8`（Apalache 0.62.4） | `[ok] No violation found`。最大8ステップの全実行を探索。状態変化は最大5ステップなので全到達状態を網羅 |
+| `job.qnt`（到達可能性） | `quint verify --max-steps=8 --observation reachesDone` ほか 4 観測 | `reachesDone`、`reachesCancelled`、`reachesFailed`、`reachesAccepted`、`reachesTooLate` をすべて `[observed]` |
+| `job_phases.qnt` / `ranges.qnt`（網羅） | `quint verify --invariant=safe --max-steps=8` | 両方とも `[ok] No violation found` |
+| `job_control_bad.qnt`（対照・網羅） | `quint verify --invariant=safe --max-steps=1` | `[violation] Found an issue` / `error: found a counterexample`（終了コード1） |
 
-Quint は乱択シミュレーションであり網羅検査ではない。`quint verify`（Apalache）は実行しておらず、Rust とのリファインメントや Quint Connect 再生も未実施。モデルは 1 項目・抽象 2 単位で、スレッドや実 I/O を含まない。
+Q01 の安全不変条件は、乱択ではなく Apalache の記号的有界モデル検査で全実行を網羅した。`job.qnt` の状態変化遷移は `write` 最大2回、`checkOk` 最大1回、`publish` 最大1回、`cancel` 最大1回（`Done` 後の `TooLate` 記録を含む）、`abortJob` 最大1回で、最長は `write, write, checkOk, publish, cancel(TooLate)` の5遷移。終端後の `stay` や反復キャンセルは状態を変えないため、全到達状態は5ステップ以内に現れ、8ステップの全探索で全到達状態を覆う。これは非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメントや Quint Connect 再生も未実施。モデルは 1 項目・抽象 2 単位で、スレッドや実 I/O を含まない。
 
 ## 5. Lean の実行結果
 
@@ -113,8 +117,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 107 件成功 |
-| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 107 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 109 件成功 |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 109 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認） |
@@ -127,12 +131,12 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
 - 進捗イベント／スロットリング、セッションの `close` 中 Busy 状態、複数項目にまたがるジョブの Quint モデルは未実装。進捗は `Job::written()` と `Job::phase()` の観測に限る。
 - 予算は宣言 `uncompressed_size` の合計による事前検査、デコーダーの宣言サイズ上限、`Job::record_written` の実出力受領量で運用している。設計 §9 が求める実読取量・実デコード量・一時領域消費の独立会計、時間制限、スキップ走査の計上は未実装。ZIP の直接範囲では別項目を先行デコードしないため出力・デコード量は一致するが、将来の順次／ソリッド形式では拡張が必要。
-- キャンセルは検証・展開中の読み書き境界で有効。確定後の `export_to` は別操作であり、キャンセルトークンを確認しない。CLI の Ctrl-C も保存中はコピーを中断しない。
+- キャンセルは検証・展開中の読み書き境界、および `export_to_with_cancel` の項目・チャンク境界で有効。CLI は保存中も Ctrl-C を受け付ける。`export_to` はキャンセルなしの簡易版。
 - `Job::finish_verification` と `Job::commit` は公開されている。エンジンは検査・クローズ完了後にしか呼ばないが、呼び出し側が公開 API を誤用して未検査のまま確定することを型システム上は禁止していない。安全性の保証は `Archive` / `extract_into` のユースケース経由に限る。
 - `verify` は ZIP の CRC/サイズを全項目持つため `NoIntegrityInformation` / `NotChecked` を返す実経路はまだない（公開結果型としては区別済み）。
 - `FsWorkspace` は新規の 0700 作業ディレクトリ内で、アーカイブ由来のリンクを作らず、既存のシンボリックリンクを拒否する。`export_to` も保存先ルート自体のシンボリックリンクを拒否し、保存先内部の親ディレクトリを一段ずつ作成して既存リンクを拒否し、最終ファイルは `create_new` で作成する。成功キャッシュは正規化した保存先とサイズ・更新時刻を記録し、削除・変更されたファイルは `Saved` と誤報告せず再試行する。ただし同じユーザー権限の別プロセスが作業領域や保存先を能動的に書き換える競合（TOCTOU）まで `openat`/`O_NOFOLLOW` 相当で排除する保証はない。信頼できる親ディレクトリと排他所有が前提。
 - 保存中の一時ファイル掃除に失敗した項目は `Unknown` となり、部分ファイルが残る。再試行時に利用者がそのファイルを削除するまで `NotSaved` になる場合がある。`sync_all` は呼ぶが、電源断・ネットワークファイルシステム上の完全な永続性やクローズ時エラーの回収は保証しない。
 - 作業領域の削除失敗は `Drop` で無視される。次回起動時の回収台帳・ログは未実装。
-- `scripts/verify.sh` は Quint／Lean が未導入の場合に明示エラーで終了する（`ARCTY_ALLOW_MISSING_FORMAL=1` を明示した場合のみスキップ）。WASM ターゲット未導入時のコンパイル確認はスキップする。CI は Rust 1.88.0／stable の Linux・macOS・Windows、fmt、clippy、feature 分離、WASM コンパイル、Quint、Lean を実行する設定だが、GitHub 上の実走は本環境では未確認。
+- `scripts/verify.sh` は Quint／Lean が未導入の場合に明示エラーで終了する（`ARCTY_ALLOW_MISSING_FORMAL=1` を明示した場合のみスキップ）。Apalache は Quint のサーバーが自動取得するため、初回は Java とネットワークが必要。WASM ターゲット未導入時のコンパイル確認はスキップする。CI は Rust 1.88.0／stable の Linux・macOS・Windows、fmt、clippy、feature 分離、WASM コンパイル、Quint（シミュレーションと Apalache 網羅）、Lean を実行する設定だが、GitHub 上の実走は本環境では未確認。
 - 大量のランダム入力による長時間ファジング、Miri、ベンチマーク、モバイル実機検証、外部実装との体系的な差分テストは未実施。ランダム生成テストは決定的な小規模ものに限る。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

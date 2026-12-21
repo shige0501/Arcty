@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'rm -rf "$TMP_DIR" "$ROOT/_apalache-out"' EXIT
 ALLOW_MISSING_FORMAL="${ARCTY_ALLOW_MISSING_FORMAL:-0}"
 
 step() {
@@ -53,6 +53,24 @@ if command -v quint >/dev/null 2>&1; then
     quint run spec/quint/ranges.qnt --backend=typescript --seed=42 \
         --max-samples=1000 --max-steps=8 --invariant=safe
 
+    step "Quint exhaustive verification with Apalache (all executions up to 8 steps)"
+    quint verify spec/quint/job.qnt --invariant=safe --max-steps=8 --verbosity=1
+    quint verify spec/quint/job_phases.qnt --invariant=safe --max-steps=8 --verbosity=1
+    quint verify spec/quint/ranges.qnt --invariant=safe --max-steps=8 --verbosity=1
+
+    step "Quint exhaustive reachability observations (Q01)"
+    for observation in reachesDone reachesCancelled reachesFailed reachesAccepted reachesTooLate; do
+        quint verify spec/quint/job.qnt --max-steps=8 \
+            --observation "$observation" --verbosity=1 \
+            >"$TMP_DIR/quint-observation-${observation}.log" 2>&1
+        if ! grep -q "\\[observed\\]" "$TMP_DIR/quint-observation-${observation}.log"; then
+            cat "$TMP_DIR/quint-observation-${observation}.log" >&2
+            echo "ERROR: observation $observation was not reached" >&2
+            exit 1
+        fi
+        echo "observed: $observation"
+    done
+
     step "Quint bad control must expose a violation (expected non-zero exit)"
     if quint run spec/quint/job_control_bad.qnt --backend=typescript --seed=42 \
         --max-samples=1000 --max-steps=1 --invariant=safe \
@@ -66,6 +84,19 @@ if command -v quint >/dev/null 2>&1; then
         exit 1
     fi
     echo "bad control produced the expected safety violation"
+
+    step "Quint bad control under Apalache must expose a counterexample"
+    if quint verify spec/quint/job_control_bad.qnt --invariant=safe \
+        --max-steps=1 --verbosity=1 >"$TMP_DIR/quint-bad-verify.log" 2>&1; then
+        echo "ERROR: Apalache unexpectedly accepted the bad control" >&2
+        exit 1
+    fi
+    if ! grep -q "violation" "$TMP_DIR/quint-bad-verify.log"; then
+        cat "$TMP_DIR/quint-bad-verify.log" >&2
+        echo "ERROR: Apalache failed without reporting a violation" >&2
+        exit 1
+    fi
+    echo "bad control produced the expected Apalache counterexample"
 else
     if [ "$ALLOW_MISSING_FORMAL" = "1" ]; then
         echo "skipped Quint: quint not installed (ARCTY_ALLOW_MISSING_FORMAL=1)"

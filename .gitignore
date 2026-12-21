@@ -7,3 +7,5 @@
 .lake/
 .quint/
 quint.log
+
+_apalache-out/

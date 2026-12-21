@@ -185,6 +185,15 @@ module job {
   // Combined invariant checked by `quint run --invariant=safe`.
   val safe: bool = and { inv_budget, inv_visibility, inv_checked, inv_cancel }
 
+  // Reachability observations for exhaustive Apalache verification. Each key
+  // outcome must be reachable in some trace; a typo or over-strong guard that
+  // made a branch dead would be reported when its observation is not found.
+  observation reachesDone = job.phase == Done
+  observation reachesCancelled = job.phase == Cancelled
+  observation reachesFailed = job.phase == Failed
+  observation reachesAccepted = job.cancelOutcome == Accepted
+  observation reachesTooLate = job.cancelOutcome == TooLate
+
   // ---- deterministic reachability / regression tests (quint test) ------------
   // Default test-name filter is names ending in "Test".
 

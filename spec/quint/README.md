@@ -1,20 +1,22 @@
 # Quint models for Arcty extraction jobs and ZIP ranges
 
 These models support the verification plan in `archive-design.md` sections 4, 5, 6
-(J01, Z01, job state model) and 9. They are **simulation-checked and unit-tested
-models**, not machine-checked proofs, not exhaustive model checking, and not yet
-connected to the Rust implementation.
+(J01, Z01, job state model) and 9. They are checked by deterministic tests,
+seeded simulation, **and exhaustive bounded model checking with Apalache** for
+the finite job/range models. They are still not machine-checked proofs, not
+unbounded inductive proofs, and not yet connected to the Rust implementation.
 
 All commands below were run from the repository root with **Quint 0.35.0**.
-The actual backend for the recorded runs was `--backend=typescript`; the `rust`
-backend was also tried where noted. No git commit was made.
+The simulation backend for the recorded runs was `--backend=typescript`; the
+`rust` backend was also tried where noted. Exhaustive runs use Quint's default
+Apalache backend (`--backend=apalache`, Apalache 0.62.4 via Quint's server).
 
 ## Files
 
 | File | Role |
 | --- | --- |
 | `job_phases.qnt` | Stage 1: appendix single-entry model with explicit algebraic types and named guards; phases, visibility, atomic publish/cancel. |
-| `job.qnt` | Stage 2, the safe product model: adds observable cancellation outcome (`NoCancel`/`Accepted`/`TooLate`), separates output budget from exact expected size, named invariants, and 11 deterministic `run ...Test` regressions. |
+| `job.qnt` | Stage 2, the safe product model: adds observable cancellation outcome (`NoCancel`/`Accepted`/`TooLate`), separates output budget from exact expected size, named invariants, five Apalache reachability observations, and 11 deterministic `run ...Test` regressions. |
 | `job_control_bad.qnt` | Intentionally broken control experiment: only `canPublish` is weakened from `job.phase == Ready` to `job.phase == Writing`. Same state, transitions and `safe` invariant as `job.qnt`. |
 | `ranges.qnt` | Optional companion: abstract ZIP half-open data ranges `[start, end)`, data-region/management-region exclusion, pairwise non-overlap, subtraction-form checked bounds, 6 deterministic tests. |
 
@@ -139,6 +141,51 @@ publish; publish then cancel ends `done`, visible, `TooLate`; `checkOk` is
 disabled at 0 and 1 written units and enabled at 2; `write` is disabled at
 `written == limit`.
 
+### Exhaustive verification with Apalache (Q01)
+
+The earlier `quint run` checks are randomized simulations. For Q01 the model is
+also checked with Apalache's symbolic bounded model checker, which explores
+**all executions** up to the step bound instead of sampling traces:
+
+```sh
+# Q01 safe job model: all executions up to 8 steps, all state invariants in `safe`
+quint verify spec/quint/job.qnt --invariant=safe --max-steps=8
+
+# Stage 1 and the abstract range model
+quint verify spec/quint/job_phases.qnt --invariant=safe --max-steps=8
+quint verify spec/quint/ranges.qnt --invariant=safe --max-steps=8
+
+# Reachability observations (each must be found; a missing one is an error)
+for obs in reachesDone reachesCancelled reachesFailed reachesAccepted reachesTooLate; do
+  quint verify spec/quint/job.qnt --max-steps=8 --observation "$obs"
+done
+```
+
+Observed with Apalache (server startup time omitted; timings are machine-dependent):
+
+- `job.qnt`: `[ok] No violation found` (exit 0).
+- `job_phases.qnt`: `[ok] No violation found` (exit 0).
+- `ranges.qnt`: `[ok] No violation found` (exit 0).
+- All five observations were reported as `[observed] Observed ...`: `reachesDone`,
+  `reachesCancelled`, `reachesFailed`, `reachesAccepted`, `reachesTooLate`.
+- The intentionally broken `job_control_bad.qnt` is checked at `--max-steps=1`
+  and reports `[violation] Found an issue` / `error: found a counterexample`
+  (exit 1), confirming the exhaustive checker is not vacuously passing.
+
+**Why the step bound is exhaustive for Q01 safety.** `job.qnt` has only the
+following state-changing transitions: `write` (at most twice, because
+`limit = expected = 2`), `checkOk` (at most once, `Writing -> Ready`), `publish`
+(at most once, `Ready -> Done`), `cancel` (at most once while active, or once
+after `Done` to record `TooLate`), and `abortJob` (at most once while active).
+Once `Done`, `Cancelled`, or `Failed`, `stay` and repeated `TooLate`/terminal
+cancellations leave the state unchanged. The longest state-changing path is
+therefore `write, write, checkOk, publish, cancel(TooLate)` = **5 transitions**;
+every reachable state is reached within 5 steps. Apalache checks all executions
+up to 8 steps (a safety margin), including the stuttering extensions, so every
+reachable state of this finite model is checked against `safe`. This is a
+complete reachable-state safety check for the model as written, not an
+unbounded temporal/liveness proof and not a proof about Rust.
+
 ### Intentional bad control: weakened publish guard
 
 `job_control_bad.qnt` changes only `canPublish` to `job.phase == Writing`.
@@ -217,9 +264,14 @@ proposals are rejected; zero-length ranges contain no bytes and never overlap.
   pass (11 job + 1 bad control + 6 ranges); the safe job and ranges models show
   no `safe` violation in the recorded seeded simulations; the bad control
   violates `safe` in a one-step deterministic test and in seeded simulation.
-- **Not done:** exhaustive state-space exploration or temporal model checking
-  (Apalache/`quint verify` was not run); no induction or machine-checked proof
-  in Lean or elsewhere; no refinement/correspondence theorem linking these
+  Apalache (`quint verify`) reports no violation for `job.qnt`,
+  `job_phases.qnt`, and `ranges.qnt` up to 8 steps, finds all five Q01
+  reachability observations, and reports a violation for the bad control.
+- **Not done:** unbounded induction or a temporal/liveness proof (the Apalache
+  result is a bounded exhaustive check; the Q01 bound is complete for reachable
+  states by the transition argument above, while the range model's completeness
+  is only relative to its fixed finite domain); no machine-checked proof in Lean
+  for these Quint models; no refinement/correspondence theorem linking these
   transitions to the Rust functions; no Quint Connect replay or conformance
   testing against Rust.
 - **Scope limits:** one selected entry; abstract output units (`limit =

@@ -54,6 +54,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Install Quint 0.35.0
         run: npm install --global @informalsystems/quint@0.35.0
       - name: Quint typecheck and deterministic tests
@@ -70,6 +74,14 @@ jobs:
           quint run spec/quint/job.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
           quint run spec/quint/job_phases.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
           quint run spec/quint/ranges.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
+      - name: Quint exhaustive verification with Apalache
+        run: |
+          quint verify spec/quint/job.qnt --invariant=safe --max-steps=8 --verbosity=1
+          quint verify spec/quint/job_phases.qnt --invariant=safe --max-steps=8 --verbosity=1
+          quint verify spec/quint/ranges.qnt --invariant=safe --max-steps=8 --verbosity=1
+          for observation in reachesDone reachesCancelled reachesFailed reachesAccepted reachesTooLate; do
+            quint verify spec/quint/job.qnt --max-steps=8 --observation "$observation" --verbosity=1 | grep -q "\\[observed\\]"
+          done
       - name: Quint intentional bad control must fail
         run: |
           if quint run spec/quint/job_control_bad.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=1 --invariant=safe > /tmp/quint-bad.log 2>&1; then
@@ -77,6 +89,11 @@ jobs:
             exit 1
           fi
           grep -q "violation" /tmp/quint-bad.log
+          if quint verify spec/quint/job_control_bad.qnt --invariant=safe --max-steps=1 --verbosity=1 > /tmp/quint-bad-verify.log 2>&1; then
+            echo "Apalache unexpectedly accepted the bad control"
+            exit 1
+          fi
+          grep -q "violation" /tmp/quint-bad-verify.log
       - name: Install elan
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none

@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（72 件）
+### codecs（76 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -34,7 +34,7 @@
 | F04（LHA） | `crates/codecs/tests/lha.rs` の 10 テスト（stored、literal-only、重複参照、全 skip、最大距離 lh5/6/7、出力超過、不正表、終端、上限）、CRC-16/ARC 単体テスト |
 | F05（LZMA/LZMA2） | `crates/codecs/tests/lzma.rs` の 13 テスト（liblzma 生成 raw ベクター、辞書/状態/プロパティリセット、継続チャンク、非圧縮チャンク、出力上限、不正距離、切り詰め） |
 
-### formats（100 件）
+### formats（105 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -64,7 +64,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（52 件。archive 36、CLI 16）
+### archive / CLI（56 件。archive 39、CLI 17）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **264 件**（codecs 72、formats 100、extract 40、archive 36、CLI 16）。`--no-default-features` の Store のみビルドでも archive の 31 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **277 件**（codecs 76、formats 105、extract 40、archive 39、CLI 17）。`--no-default-features` の Store のみビルドでも archive の 34 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -101,6 +101,7 @@
 - **TAR / GZIP**: テスト内で生成した ustar、GNU longname、pax path/size、複数メンバー GZIP、tar.gz を検証。TAR は `NoIntegrityInformation` を返し、GZIP の CRC/ISIZE 不一致は開く前に拒否。`crates/formats/tests/tar.rs` と `crates/codecs/tests/gzip.rs` が仕様別の境界を網羅する。bsdtar 3.5.3 と gzip/Python による外部照合もサブエージェントが実施した（テストは外部ツール非依存）。
 - **LHA/LZH**: 実フィクスチャ 12 本（LHa for Unix 生成）でレベル 0/1/2、lh0/lh5/lh6/lh7、拡張ヘッダー、64-bit サイズ、メタデータ、lh1 未対応を検証。全フィクスチャは独立に Lhasa 0.6.0 の `lha t` で合格し、Python `lhafile` でも lh5/lh6/lh7 の内容一致を確認。開発時の追加差分で約 4.2 MB の復号一致と 20,000 件の変異入力無 panic を確認した（未コミットの一時検証）。出典とライセンスは `crates/formats/tests/fixtures/lha/README.md` に記録。
 - **7z**: 7-Zip 23.01 生成の実フィクスチャ 16 本＋分割第 1 ボリュームで、Copy/LZMA/LZMA2、平文・圧縮ヘッダー、ソリッド、ランダム LZMA2 チャンク、4.5 MiB 出力、BCJ 拒否、暗号化拒否、分割拒否、CRC 破損を検証。コーデックの raw ベクターは Python 3.15 の liblzma で独立生成。フィクスチャ生成コマンドと SHA-256 は `tests/corpus/sevenz/README.md` に記録。
+- **追加ニッチ形式**: `crates/formats/tests/ar_cpio.rs` で Unix ar の GNU/BSD 長名・記号表スキップ・壊れたヘッダー、CPIO newc/crc のファイル/ディレクトリ/シンボリックリンク・CRC サム・旧形式拒否を検証。`crates/codecs/tests/lz4.rs` で LZ4 frame の Store/圧縮ブロック・checksum・連結/スキップフレーム・上限・辞書拒否を検証。`crates/archive/tests/facade.rs` と CLI テストで `.ar` / `.deb` / `.cpio` / `.lz4` / `.tar.lz4` の probe・verify・選択展開を確認した。さらに macOS の `ar rcs` が生成した実静的ライブラリ（`__.SYMDEF SORTED` スキップと Mach-O オブジェクト取得）、`cpio -o -H newc` 生成物、`lz4` コマンド生成 frame の probe / extract スモークテストも通過した。
 - **RAR5**: RAR 7.12 生成の実フィクスチャ（Store、方法 1〜5、混在、ソリッド、quick-open、暗号化、サービス、リンク、複数ボリューム）と RAR 6.24 の RAR4 フィクスチャを検証。Store のみ展開し、圧縮・暗号化・ソリッド・分割は列挙と展開拒否を区別。全 RAR5 フィクスチャは独立に `unrar t` 7.12 で合格し、`7zz t` 25.01 と `bsdtar` でも単一ボリュームを確認（リンクは 7-Zip 側の既知の扱いの差あり）。生成元とライセンスは `tests/corpus/rar/README.md` に記録。
 
 ## 4. Quint の実行結果
@@ -138,7 +139,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 264 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 277 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -151,7 +152,8 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、他方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
 - RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）のみ。RAR5 圧縮方式 1〜5、暗号化、ソリッド、複数ボリュームの結合は未実装で、RAR4 は識別のみ。7z は Copy/LZMA/LZMA2・単一ボリューム・単純な多段コーダーまでで、BCJ/Delta/BCJ2 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
 - 非 ZIP 形式は初期実装として、アダプターが復号済みペイロードを上限付きメモリバッファ（`max_normalized_bytes`、既定 512 MiB）へ正規化する。`tar.gz`・LHA・7z・RAR5 は開く段階で復号が走るため、ZIP のようなチャンク単位の逐次展開、開く段階の Ctrl-C、進捗通知、巨大書庫の低メモリ処理はまだ保証しない。7z ソリッドの複数項目は項目ごとにフォルダーを復号する。
-- 基本設計の候補形式 `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は未実装。
+- 基本設計の候補形式 `.cab`、`.tar.xz`、`.tar.bz2`、`.tar.zst` は未実装。`.xz` / `.bz2` / `.zst` 単体、`.Z`、`.iso`、`.wim`、`.dmg` も未実装。
+- `.deb` は ar メンバーを一覧・選択展開するもので、`control.tar.*` / `data.tar.*` のネストを自動展開しない。`.cpio` は newc/crc のみで旧 binary/odc と gzip 圧縮 initramfs の自動複合展開は未対応。LZ4 はプリセット辞書 ID と legacy 形式を拒否する。
 - 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
 - 進捗イベント／スロットリング、セッションの `close` 中 Busy 状態、複数項目にまたがるジョブの Quint モデルは未実装。進捗は `Job::written()` と `Job::phase()` の観測に限る。
 - 予算は宣言 `uncompressed_size` の合計による事前検査、デコーダーの宣言サイズ上限、`Job::record_written` の実出力受領量で運用している。設計 §9 が求める実読取量・実デコード量・一時領域消費の独立会計、時間制限、スキップ走査の計上は未実装。ZIP の直接範囲では別項目を先行デコードしないため出力・デコード量は一致するが、将来の順次／ソリッド形式では拡張が必要。

@@ -1153,3 +1153,217 @@ fn build_zip64_single_entry(name: &[u8], data: &[u8]) -> Vec<u8> {
     bytes.extend_from_slice(&0u16.to_le_bytes());
     bytes
 }
+
+#[test]
+fn supports_ar_deb_and_static_library_ar_containers() {
+    let mut ar = b"!<arch>\n".to_vec();
+    for (name, data) in [
+        ("hello.txt", b"hello ar".as_slice()),
+        ("second.bin", b"two".as_slice()),
+    ] {
+        ar.extend_from_slice(&ar_test_header(name, data.len()));
+        ar.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            ar.push(b'\n');
+        }
+    }
+    let probe = Archive::probe_bytes(&ar).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Ar);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_bytes(ar).unwrap();
+    let plan = archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert_eq!(
+        report.entries[0].outcome,
+        VerificationOutcome::NoIntegrityInformation
+    );
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hello ar");
+
+    let mut deb = b"!<arch>\n".to_vec();
+    for (name, data) in [
+        ("debian-binary", b"2.0\n".as_slice()),
+        ("control.tar.gz", b"control".as_slice()),
+        ("data.tar.gz", b"payload".as_slice()),
+    ] {
+        deb.extend_from_slice(&ar_test_header(name, data.len()));
+        deb.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            deb.push(b'\n');
+        }
+    }
+    let probe = Archive::probe_bytes(&deb).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Deb);
+    assert_eq!(probe.entry_count, 3);
+    let archive = Archive::open_bytes(deb).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries[2].name, "data.tar.gz");
+}
+
+fn ar_test_header(name: &str, len: usize) -> Vec<u8> {
+    let mut out = vec![b' '; 60];
+    let name_bytes = format!("{name}/").into_bytes();
+    out[..name_bytes.len()].copy_from_slice(&name_bytes);
+    out[16..28].copy_from_slice(format!("{:<12}", 1).as_bytes());
+    out[28..34].copy_from_slice(format!("{:<6}", 0).as_bytes());
+    out[34..40].copy_from_slice(format!("{:<6}", 0).as_bytes());
+    out[40..48].copy_from_slice(format!("{:<8o}", 0o100_644).as_bytes());
+    out[48..58].copy_from_slice(format!("{:<10}", len).as_bytes());
+    out[58..60].copy_from_slice(b"`\n");
+    out
+}
+
+#[test]
+fn supports_cpio_newc_and_crc_verification() {
+    for (magic, crc) in [("070701", false), ("070702", true)] {
+        let bytes = build_cpio_fixture(magic, crc);
+        let probe = Archive::probe_bytes(&bytes).unwrap();
+        assert_eq!(probe.format, ArchiveFormat::Cpio);
+        assert_eq!(probe.entry_count, 2);
+        let archive = Archive::open_bytes(bytes).unwrap();
+        let plan = archive
+            .plan(Selection::All, &PlanOptions::default())
+            .unwrap();
+        let report = archive.verify(&plan).unwrap();
+        if crc {
+            assert!(report.is_all_verified());
+        } else {
+            assert!(report
+                .entries
+                .iter()
+                .all(|entry| entry.outcome == VerificationOutcome::NoIntegrityInformation));
+        }
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(completed.workspace.files["hello.txt"], b"hello cpio");
+        assert!(!completed.workspace.files.contains_key("dir/"));
+    }
+}
+
+fn build_cpio_fixture(magic: &str, crc: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, mode, data) in [
+        ("hello.txt", 0o100_644u32, b"hello cpio".as_slice()),
+        ("dir/", 0o040_755, b"".as_slice()),
+    ] {
+        let name_bytes = name.as_bytes();
+        let check = if crc {
+            data.iter().map(|&byte| u32::from(byte)).sum::<u32>()
+        } else {
+            0
+        };
+        let mut header = String::from(magic);
+        for value in [
+            1u32,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            data.len() as u32,
+            0,
+            0,
+            0,
+            0,
+            (name_bytes.len() + 1) as u32,
+            check,
+        ] {
+            header.push_str(&format!("{value:08x}"));
+        }
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(name_bytes);
+        out.push(0);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    let trailer = "TRAILER!!!";
+    let mut header = String::from(magic);
+    for value in [
+        0u32,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        (trailer.len() + 1) as u32,
+        0,
+    ] {
+        header.push_str(&format!("{value:08x}"));
+    }
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(trailer.as_bytes());
+    out.push(0);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+fn lz4_stored_frame(data: &[u8]) -> Vec<u8> {
+    let mut out = 0x184D_2204u32.to_le_bytes().to_vec();
+    let mut header = vec![0x40 | 0x20 | 0x04, 0x40];
+    let checksum = (arcty_codecs::lz4::xxhash32(&header, 0) >> 8) as u8;
+    header.push(checksum);
+    out.extend_from_slice(&header);
+    if !data.is_empty() {
+        out.extend_from_slice(&((data.len() as u32) | 0x8000_0000).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&arcty_codecs::lz4::xxhash32(data, 0).to_le_bytes());
+    out
+}
+
+#[test]
+fn supports_lz4_single_file_and_tar_lz4_through_file_api() {
+    let temp = TestDir::new("lz4");
+    let single = temp.path().join("notes.txt.lz4");
+    fs::write(&single, lz4_stored_frame(b"hello lz4\n")).unwrap();
+    let probe = Archive::probe_file(&single).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Lz4);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_file(&single).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    assert!(archive.verify(&plan).unwrap().is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["notes.txt"], b"hello lz4\n");
+
+    let tar = build_tar(&[("dir/a.txt", b"alpha"), ("b.txt", b"beta")]);
+    let composite = temp.path().join("sample.tar.lz4");
+    fs::write(&composite, lz4_stored_frame(&tar)).unwrap();
+    let probe = Archive::probe_file(&composite).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::TarLz4);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_file(&composite).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["dir/a.txt"], b"alpha");
+    assert_eq!(completed.workspace.files["b.txt"], b"beta");
+}

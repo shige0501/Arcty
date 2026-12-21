@@ -32,6 +32,11 @@ pub enum ArchiveFormat {
     SevenZ,
     Rar,
     Rar4,
+    Ar,
+    Deb,
+    Cpio,
+    Lz4,
+    TarLz4,
 }
 
 impl std::fmt::Display for ArchiveFormat {
@@ -47,6 +52,11 @@ impl std::fmt::Display for ArchiveFormat {
             Self::SevenZ => "7z",
             Self::Rar => "rar5",
             Self::Rar4 => "rar4",
+            Self::Ar => "ar",
+            Self::Deb => "deb",
+            Self::Cpio => "cpio",
+            Self::Lz4 => "lz4",
+            Self::TarLz4 => "tar.lz4",
         })
     }
 }

@@ -812,3 +812,194 @@ fn crc32(bytes: &[u8]) -> u32 {
     }
     !state
 }
+
+#[test]
+fn supports_niche_ar_deb_cpio_and_lz4_through_the_cli() {
+    let temp = TestDir::new("niche");
+    let ar_path = temp.path().join("sample.ar");
+    fs::write(&ar_path, build_cli_ar(&[("hello.txt", b"hello ar")])).unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&ar_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: ar"));
+    let out = temp.path().join("ar-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&ar_path)
+        .arg("--output")
+        .arg(&out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("hello.txt")).unwrap(), b"hello ar");
+
+    let deb_path = temp.path().join("sample.deb");
+    fs::write(
+        &deb_path,
+        build_cli_ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar.gz", b"control"),
+            ("data.tar.gz", b"payload"),
+        ]),
+    )
+    .unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&deb_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: deb"));
+    assert!(stdout(&probe).contains("entries: 3"));
+
+    let cpio_path = temp.path().join("sample.cpio");
+    fs::write(&cpio_path, build_cli_cpio()).unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&cpio_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: cpio"));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&cpio_path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("[no integrity info]"));
+
+    let lz4_path = temp.path().join("notes.txt.lz4");
+    fs::write(&lz4_path, build_cli_lz4_stored(b"hello lz4\n")).unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&lz4_path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: lz4"));
+    let lz4_out = temp.path().join("lz4-out");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg(&lz4_path)
+        .arg("--output")
+        .arg(&lz4_out)
+        .arg("--work-dir")
+        .arg(temp.path().join("work"))
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(lz4_out.join("notes.txt")).unwrap(), b"hello lz4\n");
+
+    let tar_lz4 = temp.path().join("sample.tar.lz4");
+    let tar = build_tar(&[("dir/a.txt", b"alpha"), ("b.txt", b"beta")]);
+    fs::write(&tar_lz4, build_cli_lz4_stored(&tar)).unwrap();
+    let probe = Command::new(binary())
+        .arg("probe")
+        .arg(&tar_lz4)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", stderr(&probe));
+    assert!(stdout(&probe).contains("format: tar.lz4"));
+    assert!(stdout(&probe).contains("entries: 2"));
+}
+
+fn build_cli_ar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    for (name, data) in entries {
+        let mut header = vec![b' '; 60];
+        let name_bytes = format!("{name}/").into_bytes();
+        header[..name_bytes.len()].copy_from_slice(&name_bytes);
+        header[16..28].copy_from_slice(format!("{:<12}", 1).as_bytes());
+        header[28..34].copy_from_slice(format!("{:<6}", 0).as_bytes());
+        header[34..40].copy_from_slice(format!("{:<6}", 0).as_bytes());
+        header[40..48].copy_from_slice(format!("{:<8o}", 0o100_644).as_bytes());
+        header[48..58].copy_from_slice(format!("{:<10}", data.len()).as_bytes());
+        header[58..60].copy_from_slice(b"`\n");
+        out.extend_from_slice(&header);
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+fn build_cli_cpio() -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, mode, data) in [
+        ("hello.txt", 0o100_644u32, b"hello cpio".as_slice()),
+        ("dir/", 0o040_755, b"".as_slice()),
+    ] {
+        let mut header = String::from("070701");
+        for value in [
+            1u32,
+            mode,
+            0,
+            0,
+            1,
+            0,
+            data.len() as u32,
+            0,
+            0,
+            0,
+            0,
+            (name.len() + 1) as u32,
+            0,
+        ] {
+            header.push_str(&format!("{value:08x}"));
+        }
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    let trailer = "TRAILER!!!";
+    let mut header = String::from("070701");
+    for value in [
+        0u32,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        (trailer.len() + 1) as u32,
+        0,
+    ] {
+        header.push_str(&format!("{value:08x}"));
+    }
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(trailer.as_bytes());
+    out.push(0);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+fn build_cli_lz4_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = 0x184D_2204u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&[0x60, 0x40, 0x82]);
+    if !data.is_empty() {
+        out.extend_from_slice(&((data.len() as u32) | 0x8000_0000).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}

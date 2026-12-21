@@ -45,6 +45,10 @@ FORMATS:
   .rar .partNN.rar   RAR5 plaintext headers and Store entries only; compressed,
                      encrypted, solid or split extraction is refused explicitly
   .rar (RAR4)        identified and refused explicitly
+  .ar .deb .a        Unix ar members (GNU/BSD long names, Debian container)
+  .cpio .newc        SVR4 newc/crc CPIO and initramfs images (old CPIO refused)
+  .lz4 .tar.lz4      LZ4 frames (stored/compressed blocks, checksums); .tar.lz4
+                     is decoded as TAR inside LZ4
 
 EXIT STATUS:
   0  success (all selected entries verified/exported)

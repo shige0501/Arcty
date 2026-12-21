@@ -1,0 +1,105 @@
+use arcty_codecs::lz4::{decompress_lz4, xxhash32, Lz4Error};
+
+fn frame_header(flags: u8, content_size: Option<u64>) -> Vec<u8> {
+    let mut header = vec![0x40 | flags, 0x40];
+    if let Some(size) = content_size {
+        header.extend_from_slice(&size.to_le_bytes());
+    }
+    let checksum = (xxhash32(&header, 0) >> 8) as u8;
+    header.push(checksum);
+    header
+}
+
+fn stored_frame(
+    data: &[u8],
+    block_checksum: bool,
+    content_checksum: bool,
+    content_size: bool,
+) -> Vec<u8> {
+    let mut flags = 0x20;
+    if block_checksum {
+        flags |= 0x10;
+    }
+    if content_checksum {
+        flags |= 0x04;
+    }
+    if content_size {
+        flags |= 0x08;
+    }
+    let mut out = 0x184D_2204u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&frame_header(
+        flags,
+        content_size.then_some(data.len() as u64),
+    ));
+    if !data.is_empty() {
+        out.extend_from_slice(&((data.len() as u32) | 0x8000_0000).to_le_bytes());
+        out.extend_from_slice(data);
+        if block_checksum {
+            out.extend_from_slice(&xxhash32(data, 0).to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    if content_checksum {
+        out.extend_from_slice(&xxhash32(data, 0).to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn decodes_stored_frames_with_all_optional_checks() {
+    let frame = stored_frame(b"hello lz4", true, true, true);
+    assert_eq!(decompress_lz4(&frame, 1024).unwrap(), b"hello lz4");
+    let empty = stored_frame(b"", true, true, true);
+    assert!(decompress_lz4(&empty, 0).unwrap().is_empty());
+}
+
+#[test]
+fn decodes_compressed_block_and_concatenated_skippable_frames() {
+    let mut frame = 0x184D_2204u32.to_le_bytes().to_vec();
+    frame.extend_from_slice(&frame_header(0x20, None));
+    let block = [0x5Bu8, b'h', b'e', b'l', b'l', b'o', 0x05, 0x00];
+    frame.extend_from_slice(&(block.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&block);
+    frame.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(
+        decompress_lz4(&frame, 1024).unwrap(),
+        b"hellohellohellohello"
+    );
+
+    let mut combined = 0x184D_2A50u32.to_le_bytes().to_vec();
+    combined.extend_from_slice(&4u32.to_le_bytes());
+    combined.extend_from_slice(b"skip");
+    combined.extend_from_slice(&stored_frame(b"one", false, false, false));
+    combined.extend_from_slice(&stored_frame(b"two", false, false, false));
+    assert_eq!(decompress_lz4(&combined, 1024).unwrap(), b"onetwo");
+}
+
+#[test]
+fn rejects_checksum_output_limit_dictionary_and_truncation() {
+    let mut bad = stored_frame(b"hello", true, true, false);
+    let last = bad.len() - 4;
+    bad[last] ^= 0xFF;
+    assert!(matches!(
+        decompress_lz4(&bad, 1024),
+        Err(Lz4Error::ChecksumMismatch {
+            kind: "content",
+            ..
+        })
+    ));
+    let frame = stored_frame(b"hello", false, false, false);
+    assert!(matches!(
+        decompress_lz4(&frame, 4),
+        Err(Lz4Error::OutputLimitExceeded { limit: 4, .. })
+    ));
+    let mut dict = stored_frame(b"hello", false, false, false);
+    dict[4] |= 0x01;
+    dict[6] = (xxhash32(&dict[4..6], 0) >> 8) as u8;
+    assert!(matches!(
+        decompress_lz4(&dict, 1024),
+        Err(Lz4Error::UnsupportedDictionary)
+    ));
+    assert!(matches!(
+        decompress_lz4(&frame[..frame.len() - 2], 1024),
+        Err(Lz4Error::Truncated)
+    ));
+}

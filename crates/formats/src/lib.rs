@@ -7,6 +7,8 @@
 //! checked byte ranges, exposes raw names and encoding metadata, and never
 //! touches the file system or chooses output paths.
 
+pub mod ar;
+pub mod cpio;
 pub mod error;
 pub mod input;
 pub mod lha;
@@ -17,6 +19,8 @@ pub mod sevenz;
 pub mod tar;
 pub mod zip;
 
+pub use ar::{ArArchive, ArEntry, ArLimits};
+pub use cpio::{CpioArchive, CpioEntry, CpioFormat, CpioLimits};
 pub use error::{FormatError, FormatErrorKind};
 pub use input::{ArchiveInput, BytesInput, InputError};
 pub use lha::{

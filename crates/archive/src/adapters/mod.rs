@@ -10,8 +10,11 @@ use crate::archive::ArchiveFormat;
 use crate::error::{ArchiveError, ErrorStage};
 use crate::normalized::NormalizedArchive;
 
+mod ar;
+mod cpio;
 mod gzip;
 mod lha;
+mod lz4;
 mod rar;
 mod sevenz;
 mod tar;
@@ -90,6 +93,15 @@ pub(crate) fn normalize_bytes(
     }
     if lha::looks_like_lha(bytes) || path_hint.is_some_and(lha::is_lha_name) {
         return lha::normalize_lha(bytes, limits, stage);
+    }
+    if ar::looks_like_ar(bytes) || path_hint.is_some_and(ar::is_ar_name) {
+        return ar::normalize_ar(bytes, limits, stage);
+    }
+    if cpio::looks_like_cpio(bytes) || path_hint.is_some_and(cpio::is_cpio_name) {
+        return cpio::normalize_cpio(bytes, limits, stage);
+    }
+    if lz4::looks_like_lz4(bytes) || path_hint.is_some_and(lz4::is_lz4_name) {
+        return lz4::normalize_lz4(bytes, path_hint, limits, stage);
     }
     match tar::normalize_tar(bytes, limits, stage) {
         Ok(normalized) => Ok((ArchiveFormat::Tar, normalized)),

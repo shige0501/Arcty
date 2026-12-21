@@ -76,22 +76,26 @@ jobs:
           quint typecheck spec/quint/job_control_bad.qnt
           quint typecheck spec/quint/ranges.qnt
           quint typecheck spec/quint/batch.qnt
+          quint typecheck spec/quint/batch_multiprocess.qnt
           quint test spec/quint/job.qnt --backend=typescript --seed=42
           quint test spec/quint/ranges.qnt --backend=typescript --seed=42
           quint test spec/quint/job_control_bad.qnt --backend=typescript --seed=42
           quint test spec/quint/batch.qnt --backend=typescript --seed=42
+          quint test spec/quint/batch_multiprocess.qnt --backend=typescript --seed=42
       - name: Quint seeded simulations
         run: |
           quint run spec/quint/job.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
           quint run spec/quint/job_phases.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
           quint run spec/quint/ranges.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
           quint run spec/quint/batch.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
+          quint run spec/quint/batch_multiprocess.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
       - name: Quint exhaustive verification with Apalache
         run: |
           quint verify spec/quint/job.qnt --invariant=safe --max-steps=8 --verbosity=1
           quint verify spec/quint/job_phases.qnt --invariant=safe --max-steps=8 --verbosity=1
           quint verify spec/quint/ranges.qnt --invariant=safe --max-steps=8 --verbosity=1
           quint verify spec/quint/batch.qnt --invariant=safe --max-steps=8 --verbosity=1
+          quint verify spec/quint/batch_multiprocess.qnt --invariant=safe --max-steps=8 --verbosity=1
           for observation in reachesDone reachesCancelled reachesFailed reachesAccepted reachesTooLate; do
             quint verify spec/quint/job.qnt --max-steps=8 --observation "$observation" --verbosity=1 | grep -q "\\[observed\\]"
           done

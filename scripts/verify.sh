@@ -40,12 +40,14 @@ if command -v quint >/dev/null 2>&1; then
     quint typecheck spec/quint/job_control_bad.qnt
     quint typecheck spec/quint/ranges.qnt
     quint typecheck spec/quint/batch.qnt
+    quint typecheck spec/quint/batch_multiprocess.qnt
 
     step "Quint deterministic tests (safe job, ranges, intentional bad control)"
     quint test spec/quint/job.qnt --backend=typescript --seed=42
     quint test spec/quint/ranges.qnt --backend=typescript --seed=42
     quint test spec/quint/job_control_bad.qnt --backend=typescript --seed=42
     quint test spec/quint/batch.qnt --backend=typescript --seed=42
+    quint test spec/quint/batch_multiprocess.qnt --backend=typescript --seed=42
 
     step "Quint seeded simulations (seed 42, 1000 traces, up to 8 steps)"
     quint run spec/quint/job.qnt --backend=typescript --seed=42 \
@@ -56,12 +58,15 @@ if command -v quint >/dev/null 2>&1; then
         --max-samples=1000 --max-steps=8 --invariant=safe
     quint run spec/quint/batch.qnt --backend=typescript --seed=42 \
         --max-samples=1000 --max-steps=8 --invariant=safe
+    quint run spec/quint/batch_multiprocess.qnt --backend=typescript --seed=42 \
+        --max-samples=1000 --max-steps=8 --invariant=safe
 
     step "Quint exhaustive verification with Apalache (all executions up to 8 steps)"
     quint verify spec/quint/job.qnt --invariant=safe --max-steps=8 --verbosity=1
     quint verify spec/quint/job_phases.qnt --invariant=safe --max-steps=8 --verbosity=1
     quint verify spec/quint/ranges.qnt --invariant=safe --max-steps=8 --verbosity=1
     quint verify spec/quint/batch.qnt --invariant=safe --max-steps=8 --verbosity=1
+    quint verify spec/quint/batch_multiprocess.qnt --invariant=safe --max-steps=8 --verbosity=1
 
     step "Quint exhaustive reachability observations (Q01)"
     for observation in reachesDone reachesCancelled reachesFailed reachesAccepted reachesTooLate; do

@@ -705,6 +705,19 @@ fn rar5_compressed_encrypted_and_rar4_cases_fail_explicitly() {
         .extract_into(&plan, MemoryWorkspace::new(), &control)
         .unwrap();
     assert_eq!(completed.workspace.files["hello.txt"], b"hello rar5\n");
+
+    let mut corrupt_data = rar_fixture("rar4_store.rar");
+    corrupt_data[63] ^= 0x01;
+    let archive = Archive::open_bytes(corrupt_data).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(!report.is_all_verified());
+
+    let mut corrupt_header = rar_fixture("rar4_store.rar");
+    corrupt_header[0] ^= 0x01;
+    assert!(Archive::open_bytes(corrupt_header).is_err());
 }
 
 fn sevenz_fixture(name: &str) -> Vec<u8> {

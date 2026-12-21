@@ -1585,3 +1585,43 @@ fn build_gzip_compat(data: &[u8]) -> Vec<u8> {
     gz.extend_from_slice(&(data.len() as u32).to_le_bytes());
     gz
 }
+
+#[test]
+fn detects_cpio_inside_xz_bzip2_lz4_and_lzma() {
+    let xz = decode_hex("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 02 00 21 01 16 00 00 00 74 2f e5 a3 e0 00 f7 00 3e 5d 00 18 0d dd 04 63 9c 72 1b 76 a1 c0 28 f1 75 2e ab ee c0 18 46 76 fc b3 87 37 6c ec 2c 61 8d e9 95 06 41 d8 c5 a1 b4 0f 96 3b 54 97 81 6b 35 87 19 76 e4 87 ae 3d 12 f2 fb a0 55 7a 55 44 00 00 00 00 e7 a8 3e dd d9 07 35 93 00 01 5a f8 01 00 00 00 b5 83 b8 ae b1 c4 67 fb 02 00 00 00 00 04 59 5a");
+    let bz2 = decode_hex("42 5a 68 39 31 41 59 26 53 59 69 ee cb cc 00 00 20 ff 80 4c 18 08 08 28 01 6c c0 22 24 14 00 32 64 84 40 20 00 54 44 99 32 33 41 34 c4 6d 00 34 d2 8f 50 34 d0 3d 46 86 8d 16 90 2b c2 84 0f 0a 30 92 d0 a2 04 cd 27 35 72 e5 86 e0 91 11 95 43 55 db 87 61 e0 03 a7 97 e4 56 a9 47 dc 72 27 c6 43 5a ce c5 dc 91 4e 14 24 1a 7b b2 f3 00");
+    for (bytes, format) in [(xz, ArchiveFormat::XzCpio), (bz2, ArchiveFormat::Bz2Cpio)] {
+        let probe = Archive::probe_bytes(&bytes).unwrap();
+        assert_eq!(probe.format, format);
+        assert_eq!(probe.entry_count, 1);
+        let archive = Archive::open_bytes(bytes).unwrap();
+        let plan = archive
+            .plan(Selection::All, &PlanOptions::default())
+            .unwrap();
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(completed.workspace.files["hello.txt"], b"hi\n");
+    }
+    let lz4 = lz4_stored_frame(&build_cpio_fixture("070701", false));
+    let probe = Archive::probe_bytes(&lz4).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Lz4Cpio);
+    assert_eq!(probe.entry_count, 2);
+    let archive = Archive::open_bytes(lz4).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hello cpio");
+
+    let temp = TestDir::new("lzma-cpio");
+    let path = temp.path().join("initramfs.cpio.lzma");
+    fs::write(&path, decode_hex("5d 00 00 80 00 ff ff ff ff ff ff ff ff 00 18 0d dd 04 63 9c 72 1b 76 a1 c0 28 f1 75 2e ab ee c0 18 46 76 fc b3 87 37 6c ec 2c 61 8d e9 95 06 41 d8 c5 a1 b4 0f 96 3b 54 97 81 6b 35 87 19 76 e4 87 ae 3d 12 f2 fb a0 55 88 d8 ba 18 ff f9 07 20 00")).unwrap();
+    let probe = Archive::probe_file(&path).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::LzmaCpio);
+    assert_eq!(probe.entry_count, 1);
+}

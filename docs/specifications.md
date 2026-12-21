@@ -62,7 +62,7 @@
 | F10 | XZ は単一ストリームのヘッダー/footer/index/ブロックヘッダーを CRC32 で検証し、LZMA2 および Delta+LZMA2 のブロックを復号して None/CRC32/CRC64/SHA-256 チェックを照合する。`.xz` は単一ファイル、`.tar.xz` はスプールから TAR を遅延索引化する | liblzma 生成 CRC64/CRC32/None ベクター、破損 CRC、切り詰め、出力上限、`.tar.xz` 抽出 | BCJ/x86/ARM 等のフィルター、legacy `.lzma`、複数ストリーム（連結 XZ は対応） |
 | F11 | bzip2 はストリームヘッダー、Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック CRC と結合 CRC を検証する。`.bz2` は単一ファイル、`.tar.bz2` / `.tbz2` はスプールから遅延 TAR 索引化 | libbz2 生成ベクター（通常・空）、CRC 破損、切り詰め、出力上限、`.tar.bz2` 抽出 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
 | F12 | legacy `.lzma` は 5 バイト LZMA プロパティと 8 バイト unpacked size を読み、既知サイズは厳密一致、未知サイズ（全 FF）は LZMA1 EOS マーカーまで出力上限付きで復号する。拡張子で選択し、単一ファイル／TAR をスプール遅延参照 | liblzma `FORMAT_ALONE` 参照ベクター、出力上限、facade 抽出 | `.xz` との内容自動判別、暗号化、既知サイズ特殊形 |
-| F13 | `.cpio.gz` initramfs は GZIP スプール先頭の CPIO `newc`/`crc` マジックを検出し、CPIO 項目として遅延索引化する（再帰的なファイル展開はしない） | GZIP 圧縮 newc CPIO の probe/抽出 | gzip 以外の圧縮 initramfs、旧 CPIO、CPIO 内のネスト展開 |
+| F13 | `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` initramfs は各スプール先頭の CPIO `newc`/`crc` マジックを検出し、CPIO 項目として遅延索引化する（再帰的なファイル展開はしない） | 各圧縮形式の CPIO probe/抽出、GZIP・XZ・bzip2・LZ4・LZMA の参照ベクター | 旧 CPIO、CPIO 内のネスト展開、未対応圧縮との組み合わせ |
 
 ## CLI バッチ入力モデル
 

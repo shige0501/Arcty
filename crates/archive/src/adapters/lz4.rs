@@ -125,6 +125,21 @@ pub(crate) fn open_lz4_spooled(
         }
     };
     let spool_len = spool_input.len();
+    if spool_len >= 6 {
+        let mut magic = [0u8; 6];
+        spool_input
+            .read_exact_at(0, &mut magic)
+            .map_err(|error| format_data(stage, format!("could not read spool: {error}")))?;
+        if &magic == b"070701" || &magic == b"070702" {
+            let archive = super::cpio::open_cpio_spooled(
+                spool_input.clone(),
+                ArchiveFormat::Lz4Cpio,
+                limits,
+                stage,
+            )?;
+            return Ok(archive);
+        }
+    }
     let is_tar_name = path_hint.is_some_and(is_tar_lz4_name);
     let looks_tar = if spool_len >= 512 {
         let mut block = [0u8; 512];

@@ -44,6 +44,10 @@ pub enum ArchiveFormat {
     Lzma,
     TarLzma,
     GzipCpio,
+    XzCpio,
+    Bz2Cpio,
+    Lz4Cpio,
+    LzmaCpio,
 }
 
 impl std::fmt::Display for ArchiveFormat {
@@ -71,6 +75,10 @@ impl std::fmt::Display for ArchiveFormat {
             Self::Lzma => "lzma",
             Self::TarLzma => "tar.lzma",
             Self::GzipCpio => "cpio.gz",
+            Self::XzCpio => "cpio.xz",
+            Self::Bz2Cpio => "cpio.bz2",
+            Self::Lz4Cpio => "cpio.lz4",
+            Self::LzmaCpio => "cpio.lzma",
         })
     }
 }
@@ -567,6 +575,14 @@ fn probe_input(
                 warnings: archive.warnings,
             });
         }
+    }
+    if adapters::lz4::looks_like_lz4(&prefix) {
+        let archive = adapters::lz4::open_lz4_spooled(input, path_hint, limits, stage)?;
+        return Ok(ProbeReport {
+            format: archive.format,
+            entry_count: archive.index.len(),
+            warnings: archive.warnings,
+        });
     }
     if adapters::bzip2::looks_like_bzip2(&prefix) {
         let archive = adapters::bzip2::open_bzip2_spooled(input, path_hint, limits, stage)?;

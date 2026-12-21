@@ -1,7 +1,6 @@
 //! CPIO `newc` / `crc` adapter for `.cpio`, `.newc` and initramfs images.
 
 use std::path::Path;
-#[cfg(feature = "deflate")]
 use std::sync::Arc;
 
 use arcty_codecs::crc32::crc32;
@@ -13,7 +12,6 @@ use arcty_formats::{
 use super::{format_data, name_encoding, SliceInput};
 use crate::archive::ArchiveFormat;
 use crate::error::{ArchiveError, ErrorStage};
-#[cfg(feature = "deflate")]
 use crate::normalized::NormalizedParts;
 use crate::normalized::{NormalizedArchive, NormalizedEntry};
 
@@ -133,7 +131,6 @@ pub(crate) fn open_cpio(
 
 /// Index CPIO directly from a decoded spool/input. Used by `.cpio.gz`
 /// composite detection: the GZIP spool is the CPIO byte stream.
-#[cfg(feature = "deflate")]
 pub(crate) fn open_cpio_spooled(
     input: Arc<dyn ArchiveInput>,
     format: ArchiveFormat,

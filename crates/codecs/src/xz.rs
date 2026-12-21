@@ -445,13 +445,23 @@ pub fn ia64_bcj_decode(data: &mut [u8], now_pos: u32) {
 }
 
 pub fn x86_bcj_decode(data: &mut [u8], now_pos: u32) {
+    let mut prev_mask = 0u32;
+    let mut prev_pos = 0usize;
+    let _ = x86_bcj_process(data, 0, now_pos, &mut prev_mask, &mut prev_pos);
+}
+
+fn x86_bcj_process(
+    data: &mut [u8],
+    base_offset: usize,
+    now_pos: u32,
+    prev_mask: &mut u32,
+    prev_pos: &mut usize,
+) -> usize {
     if data.len() <= 4 {
-        return;
+        return 0;
     }
     let size = data.len() - 4;
     let now_pos = now_pos.wrapping_add(5);
-    let mut prev_mask: u32 = 0;
-    let mut prev_pos: usize = 0;
     let mut index: usize = 0;
     let test_msbyte = |byte: u8| byte.wrapping_add(1) & 0xFE == 0;
     while index < size {
@@ -461,26 +471,27 @@ pub fn x86_bcj_decode(data: &mut [u8], now_pos: u32) {
         if index >= size {
             break;
         }
-        let distance = index - prev_pos;
-        prev_mask = if distance > 3 {
+        let global_index = base_offset + index;
+        let distance = global_index.saturating_sub(*prev_pos);
+        *prev_mask = if distance > 3 {
             0
         } else {
-            prev_mask >> distance
+            *prev_mask >> distance
         };
-        prev_pos = index;
-        let protected = if prev_mask == 0 {
+        *prev_pos = global_index;
+        let protected = if *prev_mask == 0 {
             true
         } else {
-            prev_mask <= 4
-                && prev_mask != 3
-                && !test_msbyte(data[index + 1 + (prev_mask >> 1) as usize])
+            *prev_mask <= 4
+                && *prev_mask != 3
+                && !test_msbyte(data[index + 1 + (*prev_mask >> 1) as usize])
         };
         if test_msbyte(data[index + 4]) && protected {
             let src = u32::from_le_bytes(data[index + 1..index + 5].try_into().unwrap());
             let pc = now_pos.wrapping_add(index as u32);
             let mut dest = src.wrapping_add(0u32.wrapping_sub(pc));
-            if prev_mask != 0 {
-                let shift = (prev_mask & 6) << 2;
+            if *prev_mask != 0 {
+                let shift = (*prev_mask & 6) << 2;
                 if test_msbyte((dest >> shift) as u8) {
                     dest ^= (0x100u32 << shift).wrapping_sub(1);
                     dest = dest.wrapping_add(0u32.wrapping_sub(pc));
@@ -491,10 +502,11 @@ pub fn x86_bcj_decode(data: &mut [u8], now_pos: u32) {
             data[index + 1..index + 5].copy_from_slice(&dest.to_le_bytes());
             index += 4;
         } else {
-            prev_mask |= 1 << 3;
+            *prev_mask |= 1 << 3;
         }
         index += 1;
     }
+    index
 }
 
 pub fn powerpc_bcj_decode(data: &mut [u8], now_pos: u32) {
@@ -668,12 +680,56 @@ impl StreamingRiscV {
     }
 }
 
+/// Streaming state for the x86 CALL/JUMP converter, which needs five bytes
+/// of lookahead and carries marker-mask state between chunks.
+struct StreamingX86 {
+    carry: Vec<u8>,
+    base_offset: u32,
+    prev_mask: u32,
+    prev_pos: usize,
+}
+
+impl StreamingX86 {
+    fn new(now_pos: u32) -> Self {
+        Self {
+            carry: Vec::new(),
+            base_offset: now_pos,
+            prev_mask: 0,
+            prev_pos: now_pos as usize,
+        }
+    }
+
+    fn process(&mut self, chunk: &[u8]) -> Vec<u8> {
+        let mut buffer = std::mem::take(&mut self.carry);
+        buffer.extend_from_slice(chunk);
+        let consumed = x86_bcj_process(
+            &mut buffer,
+            self.base_offset as usize,
+            self.base_offset,
+            &mut self.prev_mask,
+            &mut self.prev_pos,
+        );
+        if consumed == 0 {
+            self.carry = buffer;
+            return Vec::new();
+        }
+        self.base_offset = self.base_offset.wrapping_add(consumed as u32);
+        self.carry = buffer[consumed..].to_vec();
+        buffer[..consumed].to_vec()
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.carry)
+    }
+}
+
 enum StreamFilter {
     None,
     Delta(usize),
     Words(StreamingWordFilter),
     ArmThumb(StreamingArmThumb),
     RiscV(StreamingRiscV),
+    X86(StreamingX86),
 }
 
 fn check_size(check_type: u8) -> Result<usize, XzError> {
@@ -1042,11 +1098,10 @@ fn decompress_xz_single_to_sink(
     if block_start != index_start {
         return Err(XzError::InvalidData("blocks do not end at the index"));
     }
-    // Single-block streams with only LZMA2, LZMA2+Delta, LZMA2+ARMThumb,
-    // LZMA2+RISC-V, or LZMA2 plus one fixed-width branch converter can forward
-    // decoded chunks directly to the caller's sink while updating the
-    // integrity check incrementally. x86 and multi-filter chains keep the
-    // bounded vector path.
+    // Single-block streams with only LZMA2, LZMA2+Delta, or LZMA2 plus one
+    // branch converter can forward decoded chunks directly to the caller's
+    // sink while updating the integrity check incrementally. Multi-filter
+    // chains keep the bounded vector path.
     let stream_filter = if jobs.len() == 1
         && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A)
     {
@@ -1072,6 +1127,14 @@ fn decompress_xz_single_to_sink(
                     0
                 };
                 Some(StreamFilter::RiscV(StreamingRiscV::new(now_pos)))
+            }
+            [(FILTER_X86, props), (FILTER_LZMA2, _)] if props.is_empty() || props.len() == 4 => {
+                let now_pos = if props.len() == 4 {
+                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                } else {
+                    0
+                };
+                Some(StreamFilter::X86(StreamingX86::new(now_pos)))
             }
             [(id, props), (FILTER_LZMA2, _)] => {
                 let kind = match *id {
@@ -1101,13 +1164,15 @@ fn decompress_xz_single_to_sink(
     };
     if let Some(filter) = stream_filter {
         let job = &jobs[0];
-        let (delta_distance, mut word_filter, mut thumb_filter, mut riscv_filter) = match filter {
-            StreamFilter::None => (None, None, None, None),
-            StreamFilter::Delta(distance) => (Some(distance), None, None, None),
-            StreamFilter::Words(filter) => (None, Some(filter), None, None),
-            StreamFilter::ArmThumb(filter) => (None, None, Some(filter), None),
-            StreamFilter::RiscV(filter) => (None, None, None, Some(filter)),
-        };
+        let (delta_distance, mut word_filter, mut thumb_filter, mut riscv_filter, mut x86_filter) =
+            match filter {
+                StreamFilter::None => (None, None, None, None, None),
+                StreamFilter::Delta(distance) => (Some(distance), None, None, None, None),
+                StreamFilter::Words(filter) => (None, Some(filter), None, None, None),
+                StreamFilter::ArmThumb(filter) => (None, None, Some(filter), None, None),
+                StreamFilter::RiscV(filter) => (None, None, None, Some(filter), None),
+                StreamFilter::X86(filter) => (None, None, None, None, Some(filter)),
+            };
         let mut delta_history = delta_distance.map(|distance| vec![0u8; distance]);
         let mut delta_position = 0usize;
         let limits = LzmaLimits {
@@ -1161,6 +1226,9 @@ fn decompress_xz_single_to_sink(
             } else if let Some(riscv_filter) = riscv_filter.as_mut() {
                 filtered_storage = riscv_filter.process(chunk);
                 &filtered_storage
+            } else if let Some(x86_filter) = x86_filter.as_mut() {
+                filtered_storage = x86_filter.process(chunk);
+                &filtered_storage
             } else {
                 chunk
             };
@@ -1190,6 +1258,8 @@ fn decompress_xz_single_to_sink(
             thumb_filter.finish()
         } else if let Some(riscv_filter) = riscv_filter.as_mut() {
             riscv_filter.finish()
+        } else if let Some(x86_filter) = x86_filter.as_mut() {
+            x86_filter.finish()
         } else {
             Vec::new()
         };

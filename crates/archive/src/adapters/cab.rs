@@ -201,6 +201,12 @@ pub(crate) fn open_cab_spooled(
             as usize;
         let uoff = u32_at(&bytes, pos + 4).unwrap() as usize;
         let folder_index = u16_at(&bytes, pos + 8).unwrap() as usize;
+        let attribs = u16_at(&bytes, pos + 14).unwrap();
+        let kind = if attribs & 0x0010 != 0 {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        };
         pos += 16;
         let name_start = pos;
         let name_end = bytes[name_start..]
@@ -239,7 +245,7 @@ pub(crate) fn open_cab_spooled(
             local_header_offset: 0,
             data_range,
             descriptor_kind: DescriptorKind::None,
-            kind: EntryKind::File,
+            kind,
             external_attributes: 0,
             version_made_by: 0,
             decoded: false,

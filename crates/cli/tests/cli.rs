@@ -1353,6 +1353,26 @@ fn extract_and_probe_zstd_with_dictionary_option() {
         fs::read(zip_out.join("a.txt")).unwrap(),
         b"dictionary payload from zstd with dictionary\n".repeat(20)
     );
+    let sevenz = temp.path().join("zstd_dict.7z");
+    fs::copy(base.join("../sevenz/zstd_dict.7z"), &sevenz).unwrap();
+    let sevenz_out = temp.path().join("sevenz-out");
+    let sevenz_extract = Command::new(binary())
+        .args(["extract", "--zstd-dict"])
+        .arg(&dict)
+        .arg("-o")
+        .arg(&sevenz_out)
+        .arg(&sevenz)
+        .output()
+        .unwrap();
+    assert!(
+        sevenz_extract.status.success(),
+        "{}",
+        stderr(&sevenz_extract)
+    );
+    assert_eq!(
+        fs::read(sevenz_out.join("a.bin")).unwrap(),
+        b"dictionary payload from zstd with dictionary\n".repeat(20)
+    );
 }
 
 #[test]

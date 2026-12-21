@@ -7,10 +7,10 @@ use std::sync::Arc;
 use arcty_codecs::crc32::crc32;
 use arcty_codecs::CodecError;
 use arcty_extract::{
-    extract_into, extract_into_with_progress, plan_extraction, verify, verify_with_progress,
-    CancelOutcome, CancelToken, CompletedExtraction, ExtractError, ExtractionControl,
-    IntegrityFailure, MemoryWorkspace, OutputError, OutputFile, PlanOptions, ProgressEvent,
-    SafeRelativePath, Selection, VerificationOutcome, Workspace,
+    extract_into, extract_into_with_progress, plan_extraction, verify, verify_parallel,
+    verify_with_progress, CancelOutcome, CancelToken, CompletedExtraction, ExtractError,
+    ExtractionControl, IntegrityFailure, MemoryWorkspace, OutputError, OutputFile, PlanOptions,
+    ProgressEvent, SafeRelativePath, Selection, VerificationOutcome, Workspace,
 };
 use arcty_formats::{ArchiveIndex, ArchiveInput, BytesInput, EntryId, IndexLimits, InputError};
 use common::{build_zip, Entry};
@@ -712,4 +712,45 @@ impl OutputFile for TrackingFile {
     fn finish(self: Box<Self>) -> Result<(), OutputError> {
         Ok(())
     }
+}
+
+#[test]
+fn parallel_verify_and_buffered_extract_match_sequential_results() {
+    let entries: Vec<Entry> = (0..8)
+        .map(|index| Entry::store(format!("f{index}.txt"), format!("payload-{index}")))
+        .collect();
+    let bytes = build_zip(&entries);
+    let (input, plan) = sample_plan(bytes, Selection::All);
+    let sequential = verify(&input, &plan, &CancelToken::new()).unwrap();
+    let parallel = verify_parallel(&input, &plan, &CancelToken::new(), 4).unwrap();
+    assert_eq!(sequential, parallel);
+
+    let control = ExtractionControl::for_plan(&plan);
+    let mut events = Vec::new();
+    let completed = arcty_extract::extract_into_with_progress_parallel(
+        &input,
+        &plan,
+        MemoryWorkspace::new(),
+        &control,
+        &mut |event| events.push(event),
+        4,
+        1024,
+    )
+    .unwrap();
+    for index in 0..8 {
+        assert_eq!(
+            completed.workspace.files[&format!("f{index}.txt")],
+            format!("payload-{index}").as_bytes()
+        );
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, ProgressEvent::EntryFinished { .. }))
+            .count(),
+        8
+    );
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, ProgressEvent::EntryProgress { .. })));
 }

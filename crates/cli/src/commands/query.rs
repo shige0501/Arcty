@@ -2,7 +2,9 @@
 
 use arcty_archive::{Archive, CancelToken, LegacyNameEncoding, VerificationOutcome};
 
-use super::{index_limits, install_cancel_handler, is_cancelled, plan_options, selection};
+use super::{
+    effective_jobs, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
+};
 use crate::args::Options;
 use crate::progress::ProgressDisplay;
 
@@ -98,9 +100,13 @@ pub(crate) fn verify(archive_path: &std::path::Path, options: &Options) -> u8 {
     let handler_token = token.clone();
     install_cancel_handler(move || handler_token.cancel());
     let mut progress = ProgressDisplay::new();
-    let report = match archive
-        .verify_with_cancel_and_progress(&plan, &token, &mut |event| progress.handle(&event))
-    {
+    let jobs = effective_jobs(options);
+    let result = if jobs > 1 {
+        archive.verify_parallel(&plan, &token, jobs)
+    } else {
+        archive.verify_with_cancel_and_progress(&plan, &token, &mut |event| progress.handle(&event))
+    };
+    let report = match result {
         Ok(report) => report,
         Err(error) => {
             eprintln!("verify failed: {error}");

@@ -17,7 +17,7 @@ mod lha;
 mod lz4;
 mod rar;
 mod sevenz;
-mod tar;
+pub(super) mod tar;
 
 pub(crate) fn looks_like_zip(prefix: &[u8]) -> bool {
     prefix.starts_with(b"PK\x03\x04") || prefix.starts_with(b"PK\x05\x06")

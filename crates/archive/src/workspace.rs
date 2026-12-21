@@ -1,5 +1,6 @@
 //! Private file-system workspace and completed-directory cleanup.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,10 @@ static NEXT_WORKSPACE: AtomicU64 = AtomicU64::new(0);
 /// component at a time, and existing symlinks are rejected rather than followed.
 pub struct FsWorkspace {
     root: PathBuf,
+    /// Directories already created or validated under `root`. The workspace is
+    /// private and never exposes mutable directory handles, so repeated files
+    /// in one directory can skip redundant `create_dir`/`symlink_metadata`.
+    known_dirs: HashSet<PathBuf>,
 }
 
 impl std::fmt::Debug for FsWorkspace {
@@ -41,7 +46,12 @@ impl FsWorkspace {
             let name = format!("arcty-{}-{nanos}-{sequence}", std::process::id());
             let root = base.join(name);
             match create_private_directory(&root) {
-                Ok(()) => return Ok(Self { root }),
+                Ok(()) => {
+                    return Ok(Self {
+                        root,
+                        known_dirs: HashSet::new(),
+                    })
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
@@ -64,11 +74,14 @@ impl FsWorkspace {
         full
     }
 
-    fn create_parents(&self, path: &SafeRelativePath) -> std::io::Result<()> {
+    fn create_parents(&mut self, path: &SafeRelativePath) -> std::io::Result<()> {
         let components = path.components();
         let mut current = self.root.clone();
         for component in &components[..components.len() - 1] {
             current.push(component);
+            if self.known_dirs.contains(&current) {
+                continue;
+            }
             match fs::create_dir(&current) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -82,6 +95,7 @@ impl FsWorkspace {
                 }
                 Err(error) => return Err(error),
             }
+            self.known_dirs.insert(current.clone());
         }
         Ok(())
     }

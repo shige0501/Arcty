@@ -8,9 +8,9 @@ pub mod plan;
 pub mod workspace;
 
 pub use engine::{
-    extract_into, extract_into_with_progress, verify, verify_with_progress, CompletedExtraction,
-    CompletedFile, EntryVerification, ExtractError, IntegrityFailure, ProgressEvent,
-    VerificationOutcome, VerificationReport,
+    extract_into, extract_into_with_progress, extract_into_with_progress_parallel, verify,
+    verify_parallel, verify_with_progress, CompletedExtraction, CompletedFile, EntryVerification,
+    ExtractError, IntegrityFailure, ProgressEvent, VerificationOutcome, VerificationReport,
 };
 pub use job::{CancelOutcome, CancelToken, ExtractionControl, Job, JobError, JobPhase};
 pub use name::{resolve_entry_name, LegacyNameEncoding, NameResolutionError};

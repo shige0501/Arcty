@@ -111,8 +111,25 @@ impl DeflateDecoder {
     }
 
     /// Reset all stream state, including the history window, for a new member.
+    /// The 32 KiB history allocation is reused; stale bytes are never visible.
     pub fn reset(&mut self) {
-        *self = Self::with_output_limit(self.output_limit);
+        self.reset_with_output_limit(self.output_limit);
+    }
+
+    /// Reset for a new member and set its output limit, reusing the history
+    /// allocation and any buffered capacity from the previous entry.
+    pub fn reset_with_output_limit(&mut self, limit: u64) {
+        self.data.clear();
+        self.cursor = Cursor::default();
+        self.consumed_before = 0;
+        self.state = State::BlockHeader;
+        self.lit_table = HuffmanTable::empty();
+        self.dist_table = HuffmanTable::empty();
+        self.history.reset();
+        self.pending_match = None;
+        self.total_output = 0;
+        self.output_limit = limit;
+        self.error = None;
     }
 
     pub fn is_finished(&self) -> bool {
@@ -469,7 +486,7 @@ const CODE_LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 
-fn fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
+fn build_fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
     let mut lit_lengths = [0u8; 288];
     for length in &mut lit_lengths[..144] {
         *length = 8;
@@ -488,6 +505,14 @@ fn fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
         HuffmanTable::from_lengths(&lit_lengths).map_err(CodecError::Huffman)?,
         HuffmanTable::from_lengths(&dist_lengths).map_err(CodecError::Huffman)?,
     ))
+}
+
+/// Fixed Huffman tables are immutable and identical for every DEFLATE block.
+/// Cache them once; cloning a table only clones the shared symbol Arc.
+fn fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
+    static CACHE: std::sync::OnceLock<Result<(HuffmanTable, HuffmanTable), CodecError>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(build_fixed_tables).clone()
 }
 
 /// Speculatively parse a complete dynamic header. `None` means more bits are

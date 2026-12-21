@@ -1,12 +1,16 @@
 //! TAR adapter: parse TAR bytes into normalized entries.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use arcty_formats::{CompressionMethod, EntryKind, IndexLimits, TarArchive, TarError, TarLimits};
+use arcty_formats::{
+    ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
+    EntryId, EntryKind, IndexLimits, TarArchive, TarError, TarLimits, UnicodePathState,
+};
 
 use super::name_encoding;
 use crate::error::{ArchiveError, ErrorStage};
-use crate::normalized::{NormalizedArchive, NormalizedEntry};
+use crate::normalized::{NormalizedArchive, NormalizedEntry, NormalizedParts};
 
 fn normalized_tar_entries(tar: &TarArchive, bytes: &[u8]) -> Vec<NormalizedEntry> {
     tar.entries()
@@ -47,6 +51,52 @@ pub(super) fn tar_limits(limits: &IndexLimits) -> TarLimits {
         max_metadata_bytes: limits.max_metadata_bytes,
         max_total_data_bytes: limits.max_normalized_bytes,
     }
+}
+
+/// Parse a plain TAR index and point each file directly at its original input
+/// range. No payload bytes are copied into the normalized buffer, so selecting
+/// one entry only streams that entry from the file adapter.
+pub(crate) fn normalize_tar_lazy_if_valid(
+    bytes: &[u8],
+    original_input: Arc<dyn ArchiveInput>,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<Option<NormalizedParts>, ArchiveError> {
+    let Ok(tar) = TarArchive::parse(bytes, &tar_limits(limits)) else {
+        return Ok(None);
+    };
+    let mut entries = Vec::with_capacity(tar.entries().len());
+    for (index, entry) in tar.entries().iter().enumerate() {
+        let len = entry.data_range.end.saturating_sub(entry.data_range.start) as u64;
+        let data_range = ByteRange::new(entry.data_range.start as u64, len)
+            .ok_or_else(|| super::format_data(stage, "TAR data range overflows".to_owned()))?;
+        let id = EntryId(index as u32);
+        entries.push(ArchiveEntry {
+            id,
+            raw_name: entry.raw_name.clone(),
+            name_encoding: name_encoding(&entry.raw_name),
+            unicode_path: UnicodePathState::Absent,
+            method: CompressionMethod::Store,
+            flags: 0,
+            crc32: 0,
+            compressed_size: entry.size,
+            uncompressed_size: entry.size,
+            local_header_offset: entry.header_offset as u64,
+            data_range,
+            descriptor_kind: DescriptorKind::None,
+            kind: entry.kind,
+            external_attributes: entry.mode,
+            version_made_by: 0,
+            decoded: false,
+            has_integrity: false,
+            zip64: false,
+        });
+    }
+    Ok(Some(NormalizedParts {
+        input: original_input,
+        index: ArchiveIndex::from_normalized_entries(entries),
+        warnings: Vec::new(),
+    }))
 }
 
 pub(super) fn normalize_tar(

@@ -21,6 +21,17 @@ pub(super) fn index_limits(options: &Options) -> IndexLimits {
     }
 }
 
+pub(super) fn effective_jobs(options: &Options) -> usize {
+    if options.jobs == 0 {
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+    } else {
+        options.jobs
+    }
+}
+
 pub(super) fn plan_options(options: &Options) -> PlanOptions {
     PlanOptions {
         legacy_name_encoding: options.legacy.then_some(LegacyNameEncoding::Windows31J),

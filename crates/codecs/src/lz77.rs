@@ -94,6 +94,14 @@ impl HistoryWindow {
         }
     }
 
+    /// Clear logical history while keeping the allocated ring buffer for reuse.
+    /// Stale bytes are never addressable because all reads check `len`.
+    pub fn reset(&mut self) {
+        self.write_pos = 0;
+        self.len = 0;
+        self.total_output = 0;
+    }
+
     /// Build a window by replaying bytes through the same append path used by
     /// the decoder. Only the last 32 KiB remain addressable.
     pub fn from_bytes(bytes: &[u8]) -> Self {

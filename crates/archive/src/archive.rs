@@ -197,6 +197,16 @@ impl Archive {
             });
         }
         let bytes = adapters::read_all_bounded(&*input, limits, stage)?;
+        if let Some(parts) =
+            adapters::tar::normalize_tar_lazy_if_valid(&bytes, input.clone(), limits, stage)?
+        {
+            return Ok(Self {
+                input: parts.input,
+                index: parts.index,
+                format: ArchiveFormat::Tar,
+                warnings: parts.warnings,
+            });
+        }
         let (format, normalized) = adapters::normalize_bytes(&bytes, path_hint, limits, stage)?;
         Self::from_normalized(format, normalized, limits, stage)
     }
@@ -299,6 +309,17 @@ impl Archive {
             .map_err(|error| ArchiveError::from_extract(ErrorStage::Verify, error))
     }
 
+    /// Verify a plan using a bounded worker pool (`jobs` workers).
+    pub fn verify_parallel(
+        &self,
+        plan: &ExtractionPlan,
+        cancel: &CancelToken,
+        jobs: usize,
+    ) -> Result<VerificationReport, ArchiveError> {
+        arcty_extract::verify_parallel(&*self.input, plan, cancel, jobs)
+            .map_err(|error| ArchiveError::from_extract(ErrorStage::Verify, error))
+    }
+
     /// Extract into a fresh private workspace under `workspace_base`, then
     /// return the committed result. External export is a separate operation.
     pub fn extract(
@@ -343,6 +364,41 @@ impl Archive {
             workspace,
             control,
             progress,
+        )
+        .map_err(|error| ArchiveError::from_extract(ErrorStage::Extract, error))?;
+        Ok(ExtractionResult::new(completed))
+    }
+
+    /// Extract into a fresh private workspace, optionally decoding small
+    /// independent entries on a bounded worker pool. Large plans fall back to
+    /// the streaming sequential path.
+    pub fn extract_with_control_and_progress_parallel(
+        &self,
+        plan: &ExtractionPlan,
+        workspace_base: impl AsRef<Path>,
+        control: &ExtractionControl,
+        progress: &mut dyn FnMut(ProgressEvent),
+        jobs: usize,
+        max_buffered_bytes: u64,
+    ) -> Result<ExtractionResult, ArchiveError> {
+        let workspace = match FsWorkspace::create_in(workspace_base.as_ref()) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                let _ = control.job().fail();
+                return Err(ArchiveError::io(
+                    ErrorStage::Extract,
+                    format!("could not create workspace: {error}"),
+                ));
+            }
+        };
+        let completed = arcty_extract::extract_into_with_progress_parallel(
+            &*self.input,
+            plan,
+            workspace,
+            control,
+            progress,
+            jobs,
+            max_buffered_bytes,
         )
         .map_err(|error| ArchiveError::from_extract(ErrorStage::Extract, error))?;
         Ok(ExtractionResult::new(completed))

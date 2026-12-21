@@ -1,5 +1,7 @@
 //! Canonical Huffman codebook construction and symbol decoding.
 
+use std::sync::Arc;
+
 use super::bit::Cursor;
 use crate::error::HuffmanError;
 use crate::CodecError;
@@ -8,7 +10,7 @@ use crate::CodecError;
 #[derive(Debug, Clone)]
 pub(crate) struct HuffmanTable {
     counts: [u16; 16],
-    symbols: Vec<u16>,
+    symbols: Arc<[u16]>,
     pub(crate) max_bits: u8,
     pub(crate) symbol_count: usize,
     pub(crate) incomplete: bool,
@@ -18,7 +20,7 @@ impl HuffmanTable {
     pub(crate) fn empty() -> Self {
         Self {
             counts: [0; 16],
-            symbols: Vec::new(),
+            symbols: Arc::from([]),
             max_bits: 0,
             symbol_count: 0,
             incomplete: false,
@@ -78,7 +80,7 @@ impl HuffmanTable {
         }
         Ok(Self {
             counts,
-            symbols,
+            symbols: Arc::from(symbols),
             max_bits,
             symbol_count,
             incomplete,

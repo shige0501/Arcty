@@ -1,5 +1,6 @@
 //! Non-overwriting export, per-item status and cross-process retry state.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -210,6 +211,8 @@ impl ExtractionResult {
             requested
         };
         let mut items = Vec::with_capacity(self.completed.files.len());
+        let mut created_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut synced_dirs: BTreeSet<PathBuf> = BTreeSet::new();
         for (index, file) in self.completed.files.iter().enumerate() {
             let status = if cancel.is_cancelled() {
                 ExportStatus::Cancelled
@@ -220,9 +223,12 @@ impl ExtractionResult {
             } else if self.already_saved(index, file, &destination_key) {
                 ExportStatus::Saved
             } else {
-                let status = self.export_one(file, &destination_key, cancel);
+                let status = self.export_one(file, &destination_key, cancel, &mut created_dirs);
                 if matches!(status, ExportStatus::Saved) {
                     self.mark_saved(index, file, &destination_key);
+                    if let Some(parent) = target_path(&destination_key, &file.path).parent() {
+                        synced_dirs.insert(parent.to_path_buf());
+                    }
                 }
                 status
             };
@@ -232,6 +238,12 @@ impl ExtractionResult {
                 status,
             });
         }
+        // Sync each destination directory once after all copies instead of
+        // fsyncing every small file individually. On non-Unix targets the file
+        // itself is still synced in `copy_with_cancel`.
+        for directory in synced_dirs {
+            let _ = sync_directory(&directory);
+        }
         ExportReport { items }
     }
 
@@ -240,6 +252,7 @@ impl ExtractionResult {
         file: &CompletedFile,
         destination: &Path,
         cancel: &CancelToken,
+        created_dirs: &mut BTreeSet<PathBuf>,
     ) -> ExportStatus {
         let source = self.completed.workspace.resolve(&file.path);
         let components = file.path.components();
@@ -251,6 +264,9 @@ impl ExtractionResult {
         let mut parent = destination.to_path_buf();
         for component in parent_components {
             parent.push(component);
+            if created_dirs.contains(&parent) {
+                continue;
+            }
             match fs::create_dir(&parent) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -279,6 +295,7 @@ impl ExtractionResult {
                     };
                 }
             }
+            created_dirs.insert(parent.clone());
         }
         let target = parent.join(file_name);
         if fs::symlink_metadata(&target).is_ok() {
@@ -370,11 +387,22 @@ fn copy_with_cancel(
         return Ok(false);
     }
     target.flush()?;
+    #[cfg(not(unix))]
     target.sync_all()?;
     if cancel.is_cancelled() {
         return Ok(false);
     }
     Ok(true)
+}
+
+#[cfg(unix)]
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_directory: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 fn target_path(destination: &Path, path: &SafeRelativePath) -> PathBuf {

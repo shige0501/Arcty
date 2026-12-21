@@ -4,7 +4,9 @@ use arcty_archive::{
     Archive, CancelToken, ExportReport, ExportStatus, ExtractionControl, ExtractionResult,
 };
 
-use super::{index_limits, install_cancel_handler, is_cancelled, plan_options, selection};
+use super::{
+    effective_jobs, index_limits, install_cancel_handler, is_cancelled, plan_options, selection,
+};
 use crate::args::Options;
 use crate::manifest::write_manifest;
 use crate::progress::ProgressDisplay;
@@ -38,12 +40,22 @@ pub(crate) fn extract(
     });
     let workspace_base = options.work_dir.clone().unwrap_or_else(std::env::temp_dir);
     let mut progress = ProgressDisplay::new();
-    let result = match archive.extract_with_control_and_progress(
-        &plan,
-        &workspace_base,
-        &control,
-        &mut |event| progress.handle(&event),
-    ) {
+    let jobs = effective_jobs(options);
+    let result = if jobs > 1 {
+        archive.extract_with_control_and_progress_parallel(
+            &plan,
+            &workspace_base,
+            &control,
+            &mut |event| progress.handle(&event),
+            jobs,
+            64 * 1024 * 1024,
+        )
+    } else {
+        archive.extract_with_control_and_progress(&plan, &workspace_base, &control, &mut |event| {
+            progress.handle(&event)
+        })
+    };
+    let result = match result {
         Ok(result) => result,
         Err(error) => {
             eprintln!("extract failed: {error}");

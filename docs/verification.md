@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **277 件**（codecs 76、formats 105、extract 40、archive 39、CLI 17）。`--no-default-features` の Store のみビルドでも archive の 34 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **278 件**（codecs 76、formats 105、extract 41、archive 39、CLI 17）。`--no-default-features` の Store のみビルドでも archive の 34 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -135,11 +135,25 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 **未達**: Charon/Aeneas による製品 Rust 関数の翻訳、翻訳結果への定理適用、部品結合、ターゲット別再生成、D05 の形式証明。Lean が検査しているのは参照モデルであって、配布 Rust バイナリの正しさではない。
 
+### 10,000件／100,000件規模の実測ベンチマーク
+
+`scripts/benchmark.sh` は Python の `zipfile` で合成した 1 バイトの Store 項目を 10,000 個（ZIP32、1,070,022 bytes）と 100,000 個（ZIP64、10,700,098 bytes）含む書庫を作り、release ビルドの CLI を計測する。2026-12-21 に Darwin 27.2.0 arm64 上で 1 回実行した実測値（秒、exit 0）:
+
+| 操作 | 10,000 件 | 100,000 件 |
+| --- | ---: | ---: |
+| probe（`--max-entries 200000`） | 0.030 | 0.235 |
+| list（500 件ページ） | 0.044 | 0.408 |
+| verify（`--jobs 0` 自動並列） | 0.073 | 0.687 |
+| verify（`--jobs 1` 逐次） | 0.053 | 0.481 |
+| extract（`--jobs 0`、workspace 展開＋export、100,000 件は `ARCTY_BENCH_EXTRACT_100K=1`） | 2.364 | 25.302 |
+
+抽出後のファイル数はそれぞれ 10,000 / 100,000 を確認した。合成項目は極端に小さく Store 方式のため、verify では 1 項目あたりの固定費とスレッド起動費が支配的で、この条件では自動並列より `--jobs 1` が速い。extract はファイルシステム操作が支配的で、ディレクトリキャッシュ・fsync バッチ・並列復号を含む今回の実装で 100,000 件を約 25 秒で完了した。これは単一実行のスモーク計測であり、DEFLATE 圧縮項目中心・大容量ファイル中心・異なるストレージでのベンチマークはまだない。数値は環境依存であり、CI の性能回帰基準ではない。
+
 ## 6. プラットフォーム検証
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 277 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 278 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 263 件成功。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
@@ -166,5 +180,6 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - `scripts/verify.sh` は Quint／Lean が未導入の場合に明示エラーで終了する（`ARCTY_ALLOW_MISSING_FORMAL=1` を明示した場合のみスキップ）。Apalache は Quint のサーバーが自動取得するため、初回は Java とネットワークが必要。WASM ターゲット未導入時のコンパイル確認はスキップする。CI は Rust 1.88.0／stable の Linux・macOS・Windows、fmt、clippy、feature 分離、WASM コンパイル、Quint（シミュレーションと Apalache 網羅）、Lean を実行する設定だが、GitHub 上の実走は本環境では未確認。
 - 大量のランダム入力による長時間ファジング、Miri、ベンチマーク、モバイル実機検証、外部実装との体系的な差分テストは未実施。ランダム生成テストは決定的な小規模ものに限る。
 - 性能改善として CRC-32 をテーブル駆動化し、7z アダプターはソリッドフォルダーを 1 回だけ復号してキャッシュする。CLI は `verify` / `extract` の実行中に端末向け進捗（項目・バイト・割合）を stderr へ表示し、非 TTY では抑止する。上限は CLI の `--max-entries` / `--max-file-size` / `--max-total-output` / `--max-normalized-bytes` で変更できる。
-- 未実施の性能改善: 並列展開、DEFLATE の固定 Huffman 表キャッシュ・デコーダー再利用、ディレクトリ作成キャッシュ、export の fsync バッチ、非ZIPのストリーミング化。10,000件/100,000件規模の実測ベンチマークはまだない。
+- 追加の性能改善: DEFLATE の固定 Huffman 表をプロセス内で 1 回だけ構築して共有し、`HistoryWindow` と入出力バッファを項目間で再利用する。`--jobs` により `verify` は全サイズで、`extract` は合計出力 64MiB 以下のプランで、独立項目を並列復号してから順次トランザクション書き込みする（上限超過時は逐次ストリーミングへフォールバック）。`FsWorkspace` と export は作成済み／検証済みディレクトリをキャッシュし、Unix ではコピー後に保存先ディレクトリごとに 1 回だけ fsync する。平文 TAR は正規化バッファへペイロードをコピーせず、元入力の検査済み範囲を直接参照する。
+- 残る性能上の制約: TAR は索引作成時に一度ファイル全体を読む（ペイロードの二重コピーはないが、真の逐次索引読みではない）。`tar.gz` / `tar.lz4` / LHA / 7z / RAR5 / ar / CPIO は引き続き開く段階で上限付き正規化バッファへ展開する。並列抽出は 64MiB 超のプランでは逐次へ戻る。DEFLATE のルックアップ表化や本格的なストリーミングは未実施。
 - ライセンスは MIT OR Apache-2.0 のデュアルライセンスに決定（[LICENSE-MIT](../LICENSE-MIT)、[LICENSE-APACHE](../LICENSE-APACHE)）。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）のライセンス一覧・配布条件の最終確認は公開前に別途必要。

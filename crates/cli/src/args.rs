@@ -34,6 +34,7 @@ OPTIONS:
   --max-file-size <BYTES>       Maximum size of one output file (default: 512MiB). Suffixes K/M/G/T are binary.
   --max-total-output <BYTES>    Maximum total output size (default: 1GiB).
   --max-normalized-bytes <BYTES> Memory budget for non-ZIP decoded payloads (default: 512MiB).
+  --jobs <N>         Worker threads for verify and small-entry parallel decode (0=auto, default: 0).
   -h, --help         Show this help.
 
 FORMATS:
@@ -93,6 +94,7 @@ pub(crate) struct Options {
     pub(crate) max_file_size: u64,
     pub(crate) max_total_output: u64,
     pub(crate) max_normalized_bytes: u64,
+    pub(crate) jobs: usize,
 }
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -108,6 +110,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         max_file_size: 512 * 1024 * 1024,
         max_total_output: 1024 * 1024 * 1024,
         max_normalized_bytes: 512 * 1024 * 1024,
+        jobs: 0,
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -192,6 +195,17 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
                     .ok_or("--max-normalized-bytes is not valid UTF-8")?;
                 options.max_normalized_bytes = parse_size(value, "--max-normalized-bytes")?;
             }
+            Some("--jobs") => {
+                let value = args.next().ok_or("--jobs requires a number")?;
+                let value = value.to_str().ok_or("--jobs is not valid UTF-8")?;
+                let jobs: usize = value
+                    .parse()
+                    .map_err(|_| format!("invalid job count: {value:?}"))?;
+                if jobs > 256 {
+                    return Err("--jobs must be between 0 and 256".to_owned());
+                }
+                options.jobs = jobs;
+            }
             Some(value) if value.starts_with('-') => {
                 return Err(format!("unknown option: {value}"));
             }
@@ -266,6 +280,8 @@ mod tests {
             "20G",
             "--max-normalized-bytes",
             "2g",
+            "--jobs",
+            "4",
         ])
         .unwrap();
         assert_eq!(
@@ -288,6 +304,7 @@ mod tests {
         assert_eq!(options.max_file_size, 6 * 1024 * 1024 * 1024);
         assert_eq!(options.max_total_output, 20 * 1024 * 1024 * 1024);
         assert_eq!(options.max_normalized_bytes, 2 * 1024 * 1024 * 1024);
+        assert_eq!(options.jobs, 4);
     }
 
     #[test]
@@ -307,6 +324,7 @@ mod tests {
                 vec!["--max-normalized-bytes", "18014398509481984T"],
                 "overflows",
             ),
+            (vec!["--jobs", "257"], "between 0 and 256"),
         ] {
             let error = parse(&args).unwrap_err();
             assert!(error.contains(expected), "{args:?}: {error}");

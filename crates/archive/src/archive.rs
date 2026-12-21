@@ -197,19 +197,8 @@ impl Archive {
                     format!("deb archive has no supported {member} member"),
                 )
             })?;
-        let length = usize::try_from(entry.data_range.len()).map_err(|_| {
-            adapters::format_data(ErrorStage::Open, "deb data member is too large".to_owned())
-        })?;
-        let mut compressed = vec![0u8; length];
-        self.input
-            .read_exact_at(entry.data_range.offset(), &mut compressed)
-            .map_err(|error| {
-                ArchiveError::io(
-                    ErrorStage::Open,
-                    format!("could not read deb data member: {}", error.message),
-                )
-            })?;
         let suffix = &entry.raw_name[member.len()..];
+        let data_range = entry.data_range;
         let (mut spool_file, spool_path) = crate::spool::create_spool().map_err(|error| {
             adapters::format_data(
                 ErrorStage::Open,
@@ -217,6 +206,27 @@ impl Archive {
             )
         })?;
         use std::io::Write;
+        struct RangeReader<'a> {
+            input: &'a dyn ArchiveInput,
+            offset: u64,
+            remaining: u64,
+        }
+        impl std::io::Read for RangeReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 || buf.is_empty() {
+                    return Ok(0);
+                }
+                let count = usize::try_from(self.remaining)
+                    .unwrap_or(usize::MAX)
+                    .min(buf.len());
+                self.input
+                    .read_exact_at(self.offset, &mut buf[..count])
+                    .map_err(|error| std::io::Error::other(error.message))?;
+                self.offset += count as u64;
+                self.remaining -= count as u64;
+                Ok(count)
+            }
+        }
         let mut write_failure: Option<std::io::Error> = None;
         let result: Result<u64, ArchiveError> = {
             let mut sink = |chunk: &[u8]| -> Result<(), String> {
@@ -228,48 +238,96 @@ impl Archive {
                     }
                 }
             };
+            let reader = || RangeReader {
+                input: &*self.input,
+                offset: data_range.offset(),
+                remaining: data_range.len(),
+            };
             match suffix {
-                b"" => sink(&compressed)
-                    .map(|()| compressed.len() as u64)
-                    .map_err(|message| {
-                        ArchiveError::io(
-                            ErrorStage::Open,
-                            format!("could not write deb data spool: {message}"),
-                        )
-                    }),
-                b".xz" => arcty_codecs::xz::decompress_xz_to_sink(&compressed, u64::MAX, &mut sink)
+                b"" => {
+                    let mut reader = reader();
+                    let mut buffer = [0u8; 65_536];
+                    let mut total = 0u64;
+                    loop {
+                        let count =
+                            std::io::Read::read(&mut reader, &mut buffer).map_err(|error| {
+                                ArchiveError::io(
+                                    ErrorStage::Open,
+                                    format!("could not read deb data member: {error}"),
+                                )
+                            })?;
+                        if count == 0 {
+                            break;
+                        }
+                        sink(&buffer[..count]).map_err(|message| {
+                            ArchiveError::io(
+                                ErrorStage::Open,
+                                format!("could not write deb data spool: {message}"),
+                            )
+                        })?;
+                        total += count as u64;
+                    }
+                    Ok(total)
+                }
+                b".xz" => {
+                    struct RangeXzInput<'a> {
+                        input: &'a dyn ArchiveInput,
+                        base: u64,
+                        len: usize,
+                    }
+                    impl arcty_codecs::xz::XzInput for RangeXzInput<'_> {
+                        fn len(&self) -> usize {
+                            self.len
+                        }
+                        fn read_range(
+                            &self,
+                            start: usize,
+                            len: usize,
+                        ) -> Result<Vec<u8>, arcty_codecs::xz::XzError> {
+                            start
+                                .checked_add(len)
+                                .filter(|&end| end <= self.len)
+                                .ok_or(arcty_codecs::xz::XzError::Truncated)?;
+                            let mut buffer = vec![0u8; len];
+                            self.input
+                                .read_exact_at(self.base + start as u64, &mut buffer)
+                                .map_err(|error| arcty_codecs::xz::XzError::Io(error.message))?;
+                            Ok(buffer)
+                        }
+                    }
+                    let range_input = RangeXzInput {
+                        input: &*self.input,
+                        base: data_range.offset(),
+                        len: usize::try_from(data_range.len()).unwrap_or(usize::MAX),
+                    };
+                    arcty_codecs::xz::decompress_xz_input_streams_to_sink(
+                        &range_input,
+                        u64::MAX,
+                        &mut sink,
+                    )
                     .map_err(|error| {
                         adapters::format_data(ErrorStage::Open, format!("deb data xz: {error}"))
-                    }),
-                b".bz2" => {
-                    arcty_codecs::bzip2::decompress_bzip2_to_sink(&compressed, u64::MAX, &mut sink)
-                        .map_err(|error| {
-                            adapters::format_data(
-                                ErrorStage::Open,
-                                format!("deb data bzip2: {error}"),
-                            )
-                        })
-                }
-                b".zst" => {
-                    let result = match dictionary {
-                        Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary_to_sink(
-                            &compressed,
-                            u64::MAX,
-                            Some(dict),
-                            &mut sink,
-                        ),
-                        None => arcty_codecs::zstd::decompress_zstd_to_sink(
-                            &compressed,
-                            u64::MAX,
-                            &mut sink,
-                        ),
-                    };
-                    result.map_err(|error| {
-                        adapters::format_data(ErrorStage::Open, format!("deb member zstd: {error}"))
                     })
                 }
-                b".Z" => arcty_codecs::compress::decompress_compress_to_sink(
-                    &compressed,
+                b".bz2" => arcty_codecs::bzip2::decompress_bzip2_reader_to_sink(
+                    reader(),
+                    u64::MAX,
+                    &mut sink,
+                )
+                .map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb data bzip2: {error}"))
+                }),
+                b".zst" => arcty_codecs::zstd::decompress_zstd_reader_to_sink(
+                    reader(),
+                    u64::MAX,
+                    dictionary,
+                    &mut sink,
+                )
+                .map_err(|error| {
+                    adapters::format_data(ErrorStage::Open, format!("deb member zstd: {error}"))
+                }),
+                b".Z" => arcty_codecs::compress::decompress_compress_reader_to_sink(
+                    reader(),
                     u64::MAX,
                     &mut sink,
                 )
@@ -277,7 +335,7 @@ impl Archive {
                     adapters::format_data(ErrorStage::Open, format!("deb data compress: {error}"))
                 }),
                 b".lz4" => {
-                    arcty_codecs::lz4::decompress_lz4_to_sink(&compressed, u64::MAX, &mut sink)
+                    arcty_codecs::lz4::decompress_lz4_reader_to_sink(reader(), u64::MAX, &mut sink)
                         .map_err(|error| {
                             adapters::format_data(
                                 ErrorStage::Open,
@@ -286,14 +344,27 @@ impl Archive {
                         })
                 }
                 b".lzma" => {
-                    if compressed.len() < 13 {
+                    if data_range.len() < 13 {
                         Err(adapters::format_data(
                             ErrorStage::Open,
                             "deb data lzma header is truncated".to_owned(),
                         ))
                     } else {
-                        let declared = u64::from_le_bytes(compressed[5..13].try_into().unwrap());
-                        let body = &compressed[13..];
+                        let mut header = [0u8; 13];
+                        self.input
+                            .read_exact_at(data_range.offset(), &mut header)
+                            .map_err(|error| {
+                                ArchiveError::io(
+                                    ErrorStage::Open,
+                                    format!("could not read deb data member: {}", error.message),
+                                )
+                            })?;
+                        let declared = u64::from_le_bytes(header[5..13].try_into().unwrap());
+                        let body = RangeReader {
+                            input: &*self.input,
+                            offset: data_range.offset() + 13,
+                            remaining: data_range.len() - 13,
+                        };
                         let limits = arcty_codecs::lzma::LzmaLimits {
                             max_output_size: u64::MAX,
                             ..arcty_codecs::lzma::LzmaLimits::default()
@@ -301,14 +372,14 @@ impl Archive {
                         let result = if declared == u64::MAX {
                             arcty_codecs::lzma::decompress_lzma_unknown_size_reader_to_sink(
                                 body,
-                                &compressed[..5],
+                                &header[..5],
                                 limits,
                                 &mut sink,
                             )
                         } else {
                             arcty_codecs::lzma::decompress_lzma_reader_to_sink(
                                 body,
-                                &compressed[..5],
+                                &header[..5],
                                 declared,
                                 limits,
                                 &mut sink,
@@ -325,7 +396,7 @@ impl Archive {
                 b".gz" => {
                     #[cfg(feature = "deflate")]
                     {
-                        arcty_codecs::gzip::gunzip_with_sink(&compressed, u64::MAX, &mut sink)
+                        arcty_codecs::gzip::gunzip_reader_to_sink(reader(), u64::MAX, &mut sink)
                             .map(|_| 0u64)
                             .map_err(|error| {
                                 adapters::format_data(

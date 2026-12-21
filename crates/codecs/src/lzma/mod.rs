@@ -510,7 +510,10 @@ impl LzmaState {
                     }
                 };
                 if distance == u32::MAX {
-                    if allow_end_marker && at_target {
+                    // Unknown-size legacy .lzma streams terminate at the end
+                    // marker without a declared target; known-size callers
+                    // pass allow_end_marker only for the post-target symbol.
+                    if allow_end_marker {
                         self.state -= NUM_STATES as u32;
                         return Ok(ChunkEnd::EndMarker);
                     }
@@ -638,6 +641,47 @@ pub fn decompress_lzma(
         }
     }
     Ok(output)
+}
+
+/// Decode a legacy `.lzma` stream whose header does not declare the unpacked
+/// size. The LZMA1 end marker terminates the output; `max_output_size` bounds
+/// memory before the marker can be reached.
+pub fn decompress_lzma_unknown_size(
+    input: &[u8],
+    properties: &[u8],
+    limits: LzmaLimits,
+) -> Result<Vec<u8>, CodecError> {
+    let props = LzmaProperties::parse(properties)?;
+    check_limits(props.dictionary_size, 0, limits)?;
+    let mut state = LzmaState::new(props);
+    let mut range = RangeDecoder::new(input)?;
+    let max_len = usize::try_from(limits.max_output_size).unwrap_or(usize::MAX - 1);
+    let mut output = Vec::new();
+    loop {
+        let before = output.len();
+        let room = max_len.saturating_sub(before);
+        let request = room.saturating_add(1);
+        match state.decode_chunk(&mut range, &mut output, request, 0, true)? {
+            ChunkEnd::EndMarker => {
+                range.normalize()?;
+                if range.code != 0 {
+                    return Err(CodecError::InvalidLzmaStream(
+                        "range coder did not finish at zero after the end marker",
+                    ));
+                }
+                return Ok(output);
+            }
+            ChunkEnd::OutputFilled => {
+                if output.len() > max_len {
+                    return Err(CodecError::OutputLimitExceeded {
+                        limit: limits.max_output_size,
+                        produced: before as u64,
+                        requested: (output.len() - before) as u64,
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn check_limits(

@@ -1527,3 +1527,27 @@ fn supports_bzip2_single_file_and_tar_bz2_through_spool() {
         .unwrap();
     assert_eq!(completed.workspace.files["b.txt"], b"hello bz2 tar\n");
 }
+
+#[test]
+fn supports_legacy_lzma_file_through_spool() {
+    let temp = TestDir::new("lzma");
+    let path = temp.path().join("hello.txt.lzma");
+    fs::write(&path, decode_hex("5d 00 00 80 00 ff ff ff ff ff ff ff ff 00 34 19 49 ee 8d e9 14 8a 6a a5 d6 b6 a5 f3 27 58 28 b8 bb c7 75 2a 68 2e 63 ff ff ef 39 80 00")).unwrap();
+    let probe = Archive::probe_file(&path).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Lzma);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_file(&path).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(
+        completed.workspace.files["hello.txt"],
+        b"hello lzma world\n".repeat(20)
+    );
+}

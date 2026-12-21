@@ -61,6 +61,7 @@
 | F09 | LZ4 frame はマジック、FLG/BD 予約ビット、ヘッダー checksum、独立/連鎖ブロック、Store/圧縮ブロック、ブロック・コンテンツの xxHash32、コンテンツサイズ、複数フレーム、スキップ可能フレームを検証する。LZ4 を復号した結果が TAR なら TAR.LZ4 として項目を公開する | ハンドクラフト frame の Store/圧縮ブロック、全 checksum、複数フレーム、tar.lz4、上限、辞書 ID 拒否 | プリセット辞書 ID、legacy LZ4、壊れた checksum、出力上限超過、未知フレーム |
 | F10 | XZ は単一ストリームのヘッダー/footer/index/ブロックヘッダーを CRC32 で検証し、LZMA2 および Delta+LZMA2 のブロックを復号して None/CRC32/CRC64/SHA-256 チェックを照合する。`.xz` は単一ファイル、`.tar.xz` はスプールから TAR を遅延索引化する | liblzma 生成 CRC64/CRC32/None ベクター、破損 CRC、切り詰め、出力上限、`.tar.xz` 抽出 | BCJ/x86/ARM 等のフィルター、legacy `.lzma`、複数ストリーム（連結 XZ は対応） |
 | F11 | bzip2 はストリームヘッダー、Huffman グループ、MTF/RLE2、逆 BWT、RLE1、ブロック CRC と結合 CRC を検証する。`.bz2` は単一ファイル、`.tar.bz2` / `.tbz2` はスプールから遅延 TAR 索引化 | libbz2 生成ベクター（通常・空）、CRC 破損、切り詰め、出力上限、`.tar.bz2` 抽出 | ランダム化ブロック、bzip2 圧縮入力の完全な逐次読み |
+| F12 | legacy `.lzma` は 5 バイト LZMA プロパティと 8 バイト unpacked size を読み、既知サイズは厳密一致、未知サイズ（全 FF）は LZMA1 EOS マーカーまで出力上限付きで復号する。拡張子で選択し、単一ファイル／TAR をスプール遅延参照 | liblzma `FORMAT_ALONE` 参照ベクター、出力上限、facade 抽出 | `.xz` との内容自動判別、暗号化、既知サイズ特殊形 |
 
 ## CLI バッチ入力モデル
 

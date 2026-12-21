@@ -26,4 +26,5 @@ pub use gzip::{
 };
 pub use lha::{LhaCodec, LhaDecodeError};
 pub use lz4::{decompress_lz4, decompress_lz4_to_sink, xxhash32, Lz4Error};
+pub use lzma::{decompress_lzma, decompress_lzma2, decompress_lzma_unknown_size};
 pub use xz::{decompress_xz, decompress_xz_to_sink, XzError};

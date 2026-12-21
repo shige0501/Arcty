@@ -1,0 +1,12 @@
+//! Pure compression primitives used by Arcty's archive readers.
+//!
+//! This crate has no file-system, path, clock, or threading dependencies. Every
+//! failure is returned as a [`CodecError`]; callers own all output destinations.
+
+pub mod crc32;
+#[cfg(feature = "deflate")]
+pub mod deflate;
+pub mod error;
+pub mod lz77;
+
+pub use error::{CodecError, HuffmanError};

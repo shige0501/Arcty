@@ -13,7 +13,7 @@
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
 | 形式検証 | Quint の安全モデルを **Apalache で全実行・全到達状態まで網羅**（Q01）、対照モデルで反例検出、範囲モデルも検証。Lean 4 の LZ77 参照モデル証明。**製品 Rust の Charon/Aeneas 対応証明は未実施** |
 
-対象外（遭遇時は理由を明示して失敗）: 暗号化、ZIP/7z の分割書庫、RAR 1.5/2.x の旧圧縮・RAR4 ソリッド・RAR7 圧縮版1、7z の未対応コーダー（AES暗号化等）、LHA の未対応方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
+対象外（遭遇時は理由を明示して失敗）: 暗号化、ZIP/7z の分割書庫、RAR 1.5/2.x の旧圧縮・RAR4 ソリッド・RAR7 圧縮版1、7z の未対応コーダー、LHA の未対応方式、書庫の作成・更新・修復、自己解凍 EXE の実行、モバイル FFI バインディング。
 
 ## 対応形式と拡張子
 
@@ -26,7 +26,7 @@
 | `.gz` / `.cpio.gz` | GZIP (RFC 1952) | 1 ファイルを 1 論理出力として展開。複数メンバー連結、FEXTRA/FNAME/FCOMMENT/FHCRC、CRC-32/ISIZE 検査。中身が CPIO `newc`/`crc` なら `.cpio.gz` initramfs として CPIO 項目を遅延索引化 | 暗号化・分割・マルチストリームの逐次 API はなし（初期実装は上限付きメモリ展開） |
 | `.tar.gz` / `.tgz` / `.taz` | GZIP + TAR | GZIP を検証展開して TAR として一覧・検査・選択展開 | 同上。TAR の未対応機能も同様 |
 | `.lzh` / `.lha` | LHA ヘッダーレベル 0〜3 | `-lh0-`（無圧縮）、`-lh1-`（4 KiB 辞書の旧 LHarc 適応 Huffman）、`-lh4-`（`-lh5-` と同じ静的 Huffman レイアウト）、`-lh5-`（8 KiB）、`-lh6-`（32 KiB）、`-lh7-`（64 KiB）、`-lz5-`（旧 LArc 4 KiB リング）、`-lzs-`（旧 LArc 2 KiB リング）、CRC-16、ディレクトリ・シンボリックリンクの列挙、レベル3の32バイト固定ヘッダー・4バイト次ポインタ付き拡張ヘッダー連鎖・共通ヘッダーCRC | `-lh2-` / `-lh3-` 等、分割・SFX |
-| `.7z` | 単一ボリューム 7z | Copy、LZMA、LZMA2、PPMd（`ppmd-rust`）、bzip2、Deflate、Zstd、BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・BCJ2 x86・Delta フィルター、平文・圧縮ヘッダー、ソリッドフォルダ、単純なマルチコーダー連鎖、BCJ2 の4入力フォルダ、CRC-32 | 7zAES、分割（`.7z.001`）、BCJ2 以外の複雑な多入出力コーダー |
+| `.7z` | 単一ボリューム 7z | Copy、LZMA、LZMA2、PPMd（`ppmd-rust`）、bzip2、Deflate、Zstd、BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・BCJ2 x86・Delta フィルター、平文・圧縮ヘッダー、ソリッドフォルダ、単純なマルチコーダー連鎖、BCJ2 の4入力フォルダ、CRC-32、7zAES（AES-256-CBC + SHA-256鍵導出、`IndexLimits.password`） | 分割（`.7z.001`）、BCJ2 以外の複雑な多入出力コーダー |
 | `.rar`（RAR5） / `.partNN.rar` | RAR5 平文ヘッダー | 一覧、ヘッダー CRC、Store（方式 0）の遅延展開、圧縮方式 1〜5・ソリッド・Delta/x86/ARM フィルター・CRC32/BLAKE2sp 検証のスプール展開、複数ボリュームの順次指定による結合 | 予約方式 6〜7、RAR7 圧縮版1、暗号化、未知フィルター／ハッシュ、旧圧縮 |
 | `.rar` / `.r00`（RAR4） | RAR4 | 平文ヘッダー（CRC16）と Store（method 0x30）の一覧・遅延展開、LZSS/PPMd 圧縮（method 0x31〜0x35）・標準フィルターのスプール展開、SFX 検出、複数ボリュームの順次指定による結合 | RAR 1.5/2.x 旧圧縮、RAR4 ソリッド、暗号化、未知 VM プログラム |
 | `.ar` / `.a` | Unix ar（SysV/GNU/BSD） | 通常メンバー、GNU `//` 長名テーブル、`/offset` 名、BSD `#1/length` 名、記号表のスキップ。Store 相当で CRC なし | 特殊なメンバー種別・暗号化・壊れた数値フィールド。`.a` のリンカ解釈はしない |

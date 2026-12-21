@@ -40,6 +40,7 @@ OPTIONS:
                      after the primary .cab path. Supported by probe/list/verify/extract.
   --rar-part <FILE>  Additional RAR volume for a multi-volume set; repeat in volume order after
                      the primary .rar path. Supported by probe/list/verify/extract.
+  --password <TEXT>  Password for encrypted 7zAES archives (encoded as UTF-16LE internally).
   --jobs <N>         Worker threads for verify/extract (0=auto, default: 0). In multi-input or
                      directory mode, workers process archives in parallel and each archive runs sequentially.
   -h, --help         Show this help.
@@ -110,6 +111,7 @@ pub(crate) struct Options {
     pub(crate) zstd_dict: Option<PathBuf>,
     pub(crate) cab_parts: Vec<PathBuf>,
     pub(crate) rar_parts: Vec<PathBuf>,
+    pub(crate) password: Option<String>,
 }
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
@@ -131,6 +133,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
         zstd_dict: None,
         cab_parts: Vec::new(),
         rar_parts: Vec::new(),
+        password: None,
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -236,6 +239,11 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
             Some("--rar-part") => {
                 let value = args.next().ok_or("--rar-part requires a RAR volume path")?;
                 options.rar_parts.push(PathBuf::from(value));
+            }
+            Some("--password") => {
+                let value = args.next().ok_or("--password requires a text value")?;
+                let value = value.to_str().ok_or("--password is not valid UTF-8")?;
+                options.password = Some(value.to_owned());
             }
             Some("--jobs") => {
                 let value = args.next().ok_or("--jobs requires a number")?;

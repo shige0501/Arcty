@@ -253,6 +253,26 @@ pub(super) fn validate_coder_props(
             }
         }
         SevenZMethod::Zstd => Ok(()),
+        SevenZMethod::Aes => {
+            if props.len() < 2 {
+                return Err(invalid("7z AES coder properties are too short", offset));
+            }
+            let b0 = props[0];
+            let b1 = props[1];
+            let cycles = b0 & 63;
+            let iv_size = usize::from(((b0 >> 6) & 1) + (b1 & 15));
+            let salt_size = usize::from(((b0 >> 7) & 1) + (b1 >> 4));
+            if 2 + salt_size + iv_size > props.len() {
+                return Err(invalid("7z AES salt/IV sizes exceed properties", offset));
+            }
+            if cycles > 24 {
+                return Err(invalid(
+                    "7z AES key-derivation cycles are too large",
+                    offset,
+                ));
+            }
+            Ok(())
+        }
         SevenZMethod::Ppmd => {
             if props.len() != 5 {
                 return Err(invalid(

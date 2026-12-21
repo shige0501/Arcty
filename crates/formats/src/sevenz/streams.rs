@@ -60,11 +60,15 @@ pub(super) fn parse_folder(
             [0x04, 0x01, 0x08] => SevenZMethod::Deflate,
             [0x04, 0xF7, 0x11, 0x01] => SevenZMethod::Zstd,
             [0x06, 0xF1, 0x07, 0x01] => {
-                return Err(FormatError::new(
-                    FormatErrorKind::Encrypted,
-                    cur.offset(),
-                    None,
-                ));
+                if limits.password.is_some() {
+                    SevenZMethod::Aes
+                } else {
+                    return Err(FormatError::new(
+                        FormatErrorKind::Encrypted,
+                        cur.offset(),
+                        None,
+                    ));
+                }
             }
             other => {
                 return Err(FormatError::new(

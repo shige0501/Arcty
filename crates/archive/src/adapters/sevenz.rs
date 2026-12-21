@@ -29,6 +29,7 @@ pub(super) fn normalize_sevenz(
         max_header_unpacked: SevenZLimits::default()
             .max_header_unpacked
             .min(limits.max_normalized_bytes),
+        password: limits.password.clone(),
         ..SevenZLimits::default()
     };
     let archive = SevenZArchive::open(&input, &sevenz_limits)
@@ -119,6 +120,7 @@ pub(crate) fn open_sevenz_spooled(
             .max_header_unpacked
             .min(limits.max_normalized_bytes),
         zstd_dictionary: zstd_dictionary.map(|dict| std::sync::Arc::new(dict.to_vec())),
+        password: limits.password.clone(),
         ..SevenZLimits::default()
     };
     let archive = SevenZArchive::open(input, &sevenz_limits)
@@ -374,6 +376,7 @@ pub(super) fn sevenz_method(method: SevenZMethod) -> CompressionMethod {
         SevenZMethod::BcjSparc => CompressionMethod::SevenZip(0x03_03_08_05),
         SevenZMethod::BcjIa64 => CompressionMethod::SevenZip(0x03_03_04_01),
         SevenZMethod::Delta => CompressionMethod::SevenZip(0x03),
+        SevenZMethod::Aes => CompressionMethod::SevenZip(0x06_f1_07_01),
         SevenZMethod::Ppmd => CompressionMethod::SevenZip(0x03_04_01),
         SevenZMethod::Bzip2 => CompressionMethod::SevenZip(0x04_02_02),
         SevenZMethod::Deflate => CompressionMethod::SevenZip(0x04_01_08),

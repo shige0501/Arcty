@@ -169,6 +169,8 @@ pub struct IndexLimits {
     /// Memory cap for normalized non-ZIP archive payloads in this initial
     /// multi-format implementation.
     pub max_normalized_bytes: u64,
+    /// Optional password bytes (UTF-16LE) for encrypted formats such as 7zAES.
+    pub password: Option<Vec<u8>>,
 }
 
 impl Default for IndexLimits {
@@ -180,6 +182,7 @@ impl Default for IndexLimits {
             max_extra_bytes: usize::from(u16::MAX),
             max_comment_bytes: usize::from(u16::MAX),
             max_normalized_bytes: 512 * 1024 * 1024,
+            password: None,
         }
     }
 }

@@ -1999,3 +1999,31 @@ fn extract_lha_level3_member() {
         fs::read(base.join("payload/repeat.txt")).unwrap()
     );
 }
+
+#[test]
+fn extract_7z_aes_data_and_header_with_password() {
+    let temp = TestDir::new("sevenz-aes");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/sevenz");
+    for name in ["encrypted_data.7z", "encrypted_header.7z"] {
+        let archive = base.join(name);
+        let out = temp.path().join(name.trim_end_matches(".7z"));
+        let extract = Command::new(binary())
+            .args(["extract", "--password", "secret", "-o"])
+            .arg(&out)
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert!(extract.status.success(), "{name}: {}", stderr(&extract));
+        assert_eq!(
+            fs::read(out.join("alpha.txt")).unwrap(),
+            b"hello, 7z! Copy method stores these bytes verbatim.\n"
+        );
+        assert_eq!(fs::read(out.join("beta.txt")).unwrap().len(), 123);
+        let wrong = Command::new(binary())
+            .args(["verify", "--password", "wrong"])
+            .arg(&archive)
+            .output()
+            .unwrap();
+        assert_eq!(wrong.status.code(), Some(1), "{name}: {}", stderr(&wrong));
+    }
+}

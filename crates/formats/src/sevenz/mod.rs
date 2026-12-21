@@ -93,6 +93,8 @@ pub struct SevenZLimits {
     pub max_output_size: u64,
     /// Optional Zstandard dictionary for 7z Zstd folders.
     pub zstd_dictionary: Option<Arc<Vec<u8>>>,
+    /// Optional password bytes (UTF-16LE) for 7zAES encrypted folders.
+    pub password: Option<Vec<u8>>,
 }
 
 impl Default for SevenZLimits {
@@ -110,6 +112,7 @@ impl Default for SevenZLimits {
             max_dictionary_size: 64 * 1024 * 1024,
             max_output_size: 1024 * 1024 * 1024,
             zstd_dictionary: None,
+            password: None,
         }
     }
 }
@@ -134,6 +137,8 @@ pub enum SevenZMethod {
     BcjIa64,
     /// Method ID `03`: delta filter with a one-byte distance property.
     Delta,
+    /// Method ID `06 f1 07 01`: AES-256-CBC with SHA-256 key derivation.
+    Aes,
     /// Method ID `03 04 01`: PPMd variant H.
     Ppmd,
     /// Method ID `04 02 02`: bzip2.
@@ -158,6 +163,7 @@ impl SevenZMethod {
             Self::BcjSparc => "bcj-sparc",
             Self::BcjIa64 => "bcj-ia64",
             Self::Delta => "delta",
+            Self::Aes => "aes256sha256",
             Self::Ppmd => "ppmd",
             Self::Bzip2 => "bzip2",
             Self::Deflate => "deflate",

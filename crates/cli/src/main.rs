@@ -42,6 +42,7 @@ fn run() -> u8 {
             || options.legacy
             || !options.cab_parts.is_empty()
             || !options.rar_parts.is_empty()
+            || options.password.is_some()
         {
             return usage_error("export accepts only --workspace and --output");
         }

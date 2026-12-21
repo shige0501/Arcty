@@ -68,6 +68,10 @@ pub(super) fn index_limits(options: &Options) -> IndexLimits {
     IndexLimits {
         max_entries: options.max_entries,
         max_normalized_bytes: options.max_normalized_bytes,
+        password: options
+            .password
+            .as_ref()
+            .map(|password| password.encode_utf16().flat_map(u16::to_le_bytes).collect()),
         ..IndexLimits::default()
     }
 }

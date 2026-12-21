@@ -8,14 +8,24 @@ license text.
 
 | Crate | Version | License (SPDX expression as declared) |
 | --- | --- | --- |
+| aes | 0.8.4 | MIT OR Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
+| block-buffer | 0.10.4 | MIT OR Apache-2.0 |
+| block-padding | 0.3.3 | MIT OR Apache-2.0 |
 | block2 | 0.6.2 | MIT |
+| cbc | 0.1.2 | MIT OR Apache-2.0 |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
+| cipher | 0.4.4 | MIT OR Apache-2.0 |
+| cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
+| crypto-common | 0.1.7 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
 | ctrlc | 3.5.4 | MIT OR Apache-2.0 |
+| digest | 0.10.7 | MIT OR Apache-2.0 |
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
+| generic-array | 0.14.7 | MIT |
+| inout | 0.1.4 | MIT OR Apache-2.0 |
 | libc | 0.2.192 | MIT OR Apache-2.0 |
 | lzxd | 0.2.7（`vendor/lzxd` にローカルパッチ版） | MIT OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
@@ -27,9 +37,12 @@ license text.
 | rar-reader | 0.1.0 | BSD-2-Clause |
 | ruzstd | 0.9.1（`vendor/ruzstd` にローカルパッチ版） | MIT |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
+| sha2 | 0.10.9 | MIT OR Apache-2.0 |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
+| typenum | 1.20.1 | MIT OR Apache-2.0 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| version_check | 0.9.5 | MIT/Apache-2.0 |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 |
 

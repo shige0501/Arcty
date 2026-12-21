@@ -15,5 +15,8 @@ deflate = ["arcty-codecs/deflate"]
 workspace = true
 
 [dependencies]
+aes = "0.8.4"
 arcty-codecs = { path = "../codecs", default-features = false }
+cbc = "0.1.2"
 ppmd-rust = "1.6.0"
+sha2 = "0.10.9"

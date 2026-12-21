@@ -258,6 +258,13 @@ fn decode_coder(
                 )
             })?
         }
+        SevenZMethod::Aes => {
+            let password = limits
+                .password
+                .as_deref()
+                .ok_or_else(|| FormatError::new(FormatErrorKind::Encrypted, None, None))?;
+            decrypt_7z_aes(&current, &coder.props, password, expected)?
+        }
         SevenZMethod::Ppmd => {
             let order = u32::from(coder.props[0]);
             let memory_size = u32::from_le_bytes([
@@ -322,4 +329,77 @@ fn decode_coder(
         ));
     }
     Ok(output)
+}
+
+fn derive_7z_aes_key(cycles: u8, salt: &[u8], password: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut sha = sha2::Sha256::new();
+    let mut extra = [0u8; 8];
+    for _ in 0..(1u64 << cycles) {
+        sha.update(salt);
+        sha.update(password);
+        sha.update(extra);
+        for item in &mut extra {
+            *item = item.wrapping_add(1);
+            if *item != 0 {
+                break;
+            }
+        }
+    }
+    sha.finalize().into()
+}
+
+#[allow(clippy::manual_is_multiple_of)]
+fn decrypt_7z_aes(
+    current: &[u8],
+    properties: &[u8],
+    password: &[u8],
+    expected: u64,
+) -> Result<Vec<u8>, FormatError> {
+    use aes::cipher::block_padding::NoPadding;
+    use aes::cipher::{BlockDecryptMut, KeyIvInit};
+    if properties.len() < 2 {
+        return Err(invalid("7z AES properties are too short", None));
+    }
+    let b0 = properties[0];
+    let b1 = properties[1];
+    let cycles = b0 & 63;
+    let iv_size = usize::from(((b0 >> 6) & 1) + (b1 & 15));
+    let salt_size = usize::from(((b0 >> 7) & 1) + (b1 >> 4));
+    if 2 + salt_size + iv_size > properties.len() {
+        return Err(invalid("7z AES salt/IV sizes exceed properties", None));
+    }
+    if cycles > 24 {
+        return Err(invalid("7z AES key-derivation cycles are too large", None));
+    }
+    let salt = &properties[2..2 + salt_size];
+    let mut iv = [0u8; 16];
+    iv[..iv_size].copy_from_slice(&properties[2 + salt_size..2 + salt_size + iv_size]);
+    let key = if cycles == 0x3F {
+        let mut key = [0u8; 32];
+        key[..salt_size].copy_from_slice(salt);
+        let count = password.len().min(32 - salt_size);
+        key[salt_size..salt_size + count].copy_from_slice(&password[..count]);
+        key
+    } else {
+        derive_7z_aes_key(cycles, salt, password)
+    };
+    let mut data = current.to_vec();
+    if data.is_empty() || data.len() % 16 != 0 {
+        return Err(invalid(
+            "7z AES ciphertext is not a non-empty block multiple",
+            None,
+        ));
+    }
+    let cipher = cbc::Decryptor::<aes::Aes256>::new_from_slices(&key, &iv)
+        .map_err(|_| invalid("invalid 7z AES key/IV", None))?;
+    let decrypted = cipher
+        .decrypt_padded_mut::<NoPadding>(&mut data)
+        .map_err(|_| invalid("invalid 7z AES ciphertext", None))?;
+    let length =
+        usize::try_from(expected).map_err(|_| invalid("7z AES output size does not fit", None))?;
+    if length > decrypted.len() {
+        return Err(invalid("7z AES output is shorter than declared", None));
+    }
+    Ok(decrypted[..length].to_vec())
 }

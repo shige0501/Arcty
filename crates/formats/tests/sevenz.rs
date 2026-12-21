@@ -1106,3 +1106,38 @@ fn malformed_ppmd_7z_inputs_never_panic() {
         }
     }
 }
+
+#[test]
+fn decrypts_7z_aes_data_and_header_with_password() {
+    let password: Vec<u8> = "secret".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let limits = SevenZLimits {
+        password: Some(password),
+        ..SevenZLimits::default()
+    };
+    for name in ["encrypted_data.7z", "encrypted_header.7z"] {
+        let bytes = fixture(name);
+        let input = BytesInput::new(bytes.clone());
+        let archive = open_with(bytes, &limits).unwrap();
+        assert_eq!(archive.len(), 2, "{name}");
+        assert_eq!(
+            archive.read_entry(&input, EntryId(0)).unwrap(),
+            alpha(),
+            "{name}"
+        );
+        assert_eq!(
+            archive.read_entry(&input, EntryId(1)).unwrap(),
+            beta(),
+            "{name}"
+        );
+    }
+    let wrong_password: Vec<u8> = "wrong".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let wrong = SevenZLimits {
+        password: Some(wrong_password),
+        ..SevenZLimits::default()
+    };
+    let data_bytes = fixture("encrypted_data.7z");
+    let data_input = BytesInput::new(data_bytes.clone());
+    let archive = open_with(data_bytes, &wrong).unwrap();
+    assert!(archive.read_entry(&data_input, EntryId(0)).is_err());
+    assert!(open_with(fixture("encrypted_header.7z"), &wrong).is_err());
+}

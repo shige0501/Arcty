@@ -3,6 +3,7 @@ import Backref
 import RingBuffer
 import Examples
 import BatchScheduler
+import MultiProcess
 
 /-! Axiom audit for the executable reference-model proofs.
 
@@ -64,6 +65,9 @@ def auditedTheorems : List Name :=
   , `Arcty.BatchModel.start_length_le
   , `Arcty.BatchModel.finish_valid
   , `Arcty.BatchModel.finish_valid_and_shorter
+  , `Arcty.MultiProcessModel.start_valid
+  , `Arcty.MultiProcessModel.finish_valid
+  , `Arcty.MultiProcessModel.finish_valid_and_shorter
   ]
 
 run_cmd do

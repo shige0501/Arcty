@@ -31,6 +31,10 @@ with zipfile.ZipFile(base / "large32m.zip", "w", compression=zipfile.ZIP_STORED,
     pattern = b"large-store-benchmark-payload\n"
     payload = (pattern * ((32 * 1024 * 1024) // len(pattern) + 1))[:32 * 1024 * 1024]
     zf.writestr("large/payload.bin", payload)
+with zipfile.ZipFile(base / "large_deflate32m.zip", "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+    pattern = b"large-deflate-benchmark-payload-0123456789\n"
+    payload = (pattern * ((32 * 1024 * 1024) // len(pattern) + 1))[:32 * 1024 * 1024]
+    zf.writestr("large-deflate/payload.bin", payload)
 PY
 
 cargo build --release -p arcty-cli >/dev/null
@@ -83,6 +87,8 @@ if os.environ.get("ARCTY_BENCH_CHECK") == "1":
         "extract-deflate10k-jobs0": 120.0,
         "probe-large32m": 10.0, "verify-large32m-jobs0": 30.0,
         "extract-large32m-jobs0": 60.0,
+        "probe-large-deflate32m": 10.0, "verify-large-deflate32m-jobs0": 30.0,
+        "extract-large-deflate32m-jobs0": 60.0,
     }
     limit = limits.get(label)
     if limit is not None and metric > limit:
@@ -134,3 +140,15 @@ mkdir -p "$out" "$work"
 run_timed "extract-large32m-jobs0" "$BIN" extract --max-entries 200000 --max-total-output 2G --jobs 0 --work-dir "$work" --output "$out" "$large"
 extracted_bytes=$(stat -f%z "$out/large/payload.bin" 2>/dev/null || stat -c%s "$out/large/payload.bin")
 echo "extract-large32m-bytes=$extracted_bytes"
+
+large_deflate="$BENCH_DIR/large_deflate32m.zip"
+bytes=$(stat -f%z "$large_deflate" 2>/dev/null || stat -c%s "$large_deflate")
+echo "== large-deflate32m entries=1 bytes=$bytes (ZIP_DEFLATED, 32 MiB payload) =="
+run_timed "probe-large-deflate32m" "$BIN" probe --max-entries 200000 "$large_deflate"
+run_timed "verify-large-deflate32m-jobs0" "$BIN" verify --max-entries 200000 --max-total-output 2G --jobs 0 "$large_deflate"
+out="$BENCH_DIR/out-large-deflate32m"
+work="$BENCH_DIR/work-large-deflate32m"
+mkdir -p "$out" "$work"
+run_timed "extract-large-deflate32m-jobs0" "$BIN" extract --max-entries 200000 --max-total-output 2G --jobs 0 --work-dir "$work" --output "$out" "$large_deflate"
+extracted_bytes=$(stat -f%z "$out/large-deflate/payload.bin" 2>/dev/null || stat -c%s "$out/large-deflate/payload.bin")
+echo "extract-large-deflate32m-bytes=$extracted_bytes"

@@ -237,6 +237,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **辞書付き Zstd / legacy LZ4 の破損入力耐性テスト（タスク12）**: 辞書付き `dict_payload.zst` の全切り詰め・全ビット反転、legacy 複数ブロック LZ4 の97バイト刻み切り詰めと先頭16バイトの全ビット反転で panic せず出力上限内であることを確認。
 - **Read ベース bzip2 / Unix compress の破損入力耐性テスト（タスク12）**: 参照ストリームの全切り詰めと先頭16バイトの全ビット反転を `decompress_bzip2_reader_to_sink` / `decompress_compress_reader_to_sink` に与え、panic しないことを確認。
 - **Read ベース legacy LZMA1 / Zstandard の破損入力耐性テスト（タスク12）**: legacy LZMA の全切り詰めと先頭16バイトの全ビット反転（既知サイズ・未知サイズ両経路）、Zstd 辞書付き参照ストリームの全切り詰め・全ビット反転を reader 系 API に与え、panic しないことを確認。
+- **複数フォルダー CAB の破損入力耐性テスト（タスク12）**: `malformed_and_truncated_cab_inputs_never_panic` を `plain.cab` / `multi_folder.cab` / `multi_folder_mszip.cab` の全先頭切り詰めと先頭96バイトの全ビット反転へ拡張。
 - **CAB パーサーの破損入力耐性テスト（タスク12）**: plain.cab の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。
 - **7z / LHA パーサーの破損入力耐性テスト（タスク12）**: `lzma2_encoded.7z` と `level2_lh5.lzh` の全先頭切り詰めと先頭96バイトの全ビット反転で `Archive::open_bytes` が panic しないことを確認。
 - **XZ 複数ブロックの並列復号（タスク3/9）**: 単一 XZ ストリーム内の独立した LZMA2 ブロックをメタデータ検証後に `available_parallelism` に応じて並列デコードし、元の順序でチェック・sink 出力する経路を追加。`xz --block-size=256` 生成の4ブロック参照ベクターで順序・内容・出力上限を検証。

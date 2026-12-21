@@ -98,8 +98,11 @@ pub(crate) fn open_cab_spooled(
         let coff_cab_start = u32_at(&bytes, entry_pos)
             .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?
             as usize;
-        let c_cf_data = u16_at(&bytes, entry_pos + 4).unwrap() as usize;
-        let compression = u16_at(&bytes, entry_pos + 6).unwrap();
+        let c_cf_data = u16_at(&bytes, entry_pos + 4)
+            .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?
+            as usize;
+        let compression = u16_at(&bytes, entry_pos + 6)
+            .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?;
         let method = compression & 0x000F;
         if method > 1 {
             return Err(format_data(

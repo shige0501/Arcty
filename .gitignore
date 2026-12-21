@@ -1,0 +1,8 @@
+.DS_Store
+/target/
+**/target/
+*.olean
+*.ilean
+*.trace
+.quint/
+quint.log

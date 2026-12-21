@@ -14,6 +14,7 @@
 //! file-system access or path policy is performed here.
 
 use std::fmt;
+use std::sync::Arc;
 
 use arcty_codecs::crc32::crc32;
 use arcty_codecs::lzma::{self, LzmaLimits, LzmaProperties};
@@ -89,6 +90,8 @@ pub struct SevenZLimits {
     pub max_dictionary_size: u64,
     /// Default output budget for one `read_entry` / `decode_folder` call.
     pub max_output_size: u64,
+    /// Optional Zstandard dictionary for 7z Zstd folders.
+    pub zstd_dictionary: Option<Arc<Vec<u8>>>,
 }
 
 impl Default for SevenZLimits {
@@ -105,6 +108,7 @@ impl Default for SevenZLimits {
             max_unpacked_size: 512 * 1024 * 1024,
             max_dictionary_size: 64 * 1024 * 1024,
             max_output_size: 1024 * 1024 * 1024,
+            zstd_dictionary: None,
         }
     }
 }

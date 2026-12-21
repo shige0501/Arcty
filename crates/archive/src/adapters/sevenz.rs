@@ -108,6 +108,7 @@ pub(crate) fn open_sevenz_spooled(
     input: &dyn ArchiveInput,
     limits: &IndexLimits,
     stage: ErrorStage,
+    zstd_dictionary: Option<&[u8]>,
 ) -> Result<crate::archive::Archive, ArchiveError> {
     let sevenz_limits = SevenZLimits {
         max_entries: limits.max_entries,
@@ -117,6 +118,7 @@ pub(crate) fn open_sevenz_spooled(
         max_header_unpacked: SevenZLimits::default()
             .max_header_unpacked
             .min(limits.max_normalized_bytes),
+        zstd_dictionary: zstd_dictionary.map(|dict| std::sync::Arc::new(dict.to_vec())),
         ..SevenZLimits::default()
     };
     let archive = SevenZArchive::open(input, &sevenz_limits)

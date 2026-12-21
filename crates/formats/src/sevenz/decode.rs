@@ -122,7 +122,13 @@ pub(super) fn decode_folder(
                 }
             }
             SevenZMethod::Zstd => {
-                arcty_codecs::zstd::decompress_zstd(&current, expected).map_err(|error| {
+                let result = match &limits.zstd_dictionary {
+                    Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary(
+                        &current, expected, dict,
+                    ),
+                    None => arcty_codecs::zstd::decompress_zstd(&current, expected),
+                };
+                result.map_err(|error| {
                     FormatError::new(
                         FormatErrorKind::InvalidData(format!("invalid 7z zstd stream: {error}")),
                         None,

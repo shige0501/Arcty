@@ -498,7 +498,7 @@ impl Archive {
             }
         }
         if prefix.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
-            return adapters::sevenz::open_sevenz_spooled(&*input, limits, stage);
+            return adapters::sevenz::open_sevenz_spooled(&*input, limits, stage, zstd_dictionary);
         }
         if adapters::compress::looks_like_compress(&prefix) {
             return adapters::compress::open_compress_spooled(&*input, path_hint, limits, stage);
@@ -829,7 +829,7 @@ fn probe_input(
         });
     }
     if prefix.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
-        let archive = adapters::sevenz::open_sevenz_spooled(input, limits, stage)?;
+        let archive = adapters::sevenz::open_sevenz_spooled(input, limits, stage, zstd_dictionary)?;
         return Ok(ProbeReport {
             format: archive.format,
             entry_count: archive.index.len(),

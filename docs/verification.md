@@ -1,20 +1,133 @@
 # 検証台帳
 
-この台帳は「何を、どの方法で、どこまで確認したか」を誇張せずに記録する。状態は **実装済み**（コードとテスト）、**参照証明済み**（Lean の参照モデル）、**モデル検査済み**（Quint の有限シミュレーション）、**未着手** を区別する。
+この台帳は「何を、どの方法で、どこまで確認したか」を誇張せずに記録する。状態は **実装・テスト済み**、**参照モデル証明済み**（Lean）、**有限モデル検査済み**（Quint のシミュレーション／単体遷移テスト）、**未着手** を区別する。2026-12-21 時点の結果。
 
-## 形式手法の現在地
+## 1. 形式手法の現在地
 
-| ID | 参照モデル | Rust 実装 | 製品コードとの対応証明 |
+| ID | 参照モデル | Rust 製品実装 | 製品コードとの対応証明 |
 | --- | --- | --- | --- |
-| D01–D03 | Lean 4.37.1 で証明（`proofs/lean`） | `arcty_codecs::lz77::copy_match` の単体・性質テスト | **未着手**。Charon/Aeneas は未導入で、翻訳後の関数に定理を適用していない |
-| D04 | Lean のリングバッファ参照モデルを証明 | `HistoryWindow` の単体・性質テスト | **未着手**。参照モデルと Rust のテスト一致であり、形式対応証明ではない |
-| J01 | Quint 0.35.0 の有限シミュレーション | `arcty_extract::Job` の状態遷移・並行競合テスト | **未着手**。Quint Connect による操作列再生はしていない |
-| Z01 | Lean の検査付き範囲性質（可能な範囲）＋ Rust 境界テスト | `ByteRange`・ZIP 索引の検査と異常系テスト | **未着手** |
-| P01 | Rust のポリシーテスト＋ OS 結合テスト | `SafeRelativePath`・衝突検査・`FsWorkspace` | **未着手**（形式証明なし） |
+| D01–D03 | Lean 4.37.1 で証明。履歴への重複参照コピーが周期列の先頭 n バイトになること、不正距離・長さ・上限超過で出力が増えないこと、成功時の長さ上限 | `arcty_codecs::lz77::copy_match` と `HistoryWindow` の単体・生成テスト | **未着手**。Charon/Aeneas は未導入で、翻訳後の製品関数に定理を適用していない |
+| D04 | Lean の 32 KiB リングモデルで、読み戻し・論理履歴・コピー後履歴が参照モデルと一致することを証明 | `HistoryWindow` の折り返し・最大距離・全長・生成テスト | **未着手**。参照モデルと Rust のテスト結果が一致するだけで、形式対応証明ではない |
+| J01 | Quint 0.35.0 の安全モデル（11 単体テスト、seed 42・最大 8 ステップ・1,000 トレース）と意図的に壊した対照モデル | `Job` の状態遷移テストと 300 回の確定／キャンセル競合テスト | **未着手**。Quint Connect による操作列再生や細分化関係の証明はない |
+| Z01 | Quint `ranges.qnt` の抽象範囲モデル（6 テスト、seed 42・1,000 トレース）。Lean では参照コピーとリングの範囲を扱う | `ByteRange`・ZIP 索引の検査付き算術と異常系テスト | **未着手**（Quint モデルと Rust の対応証明なし） |
+| P01 | Rust のポリシーテストと OS 結合テストのみ | `SafeRelativePath`・衝突検査・`FsWorkspace` | **未着手**（形式証明なし） |
 
-基本設計の決定事項 01（配布 Rust を Charon/Aeneas で Lean に翻訳し、参照仕様との対応を証明する）は、今回の実装ではまだ満たしていない。README・リリースノート・本台帳では「参照モデルを証明済み」と「製品コードを証明済み」を混同しない。未証明の経路を暗黙に安定版扱いしない。
+基本設計の決定事項 01（配布 Rust を Charon/Aeneas で Lean に翻訳し、参照仕様との対応を証明する）は、今回の実装ではまだ満たしていない。README・本台帳では「参照モデルを証明済み」と「製品コードを証明済み」を混同しない。D05（Huffman 表の一意復号・ビットカーソル境界・分割入力の一致）と部品結合の形式証明も未着手であり、テストで補っている。
 
-## テスト対応表
+## 2. 自動テストの対応
 
-実装の進行に合わせて、テスト名とコマンドをここへ追記する。最終検証は `./scripts/verify.sh` で再現する。
+### codecs（31 件）
 
+| 仕様 ID | テスト |
+| --- | --- |
+| B01 | `deflate::bit::tests::reads_fields_lsb_first_across_byte_boundaries`, `failed_read_leaves_cursor_unchanged_and_alignment_discards_only_padding`, `reads_full_32_bit_lsb_field_without_overflow` |
+| C01 | `crc32_known_vector_and_incremental_updates`, `crc32_bytewise_equals_oneshot_for_varied_lengths` |
+| D01–D04（Rust 側） | `rfc1951_overlap_copies_newly_written_bytes`, `maximum_distance_and_boundary_history`, `every_legal_length_for_every_small_history_distance`, `ring_window_matches_logical_history_after_wraparound`, `history_window_matches_unbounded_vector_model_for_generated_matches` |
+| D02 | `rejected_match_leaves_history_and_output_unchanged`, `rejected_match_reports_specific_cause` |
+| H01 | `deflate::huffman::tests::*`、`deflate::tests::dynamic_header_rejects_*`、`dynamic_literal_only_stream_needs_no_distance_codes` |
+| H02 | `dynamic_header_rejects_first_repeat_16_and_excessive_repeat`, `dynamic_header_rejects_incomplete_code_length_tree`, `dynamic_header_rejects_excessive_hlit_and_hdist`, `dynamic_header_rejects_missing_end_of_block`, `dynamic_header_rejects_oversubscribed_literal_tree` |
+| E01 | `one_shot_decodes_all_supported_block_kinds`（zlib が生成した非圧縮・固定・動的・複数ブロックの raw DEFLATE）、`rejects_reserved_block_type`, `rejects_stored_length_complement_mismatch`, `rejects_missing_final_block_and_truncated_streams`, `rejects_extra_complete_bytes_but_accepts_padding_bits`, `rejects_invalid_distance_without_panicking` |
+| E02 | `streaming_matches_one_shot_for_many_input_and_output_partitions`（入力 1/2/3/5/17/全長 × 出力 1/2/3/7/31/257 バイト）、`decoder_waits_for_input_and_resumes_after_output_buffer_is_full` |
+| E03 | `output_limit_is_checked_for_literals_and_matches`、`dynamic_literal_only_stream_needs_no_distance_codes` の上限 0 |
+| E04 | `corrupt_and_generated_inputs_never_panic`（全テストベクタの全切り詰め・全 1 バイト反転、決定的生成 400 入力） |
+
+### formats（20 件）
+
+| 仕様 ID | テスト |
+| --- | --- |
+| Z01 | `byte_range_uses_checked_arithmetic_and_half_open_overlap`, `rejects_truncated_and_overlapping_ranges_and_management_overlap`, `descriptor_must_not_extend_into_central_directory` |
+| Z02 | `parses_the_design_corpus_without_trusting_extensions_or_prefixes`, `empty_archive_is_valid_and_a_comment_is_included_in_the_eocd_search`, `rejects_ambiguous_eocd_candidates_and_comment_length_mismatch`, `rejects_eocd_counts_ranges_and_gaps` |
+| Z03 | `identifies_zip64_and_multi_disk_as_unsupported`, `rejects_zip64_extra_fields_and_entry_size_sentinels` |
+| Z04 | `rejects_local_header_name_method_flags_and_size_mismatches` |
+| Z05 | `data_descriptors_with_and_without_signature_are_fully_checked`, `descriptor_signature_coinciding_with_crc_and_signature_bytes_in_data_are_handled_at_known_end`, `zip::tests::data_descriptor_matching_both_candidate_shapes_is_rejected_as_ambiguous` |
+| Z06 | `parses_store_and_directory_entries_and_classifies_unix_modes`, `store_requires_equal_compressed_and_uncompressed_sizes`, `preserves_unknown_methods_and_encryption_flags_for_planning_to_reject` |
+| Z07 | `parses_utf8_names_and_classifies_unknown_legacy_names_without_decoding`, `parses_and_marks_unicode_path_extra_fields`, `rejects_malformed_extra_structure_and_enforces_index_limits` |
+| Z08 | `rejects_malformed_extra_structure_and_enforces_index_limits`（中央メタデータに加え、ローカルヘッダーの extra も累積メタデータ予算へ計上）、`input_failures_are_reported_as_io_errors` |
+
+### extract（39 件）
+
+| 仕様 ID | テスト |
+| --- | --- |
+| P01 | `safe_paths_normalize_separators_and_dot_components_after_decoding`, `safe_paths_reject_absolute_parent_device_and_windows_forms`, `safe_paths_enforce_depth_path_and_component_limits`, `plan_rejects_unsafe_names_and_applies_path_limits_after_resolution` |
+| P02 | `collision_keys_normalize_unicode_and_ascii_case_but_distinct_names_differ`, `plan_detects_duplicate_case_normalization_and_file_directory_conflicts` |
+| N01 | `name_resolution_honours_utf8_and_rejects_invalid_flagged_bytes`, `legacy_cp932_names_require_an_explicit_choice_and_trail_backslashes_are_not_separators`, `unicode_path_must_be_valid_and_consistent_with_the_utf8_flag`（ASCII の生名と Unicode Path が異なる改名も拒否）、`plan_resolves_unicode_path_and_rechecks_legacy_collisions`（ASCII 名のなりすまし拡張を拒否し、非 UTF-8 の旧名だけを翻訳可能） |
+| J01 | `job_becomes_visible_only_after_budgeted_writes_verification_and_commit`, `writes_beyond_expected_or_limit_are_rejected_before_state_changes`, `cancel_before_commit_is_absorbing_and_never_visible`, `failure_is_absorbing_and_cannot_be_committed_or_cancelled_into_visibility`, `zero_length_job_can_finish_and_commit_without_writes`, `cancellation_token_is_shared_across_clones`, `control_cancel_sets_token_only_when_cancel_is_accepted`, `concurrent_commit_and_cancel_are_serialized_to_exactly_one_winner` |
+| J02 | `verify_reports_checksum_mismatch_and_extract_aborts_without_result`, `verify_reports_size_mismatch_and_extract_aborts_without_result`, `verify_reports_invalid_compressed_data_and_extract_aborts`, `verify_rejects_trailing_complete_bytes_after_the_deflate_stream`, `workspace_create_write_and_finish_failures_fail_job_and_clean_up`, `cancellation_before_start_and_during_write_aborts_without_publishing`, `cancellation_during_finalization_is_classified_as_cancelled_for_success_and_failure`, `read_failure_is_reported_and_extract_aborts_workspace`, `control_for_another_plan_is_rejected_and_workspace_is_aborted` |
+| J03 | `verify_corpus_all_and_selected_entries_without_writing_files`, `verify_reports_checksum_mismatch_and_extract_aborts_without_result`, `verify_reports_size_mismatch_and_extract_aborts_without_result`, `verify_reports_invalid_compressed_data_and_extract_aborts`, `verify_rejects_trailing_complete_bytes_after_the_deflate_stream`, `already_cancelled_token_stops_verification`, `empty_plan_finishes_workspace_and_commits_zero_output_job` |
+| J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
+| I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
+
+### archive / CLI（17 件。archive 13、CLI 4）
+
+| 仕様 ID | テスト |
+| --- | --- |
+| I01 | `workspace::tests::workspace_is_private_exclusive_and_cleaned_on_drop`, `workspace::tests::symlinked_parent_inside_workspace_is_rejected_without_touching_target`, `archive::tests::list_entry_info_prefers_valid_unicode_path_and_keeps_raw_name`, `archive::tests::display_name_escapes_bidi_and_zero_width_format_characters`, `facade::file_input_is_read_only_range_addressed_and_reports_short_reads`, `facade::probe_list_verify_extract_export_and_close_the_corpus_end_to_end`（deflate 有効時）, `cli::probe_list_help_and_usage_exit_codes`, `cli::extract_selected_all_and_refuses_to_overwrite_existing_output` |
+| I02 | `facade::export_refuses_to_overwrite_and_retries_only_unsaved_items_without_reextracting`, `facade::export_to_an_unusable_destination_reports_every_item_as_not_saved`, `facade::export_cache_rechecks_targets_and_normalizes_destination_aliases`, `facade::export_rejects_symlinked_destination_root_and_internal_parents`, `cli::extract_selected_all_and_refuses_to_overwrite_existing_output` |
+| エラー段階 | `facade::facade_reports_plan_verify_and_extract_errors_with_stage_and_entry`, `facade::invalid_archives_report_probe_or_open_stage`, `cli::verify_reports_success_selection_and_corruption_with_exit_status` |
+| 名前・キャンセル | `facade::archive_control_can_cancel_and_memory_workspace_is_supported_through_the_facade`（deflate 有効時）, `cli::legacy_cp932_names_require_explicit_cli_opt_in_and_extract_after_decoding` |
+| feature 分離 | `facade::store_only_build_identifies_deflate_entries_as_unsupported`（`--no-default-features` 時） |
+
+既定機能での Rust テスト合計は **107 件**（codecs 31、formats 20、extract 39、archive 13、CLI 4）。`--no-default-features` の Store のみビルドでも archive の 12 件が通過し、Deflate 項目が `UnsupportedMethod(8)` になることを確認する。
+
+## 3. 実データ・相互運用の確認
+
+- 提供された `archive-design-examples.zip`（4,249 バイト、SHA-256 `ee4879f585ae326ca75f8d2611b59e286d648cb3754bf29bca17a694898eba4e`）を、5 項目すべて Deflate・単一ディスク・非暗号・フラグ 0 として索引化。README は 1,791 バイト、`overlap.zip` は 113 バイト、CRC-32 `B18EE14F`。
+- サンプル全件を CLI で展開し、システムの `unzip` が展開した 5 ファイルと `diff -r` で完全一致。作業領域は終了後に残っていない。
+- `overlap.zip` の `a.txt` は `XYXYXYX`（CRC-32 `74D7A560`）で、raw DEFLATE `8B 88 04 43 00` を自作デコーダーで復元。距離 3 の不正列 `8B 88 04 23 00` を `InvalidDistance(3)` で拒否。
+- 追加テストベクタは Python 3 の zlib で生成した raw DEFLATE（非圧縮、固定、動的、SYNC_FLUSH を含む複数ブロック）。zlib を実行時依存には含めない。
+
+### 独立レビューで行った追加検証（一時ハーネス、リポジトリ未収録）
+
+- codecs の読み取り専用レビューでは、Python zlib が生成した 788 本の raw DEFLATE ストリーム（空列、1 バイト、反復、乱数、32 KiB 超、圧縮レベル 0–9、`Z_FIXED`／`Z_HUFFMAN_ONLY`／`Z_RLE`／`Z_FILTERED`、窓サイズ −9、`Z_SYNC_FLUSH`／`Z_FULL_FLUSH` の複数ブロック）と 300 本の小規模乱択ストリームを比較し、一括結果と消費バイト数がすべて一致した。ストリーミング版も入力分割 11 種 × 出力分割 8 種で一致した。RFC 1951 上の確認済み不具合は報告されなかった。
+- security の読み取り専用レビューでは、サンプルに対する 400,000 回の変異入力で parse → plan → verify → extract（メモリ出力）を実行し、panic は発生しなかった。指摘された保存先リンク追従、ASCII 名と Unicode Path の不一致、ローカル extra の予算漏れ、削除済み export のキャッシュ誤報告、確定終盤のキャンセル分類は回帰テストを追加して修正済み。
+- これらは一時ディレクトリの外部ハーネスで得た追加証拠であり、`scripts/verify.sh` の一部ではない。恒久的な差分テスト／長時間ファジングの CI 化は未実施。
+
+## 4. Quint の実行結果
+
+詳細と全コマンドは [spec/quint/README.md](../spec/quint/README.md)。
+
+| モデル | コマンド（要約） | 実測 |
+| --- | --- | --- |
+| `job.qnt`（安全モデル） | `quint typecheck`、`quint test --backend=typescript --seed=42` | 型検査成功、11 テスト成功 |
+| `job.qnt`（安全モデル） | `quint run --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe` | 違反なし、1,000 トレース。Done 13、Cancelled 472、Failed 515、TooLate 12、Accepted 472、visible 13 |
+| `job_control_bad.qnt`（対照） | 同条件の `run` および `--max-steps=1`、`quint test` | 安全不変条件の違反を検出。1 ステップの反例は未検査のまま Done/visible。テスト 1 件成功 |
+| `job_phases.qnt`（段階 1） | 同条件の `run` | 違反なし。Done 12、Cancelled 491、Failed 497（付録の記録と一致） |
+| `ranges.qnt`（抽象範囲） | `quint typecheck`、`quint test`、`run --max-samples=1000 --max-steps=8 --invariant=safe` | 型検査成功、6 テスト成功、違反なし |
+
+Quint は乱択シミュレーションであり網羅検査ではない。`quint verify`（Apalache）は実行しておらず、Rust とのリファインメントや Quint Connect 再生も未実施。モデルは 1 項目・抽象 2 単位で、スレッドや実 I/O を含まない。
+
+## 5. Lean の実行結果
+
+詳細・定理対応・公理出力は [proofs/lean/README.md](../proofs/lean/README.md) を参照。
+
+```sh
+cd proofs/lean
+lake build
+```
+
+Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` は D01–D03（周期列との一致、拒否時の不変、上限）を、`Arcty.RingModel` は 32 KiB リングの読み戻し・履歴保存・コピー後履歴の一致（D04 参照性質）を、`Arcty.Examples` は設計書の具体例を `decide` で検査する。`sorry` / `admit` / 追加公理なし。主要定理の `#print axioms` は標準の `propext`、`Classical.choice`、`Quot.sound` のみ。
+
+**未達**: Charon/Aeneas による製品 Rust 関数の翻訳、翻訳結果への定理適用、部品結合、ターゲット別再生成、D05 の形式証明。Lean が検査しているのは参照モデルであって、配布 Rust バイナリの正しさではない。
+
+## 6. プラットフォーム検証
+
+| 対象 | コマンド | 結果 |
+| --- | --- | --- |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace` | 107 件成功 |
+| Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認） |
+| Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認） |
+| WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認） |
+
+Linux/Windows/WASM は交差コンパイル確認であり、実機でのファイル権限・リンク・文書プロバイダー・モバイル FFI の結合テストではない。UniFFI / Swift / Kotlin / Flutter バインディングは未実装。実機性能とキャンセル遅延も未測定。
+
+## 7. 既知の制約・未実施
+
+- ZIP32 単一ディスク・非暗号の Store/Deflate のみ。ZIP64、分割、暗号化、他方式、TAR/GZIP/LZH/7z/RAR は対象外で、明示エラーになる。
+- 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
+- 進捗イベント／スロットリング、セッションの `close` 中 Busy 状態、複数項目にまたがるジョブの Quint モデルは未実装。進捗は `Job::written()` と `Job::phase()` の観測に限る。
+- `verify` は ZIP の CRC/サイズを全項目持つため `NoIntegrityInformation` / `NotChecked` を返す実経路はまだない（公開結果型としては区別済み）。
+- `FsWorkspace` は新規の 0700 作業ディレクトリ内で、アーカイブ由来のリンクを作らず、既存のシンボリックリンクを拒否する。`export_to` も保存先ルート自体のシンボリックリンクを拒否し、保存先内部の親ディレクトリを一段ずつ作成して既存リンクを拒否し、最終ファイルは `create_new` で作成する。成功キャッシュは正規化した保存先とサイズ・更新時刻を記録し、削除・変更されたファイルは `Saved` と誤報告せず再試行する。ただし同じユーザー権限の別プロセスが作業領域や保存先を能動的に書き換える競合（TOCTOU）まで `openat`/`O_NOFOLLOW` 相当で排除する保証はない。信頼できる親ディレクトリと排他所有が前提。
+- 保存中の一時ファイル掃除に失敗した項目は `Unknown` となり、部分ファイルが残る。再試行時に利用者がそのファイルを削除するまで `NotSaved` になる場合がある。`sync_all` は呼ぶが、電源断・ネットワークファイルシステム上の完全な永続性やクローズ時エラーの回収は保証しない。
+- 作業領域の削除失敗は `Drop` で無視される。次回起動時の回収台帳・ログは未実装。
+- 大量のランダム入力による長時間ファジング、Miri、ベンチマーク、モバイル実機検証、外部実装との体系的な差分テストは未実施。ランダム生成テストは決定的な小規模ものに限る。
+- ライセンスは未決。依存クレート（`encoding_rs`、`unicode-normalization`、CLI の `ctrlc` と推移依存）の配布条件確認は未実施。

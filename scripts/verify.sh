@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Reproduce the local verification recorded in docs/verification.md.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+step() {
+    printf '\n==> %s\n' "$*"
+}
+
+step "Rust formatting"
+cargo fmt --all -- --check
+
+step "Rust clippy (all targets, warnings denied)"
+cargo clippy --workspace --all-targets -- -D warnings
+
+step "Rust workspace tests"
+cargo test --workspace
+
+step "Store-only feature build and tests"
+cargo clippy -p arcty-archive --all-targets --no-default-features -- -D warnings
+cargo test -p arcty-archive --no-default-features
+cargo check -p arcty-cli --no-default-features
+
+step "WebAssembly core compile check (if target installed)"
+if rustup target list --installed 2>/dev/null | grep -qx 'wasm32-unknown-unknown'; then
+    cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown
+else
+    echo "skipped: rustup target add wasm32-unknown-unknown"
+fi
+
+if command -v quint >/dev/null 2>&1; then
+    step "Quint typecheck"
+    quint typecheck spec/quint/job_phases.qnt
+    quint typecheck spec/quint/job.qnt
+    quint typecheck spec/quint/job_control_bad.qnt
+    quint typecheck spec/quint/ranges.qnt
+
+    step "Quint deterministic tests (safe job, ranges, intentional bad control)"
+    quint test spec/quint/job.qnt --backend=typescript --seed=42
+    quint test spec/quint/ranges.qnt --backend=typescript --seed=42
+    quint test spec/quint/job_control_bad.qnt --backend=typescript --seed=42
+
+    step "Quint seeded simulations (seed 42, 1000 traces, up to 8 steps)"
+    quint run spec/quint/job.qnt --backend=typescript --seed=42 \
+        --max-samples=1000 --max-steps=8 --invariant=safe
+    quint run spec/quint/job_phases.qnt --backend=typescript --seed=42 \
+        --max-samples=1000 --max-steps=8 --invariant=safe
+    quint run spec/quint/ranges.qnt --backend=typescript --seed=42 \
+        --max-samples=1000 --max-steps=8 --invariant=safe
+
+    step "Quint bad control must expose a violation (expected non-zero exit)"
+    if quint run spec/quint/job_control_bad.qnt --backend=typescript --seed=42 \
+        --max-samples=1000 --max-steps=1 --invariant=safe \
+        >"$TMP_DIR/quint-bad.log" 2>&1; then
+        echo "ERROR: bad control unexpectedly satisfied the safety invariant" >&2
+        exit 1
+    fi
+    if ! grep -q "violation" "$TMP_DIR/quint-bad.log"; then
+        cat "$TMP_DIR/quint-bad.log" >&2
+        echo "ERROR: bad control failed without reporting a violation" >&2
+        exit 1
+    fi
+    echo "bad control produced the expected safety violation"
+else
+    echo "skipped Quint: quint not installed"
+fi
+
+if command -v lake >/dev/null 2>&1; then
+    step "Lean 4 reference-model build and axiom audit"
+    (
+        cd proofs/lean
+        lake build
+        lake env lean CheckAxioms.lean >"$TMP_DIR/lean-axioms.log"
+        grep -q "axiom audit passed" "$TMP_DIR/lean-axioms.log"
+        echo "Lean axiom audit passed (only propext, Classical.choice, Quot.sound)."
+    )
+else
+    echo "skipped Lean: lake not installed"
+fi
+
+step "Verification complete"
+echo "See docs/verification.md for the scope and the unimplemented proof obligations."
+

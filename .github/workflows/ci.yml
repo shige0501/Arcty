@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Workspace tests
+        run: cargo test --workspace
+      - name: Store-only archive tests
+        run: cargo test -p arcty-archive --no-default-features
+
+  lint-and-portability:
+    name: lint, features and wasm compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p arcty-archive --all-targets --no-default-features -- -D warnings
+      - run: cargo check -p arcty-cli --no-default-features
+      - run: cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown
+
+  formal-models:
+    name: Quint models and Lean reference proofs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install Quint 0.35.0
+        run: npm install --global @informalsystems/quint@0.35.0
+      - name: Quint typecheck and deterministic tests
+        run: |
+          quint typecheck spec/quint/job_phases.qnt
+          quint typecheck spec/quint/job.qnt
+          quint typecheck spec/quint/job_control_bad.qnt
+          quint typecheck spec/quint/ranges.qnt
+          quint test spec/quint/job.qnt --backend=typescript --seed=42
+          quint test spec/quint/ranges.qnt --backend=typescript --seed=42
+          quint test spec/quint/job_control_bad.qnt --backend=typescript --seed=42
+      - name: Quint seeded simulations
+        run: |
+          quint run spec/quint/job.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
+          quint run spec/quint/job_phases.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
+          quint run spec/quint/ranges.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=8 --invariant=safe
+      - name: Quint intentional bad control must fail
+        run: |
+          if quint run spec/quint/job_control_bad.qnt --backend=typescript --seed=42 --max-samples=1000 --max-steps=1 --invariant=safe; then
+            echo "bad control unexpectedly satisfied safe"
+            exit 1
+          fi
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Lean build and axiom audit
+        working-directory: proofs/lean
+        run: |
+          lake build
+          lake env lean CheckAxioms.lean
+

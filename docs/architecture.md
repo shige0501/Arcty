@@ -87,7 +87,7 @@ let export = result.export_to(destination);
 
 - 32/64 ビット幅やエンディアンに依存しない。ZIP の多バイト値は明示的にリトルエンディアンで読む。
 - 位置と長さは最初から `u64`。加算は `checked_add`、スライス添字への変換は `usize::try_from` と範囲検査を経る。
-- メモリ確保は、件数・名前長・メタデータ長・出力上限を検査した後。入力全体を `Vec` に読み込まず、格納範囲をチャンク単位で読む。
+- メモリ確保は、件数・名前長・メタデータ長・出力上限を検査した後。中央ディレクトリだけでなくローカルヘッダーの extra も同じ累積メタデータ予算に計上する。入力全体を `Vec` に読み込まず、格納範囲をチャンク単位で読む。
 - ファイル I/O は `ArchiveInput`（ランダムアクセス読み取り）と `Workspace`（排他的ファイル作成）に隔離する。将来のシーク不能入力はアダプターが許可された上限付き一時ファイルへスプールする。コアは再読可能性だけを要求する。
 - モバイル文書プロバイダーの security-scoped URL、Android の ContentResolver、権限失効、リンク・再解析ポイントは OS アダプターの責務。コアの `SafeRelativePath` と相対操作はその前提を提供する。
 
@@ -95,6 +95,7 @@ let export = result.export_to(destination);
 
 - `FileInput` は読み取り専用ファイルを排他ロック付き `Mutex<File>` で保持し、任意位置から正確に読む。Unix/Windows で同じ標準 API を使う。
 - `FsWorkspace` はアプリが指定した信頼できる基底ディレクトリ配下に、プロセス ID・単調カウンタ・時刻から作る一意な作業ディレクトリを `create_dir` で排他作成する。ファイルは `create_new`、親ディレクトリは一段ずつ作成し、既存のリンクを追わない。
+- `export_to` は保存先ルート自体がシンボリックリンクなら拒否し、内部の親ディレクトリも一段ずつ `create_dir` して既存リンクを拒否し、最終ファイルを `create_new` で作る。成功キャッシュは正規化した保存先とサイズ・更新時刻を記録し、削除・変更されたファイルは再試行する。保存中の一時ファイル削除に失敗した場合は `Unknown` を返す。
 - 完成ディレクトリは `Drop` で再帰的に削除する。削除失敗はログに残せないため、利用側が明示的に管理できるよう `FinishedDirectory::path()` を公開する（次段階で回収台帳を追加）。
 - CLI は標準入出力とファイルシステムだけに依存し、同じ `Archive` API を使う。
 - 将来の UniFFI / Flutter バインディングは `archive` の公開窓口だけを包み、ジョブ ID・項目ページ・進捗・結果ハンドルを渡す。ファイル全体を往復させない。本コミット時点では Rust ライブラリと CLI まで。
@@ -102,7 +103,7 @@ let export = result.export_to(destination);
 ### 機能フラグ
 
 - `deflate` は既定で有効。無効にすると Store のみビルドでき、方式 8 の項目は `UnsupportedMethod(8)` として明示的に失敗する。
-- コアの `unsafe` は禁止。依存は `encoding_rs`（Windows-31J 名の変換）と `unicode-normalization`（衝突検査）だけ。圧縮・書庫解析の既存ライブラリは実行時依存に含めない。
+- コアの `unsafe` は禁止。ライブラリの実行時依存は `encoding_rs`（Windows-31J 名の変換）と `unicode-normalization`（衝突検査）だけ。CLI は Ctrl-C 通知に `ctrlc` を使う。圧縮・書庫解析の既存ライブラリは実行時依存に含めない。
 
 ## 5. エラーと観測
 
@@ -124,4 +125,3 @@ let export = result.export_to(destination);
 3. 新方式は `arcty-codecs` に状態機械として追加し、同じ `DecodeStatus`（入力待ち・出力待ち・完了）を守る。
 4. 保存名ポリシーは `arcty-extract::name` に追加し、パス衝突検査を再実行する。
 5. 各機能は仕様 ID と検証台帳（[verification.md](verification.md)）の行を追加してから実装する。
-

@@ -4,5 +4,6 @@
 *.olean
 *.ilean
 *.trace
+.lake/
 .quint/
 quint.log

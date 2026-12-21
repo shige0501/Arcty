@@ -168,3 +168,23 @@ fn decodes_riscv_bcj_filter() {
     }
     assert_eq!(decompress_xz(&decode("fd 37 7a 58 5a 00 00 04 e6 d6 b4 46 04 c1 7c 90 01 0b 00 21 01 16 00 00 00 00 00 00 f8 02 50 34 e0 00 8f 00 74 5d 00 77 80 30 02 e2 f7 80 21 0e e6 ac 06 3f b6 23 f6 2f f2 7b c8 50 61 f7 1c ad 30 1e 52 ea a3 ba ee 20 83 76 17 64 95 a5 27 6d 59 07 04 a1 35 8f fe 0b 76 b4 68 c3 e8 7b 81 90 dd e7 e2 e8 ca c4 47 9b a0 bf 07 e7 cf 2b 4a 5a 6e 39 f1 1e 0e 53 4b 63 48 47 da 87 52 2a 6f 22 42 ea d7 1e bc b6 02 37 1b 3e 45 94 e9 cf 86 e8 2d 00 c0 be 56 97 a9 ac 6e d9 b5 00 e6 82 3c ad a2 49 cc 59 00 01 98 01 90 01 00 00 d0 e2 82 b3 b1 c4 67 fb 02 00 00 00 00 04 59 5a"), 4096).unwrap(), expected);
 }
+
+#[test]
+fn malformed_and_truncated_xz_inputs_never_panic_and_respect_limit() {
+    let good = decode(CRC32);
+    let limit = 1024u64;
+    for length in 0..good.len() {
+        if let Ok(out) = decompress_xz(&good[..length], limit) {
+            assert!(out.len() as u64 <= limit);
+        }
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.clone();
+            mutated[index] ^= 1 << bit;
+            if let Ok(out) = decompress_xz(&mutated, limit) {
+                assert!(out.len() as u64 <= limit);
+            }
+        }
+    }
+}

@@ -6,4 +6,4 @@ package «arcty-lean-proofs» where
 
 @[default_target]
 lean_lib «ArctyProofs» where
-  roots := #[`ArctyProofs, `Backref, `RingBuffer, `Examples, `CheckAxioms]
+  roots := #[`ArctyProofs, `Backref, `RingBuffer, `Examples, `CheckAxioms, `BatchScheduler]

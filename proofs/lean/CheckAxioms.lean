@@ -2,6 +2,7 @@ import Lean
 import Backref
 import RingBuffer
 import Examples
+import BatchScheduler
 
 /-! Axiom audit for the executable reference-model proofs.
 
@@ -59,6 +60,10 @@ def auditedTheorems : List Name :=
   , `Arcty.RingModel.ringApplyMatch_rejects_bad_distance
   , `Arcty.RingModel.ringApplyMatch_rejects_bad_length
   , `Arcty.RingModel.ringApplyMatch_rejects_over_cap
+  , `Arcty.BatchModel.start_valid
+  , `Arcty.BatchModel.start_length_le
+  , `Arcty.BatchModel.finish_valid
+  , `Arcty.BatchModel.finish_valid_and_shorter
   ]
 
 run_cmd do

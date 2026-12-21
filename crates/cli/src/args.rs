@@ -9,10 +9,10 @@ pub(crate) const HELP: &str = "\
 Arcty - portable archive extraction library CLI
 
 USAGE:
-  arcty probe  <archive>
-  arcty list   <archive> [--page-size <1..=500>] [--legacy windows-31j]
-  arcty verify <archive> [--entry <ID>]... [--legacy windows-31j]
-  arcty extract <archive> --output <DIR> [--entry <ID>]... [--legacy windows-31j] [--work-dir <DIR>]
+  arcty probe  <path>... [--max-entries <N>]
+  arcty list   <path>... [--page-size <1..=500>] [--legacy windows-31j]
+  arcty verify <path>... [--entry <ID>]... [--legacy windows-31j] [--jobs <N>]
+  arcty extract <path>... -o <DIR> [--entry <ID>]... [--legacy windows-31j] [--work-dir <DIR>] [--jobs <N>]
   arcty export --workspace <DIR> --output <DIR>
   arcty --help
 
@@ -26,7 +26,9 @@ COMMANDS:
 OPTIONS:
   --entry <ID>       Select an entry ID from `list`; may be repeated or comma-separated. Default: all files.
   --legacy <ENC>     Explicitly decode unflagged non-ASCII names. Supported: windows-31j.
-  --output <DIR>     External destination for `extract` or `export`. Existing files are never overwritten.
+  -o, --output <DIR> External destination for `extract` or `export`. Existing files are never overwritten.
+                     For multiple files or a directory input, DIR is a batch root and each archive
+                     receives a deterministic unique subdirectory; a single file keeps DIR as its root.
   --work-dir <DIR>   Base for the private extraction workspace (default: system temporary directory).
   --workspace <DIR>  Retained workspace path printed by an incomplete `extract` (for `export`).
   --page-size <N>    Entries per list page (default: 100, maximum: 500).
@@ -34,7 +36,8 @@ OPTIONS:
   --max-file-size <BYTES>       Maximum size of one output file (default: 512MiB). Suffixes K/M/G/T are binary.
   --max-total-output <BYTES>    Maximum total output size (default: 1GiB).
   --max-normalized-bytes <BYTES> Memory budget for non-ZIP decoded payloads (default: 512MiB).
-  --jobs <N>         Worker threads for verify and small-entry parallel decode (0=auto, default: 0).
+  --jobs <N>         Worker threads for verify/extract (0=auto, default: 0). In multi-input or
+                     directory mode, workers process archives in parallel and each archive runs sequentially.
   -h, --help         Show this help.
 
 FORMATS:
@@ -83,7 +86,7 @@ impl Command {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
-    pub(crate) archive: Option<PathBuf>,
+    pub(crate) inputs: Vec<PathBuf>,
     pub(crate) output: Option<PathBuf>,
     pub(crate) work_dir: Option<PathBuf>,
     pub(crate) workspace: Option<PathBuf>,
@@ -99,7 +102,7 @@ pub(crate) struct Options {
 
 pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Options, String> {
     let mut options = Options {
-        archive: None,
+        inputs: Vec::new(),
         output: None,
         work_dir: None,
         workspace: None,
@@ -115,7 +118,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--output") => {
+            Some("-o" | "--output") => {
                 let value = args.next().ok_or("--output requires a directory")?;
                 options.output = Some(PathBuf::from(value));
             }
@@ -210,10 +213,7 @@ pub(crate) fn parse_options(args: impl Iterator<Item = OsString>) -> Result<Opti
                 return Err(format!("unknown option: {value}"));
             }
             _ => {
-                if options.archive.is_some() {
-                    return Err("unexpected extra positional argument".to_owned());
-                }
-                options.archive = Some(PathBuf::from(arg));
+                options.inputs.push(PathBuf::from(arg));
             }
         }
     }
@@ -284,10 +284,7 @@ mod tests {
             "4",
         ])
         .unwrap();
-        assert_eq!(
-            options.archive.as_deref(),
-            Some(std::path::Path::new("archive.7z"))
-        );
+        assert_eq!(options.inputs, [std::path::PathBuf::from("archive.7z")]);
         assert_eq!(options.entries, [EntryId(1), EntryId(3), EntryId(5)]);
         assert!(options.legacy);
         assert_eq!(options.page_size, 50);
@@ -316,7 +313,7 @@ mod tests {
             (vec!["--legacy", "utf-8"], "unsupported legacy encoding"),
             (vec!["--page-size", "0"], "between 1 and 500"),
             (vec!["--page-size", "501"], "between 1 and 500"),
-            (vec!["a", "b"], "extra positional"),
+            (vec!["--jobs", "257"], "between 0 and 256"),
             (vec!["--max-entries", "0"], "at least 1"),
             (vec!["--max-file-size", "0"], "at least 1 byte"),
             (vec!["--max-total-output", "huge"], "invalid size"),
@@ -329,6 +326,20 @@ mod tests {
             let error = parse(&args).unwrap_err();
             assert!(error.contains(expected), "{args:?}: {error}");
         }
+    }
+
+    #[test]
+    fn parses_multiple_inputs_and_short_output_option() {
+        let options = parse(&["a.zip", "dir/", "b.tar.gz", "-o", "out"]).unwrap();
+        assert_eq!(
+            options.inputs,
+            [
+                std::path::PathBuf::from("a.zip"),
+                std::path::PathBuf::from("dir/"),
+                std::path::PathBuf::from("b.tar.gz")
+            ]
+        );
+        assert_eq!(options.output.as_deref(), Some(std::path::Path::new("out")));
     }
 
     #[test]

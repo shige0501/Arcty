@@ -21,7 +21,7 @@ pub(super) fn index_limits(options: &Options) -> IndexLimits {
     }
 }
 
-pub(super) fn effective_jobs(options: &Options) -> usize {
+pub(crate) fn effective_jobs(options: &Options) -> usize {
     if options.jobs == 0 {
         std::thread::available_parallelism()
             .map(|count| count.get())

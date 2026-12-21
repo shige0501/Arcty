@@ -689,6 +689,99 @@ fn cli_limit_options_allow_large_indexes_and_reject_excess_output() {
     assert!(enough.status.success(), "{}", stderr(&enough));
 }
 
+#[test]
+fn batch_extracts_multiple_archives_and_directory_inputs_into_unique_subdirs() {
+    let temp = TestDir::new("batch");
+    let first = temp.path().join("first.zip");
+    let second = temp.path().join("second.zip");
+    fs::write(
+        &first,
+        build_multi_store_zip(&[(b"hello.txt", b"first archive")]),
+    )
+    .unwrap();
+    fs::write(
+        &second,
+        build_multi_store_zip(&[(b"hello.txt", b"second archive")]),
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "--jobs", "2", "--work-dir"])
+        .arg(temp.path().join("work"))
+        .arg("-o")
+        .arg(&out)
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert!(stdout(&extract).contains("batch summary: 2 succeeded, 0 failed"));
+    assert_eq!(
+        fs::read(out.join("first/hello.txt")).unwrap(),
+        b"first archive"
+    );
+    assert_eq!(
+        fs::read(out.join("second/hello.txt")).unwrap(),
+        b"second archive"
+    );
+    assert!(stdout(&extract).contains("destination:"));
+
+    // A directory input is scanned recursively, sorted, and skips the output
+    // and work directories even when they are nested under the input root.
+    let input = temp.path().join("inputs");
+    fs::create_dir_all(input.join("nested")).unwrap();
+    fs::write(
+        input.join("nested/one.zip"),
+        build_multi_store_zip(&[(b"a.txt", b"one")]),
+    )
+    .unwrap();
+    fs::write(
+        input.join("two.zip"),
+        build_multi_store_zip(&[(b"b.txt", b"two")]),
+    )
+    .unwrap();
+    let dir_out = input.join("out");
+    let dir_work = input.join("work");
+    let extract = Command::new(binary())
+        .arg("extract")
+        .arg("--jobs")
+        .arg("2")
+        .arg("--work-dir")
+        .arg(&dir_work)
+        .arg("-o")
+        .arg(&dir_out)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert!(stdout(&extract).contains("batch summary: 2 succeeded, 0 failed"));
+    assert_eq!(fs::read(dir_out.join("nested/one/a.txt")).unwrap(), b"one");
+    assert_eq!(fs::read(dir_out.join("two/b.txt")).unwrap(), b"two");
+    assert!(!dir_out.join("out").exists());
+
+    let verify = Command::new(binary())
+        .args(["verify", "--jobs", "2"])
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("batch summary: 2 succeeded, 0 failed"));
+    assert!(stdout(&verify).contains("verified 1/1 entries"));
+
+    let bad = temp.path().join("bad.zip");
+    fs::write(&bad, b"not an archive").unwrap();
+    let partial = Command::new(binary())
+        .args(["verify", "--jobs", "2"])
+        .arg(&first)
+        .arg(&bad)
+        .output()
+        .unwrap();
+    assert_eq!(partial.status.code(), Some(1));
+    assert!(stdout(&partial).contains("batch summary: 1 succeeded, 1 failed"));
+    assert!(stdout(&partial).contains("open failed"));
+}
+
 fn build_store_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
     build_multi_store_zip(&[(name, data)])
 }

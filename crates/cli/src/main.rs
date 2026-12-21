@@ -1,6 +1,7 @@
 //! Arcty command-line entry point and top-level dispatch.
 
 mod args;
+mod batch;
 mod commands;
 mod manifest;
 mod progress;
@@ -35,7 +36,7 @@ fn run() -> u8 {
         let Some(output) = options.output.clone() else {
             return usage_error("export requires --output <DIR>");
         };
-        if options.archive.is_some()
+        if !options.inputs.is_empty()
             || options.work_dir.is_some()
             || !options.entries.is_empty()
             || options.legacy
@@ -44,9 +45,13 @@ fn run() -> u8 {
         }
         return commands::resume_export(&workspace, &output);
     }
-    let Some(archive_path) = options.archive.clone() else {
+    if options.inputs.is_empty() {
         return usage_error("an archive path is required");
-    };
+    }
+    if batch::is_batch(&options) {
+        return batch::run(command, &options);
+    }
+    let archive_path = options.inputs[0].clone();
     match command {
         Command::Probe => {
             if options.output.is_some()

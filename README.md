@@ -70,6 +70,28 @@ cargo run -p arcty-cli -- list   crates/formats/tests/fixtures/lha/level2_lh7.lz
 cargo run -p arcty-cli -- list legacy.zip --legacy windows-31j
 ```
 
+### 複数入力・ディレクトリ入力（バッチ）
+
+`extract` は `-o` を `--output` の別名として受け付けます。単一ファイル入力では従来どおり `-o DIR` がそのまま展開先です。複数ファイル、またはディレクトリを渡した場合は **バッチモード** になり、`DIR` をバッチルートとして各アーカイブに一意なサブディレクトリを作ります。
+
+```sh
+# 単一ファイル: DIR 直下へ展開（従来と同じ）
+cargo run -p arcty-cli -- extract archive.zip -o /tmp/out
+
+# 複数ファイル: /tmp/out/<アーカイブ名>/ へ並列展開
+cargo run -p arcty-cli -- extract a.zip b.tar.gz --jobs 4 -o /tmp/out
+
+# ディレクトリ: 通常ファイルを再帰的にソートして並列処理
+cargo run -p arcty-cli -- extract archives/ --jobs 0 -o /tmp/out
+```
+
+- ディレクトリ入力は通常ファイルを再帰的に集め、出力先・作業ディレクトリ配下を除外します。シンボリックリンクはたどりません
+- バッチではアーカイブごとに worker を割り当て、各アーカイブ内の展開は逐次です（入れ子の並列過剰を避けるため）
+- `--jobs N` は総 worker 数の上限、`0` は自動（最大 8）です。単一ファイルでは従来どおりアーカイブ内の並列度にも使います
+- 出力サブディレクトリ名はアーカイブ名から拡張子を除いた相対パスで、衝突時は `-2`, `-3` を付けます
+- 1 アーカイブが失敗しても他のアーカイブは続行し、最後に `batch summary: X succeeded, Y failed` と終了コードで示します
+- これは将来の GUI が「1 コマンドで複数ジョブ」と「複数プロセス起動」の両方を扱えるよう、入力展開・worker 上限・出力名前空間・非上書きを共通規則にしています
+
 CLI の詳細は `cargo run -p arcty-cli -- --help`。終了コードは 0=成功、1=検証不一致・処理失敗・保存未完了、2=引数エラー、130=検証・展開・保存中の Ctrl-C によるキャンセル。`extract` は OS 一時領域の専用作業ディレクトリに検査済みファイルを作り、指定出力先へ上書きせずコピーする。
 
 端末で実行すると `verify` と `extract` は stderr に現在の項目番号・名前・バイト数・進捗率を表示する（100ms 間隔で更新し、完了時に項目ごとの行を確定）。パイプやテストなど stderr が端末でない場合は、既存の出力形式を保つため進捗行を抑止する。
@@ -178,7 +200,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 278 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 42 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 280 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 46 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01 生成物、RAR5 は RAR 7.12 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 

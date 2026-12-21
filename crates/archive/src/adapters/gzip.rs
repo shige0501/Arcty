@@ -161,35 +161,15 @@ pub(crate) fn open_gzip_spooled(
         false
     };
     if is_tar_name || looks_tar {
-        if spool_len > limits.max_normalized_bytes {
-            return Err(format_data(
-                stage,
-                format!(
-                    "GZIP+TAR index requires {} bytes, exceeding max-normalized-bytes {} (streaming TAR index is not yet available)",
-                    spool_len, limits.max_normalized_bytes
-                ),
-            ));
-        }
-        let mut bytes = vec![
-            0u8;
-            usize::try_from(spool_len).map_err(|_| {
-                format_data(stage, "GZIP+TAR spool is not addressable".to_owned())
-            })?
-        ];
-        spool_input.read_exact_at(0, &mut bytes).map_err(|error| {
-            format_data(stage, format!("could not read GZIP+TAR spool: {error}"))
-        })?;
-        if let Some(parts) =
-            super::tar::normalize_tar_lazy_if_valid(&bytes, spool_input.clone(), limits, stage)?
-        {
-            return Ok(Some(crate::archive::Archive::from_parts(
-                crate::archive::ArchiveFormat::TarGzip,
-                parts,
-            )));
-        }
-        if is_tar_name {
-            // Re-run the TAR parser to report the concrete structural error.
-            let _ = super::tar::normalize_tar(&bytes, limits, stage)?;
+        match super::tar::open_tar_direct(spool_input.clone(), limits, stage) {
+            Ok(parts) => {
+                return Ok(Some(crate::archive::Archive::from_parts(
+                    crate::archive::ArchiveFormat::TarGzip,
+                    parts,
+                )));
+            }
+            Err(error) if is_tar_name => return Err(error),
+            Err(_) => {}
         }
     }
     let raw_name = info

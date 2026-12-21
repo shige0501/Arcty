@@ -223,6 +223,13 @@ impl Archive {
                 warnings: Vec::new(),
             });
         }
+        if input.len() >= 512 {
+            let tar_prefix = adapters::read_prefix(&*input, 512, stage)?;
+            if adapters::tar::looks_like_tar_header(&tar_prefix) {
+                let parts = adapters::tar::open_tar_direct(input.clone(), limits, stage)?;
+                return Ok(Self::from_parts(ArchiveFormat::Tar, parts));
+            }
+        }
         if adapters::lz4::looks_like_lz4(&prefix) {
             return adapters::lz4::open_lz4_spooled(&*input, path_hint, limits, stage);
         }

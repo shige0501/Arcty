@@ -136,34 +136,15 @@ pub(crate) fn open_lz4_spooled(
         false
     };
     if is_tar_name || looks_tar {
-        if spool_len > limits.max_normalized_bytes {
-            return Err(format_data(
-                stage,
-                format!(
-                    "LZ4+TAR index requires {} bytes, exceeding max-normalized-bytes {} (streaming TAR index is not yet available)",
-                    spool_len, limits.max_normalized_bytes
-                ),
-            ));
-        }
-        let mut bytes = vec![
-            0u8;
-            usize::try_from(spool_len).map_err(|_| {
-                format_data(stage, "LZ4+TAR spool is not addressable".to_owned())
-            })?
-        ];
-        spool_input.read_exact_at(0, &mut bytes).map_err(|error| {
-            format_data(stage, format!("could not read LZ4+TAR spool: {error}"))
-        })?;
-        if let Some(parts) =
-            super::tar::normalize_tar_lazy_if_valid(&bytes, spool_input.clone(), limits, stage)?
-        {
-            return Ok(crate::archive::Archive::from_parts(
-                ArchiveFormat::TarLz4,
-                parts,
-            ));
-        }
-        if is_tar_name {
-            let _ = super::tar::normalize_tar(&bytes, limits, stage)?;
+        match super::tar::open_tar_direct(spool_input.clone(), limits, stage) {
+            Ok(parts) => {
+                return Ok(crate::archive::Archive::from_parts(
+                    ArchiveFormat::TarLz4,
+                    parts,
+                ));
+            }
+            Err(error) if is_tar_name => return Err(error),
+            Err(_) => {}
         }
     }
     let raw_name = path_hint

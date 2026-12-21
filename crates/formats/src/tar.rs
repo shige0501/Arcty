@@ -9,6 +9,8 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::input::ArchiveInput;
+
 pub use crate::zip::EntryKind;
 
 const BLOCK_SIZE: usize = 512;
@@ -109,6 +111,8 @@ pub enum TarError {
         /// Short description of the problem.
         reason: &'static str,
     },
+    /// The input adapter failed while reading headers or metadata.
+    Io { offset: u64, message: String },
     /// A configured resource limit would be exceeded.
     LimitExceeded {
         /// Which resource limit was hit.
@@ -150,6 +154,9 @@ impl fmt::Display for TarError {
             }
             Self::InvalidPax { offset, reason } => {
                 write!(f, "invalid pax extended header at offset {offset}: {reason}")
+            }
+            Self::Io { offset, message } => {
+                write!(f, "TAR input I/O failed at offset {offset}: {message}")
             }
             Self::LimitExceeded { resource, limit } => {
                 write!(f, "TAR limit exceeded for {resource} (limit {limit})")
@@ -237,6 +244,17 @@ impl TarArchive {
     /// block are ignored as end-of-archive padding. A non-empty partial block
     /// before the end marker is rejected as [`TarError::TruncatedHeader`].
     pub fn parse(input: &[u8], limits: &TarLimits) -> Result<Self, TarError> {
+        Self::parse_reader(&SliceTarReader(input), limits)
+    }
+
+    /// Parse TAR metadata from a repeatable input adapter without reading
+    /// member payloads. Headers, GNU/pax metadata and padding are validated;
+    /// each returned entry points at its data range in the original input.
+    pub fn parse_input(input: &dyn ArchiveInput, limits: &TarLimits) -> Result<Self, TarError> {
+        Self::parse_reader(&InputTarReader(input), limits)
+    }
+
+    fn parse_reader<R: TarReader>(reader: &R, limits: &TarLimits) -> Result<Self, TarError> {
         let mut entries = Vec::new();
         let mut position = 0usize;
         let mut metadata_used = 0u64;
@@ -247,17 +265,19 @@ impl TarArchive {
         let mut gnu_longlink: Option<Vec<u8>> = None;
 
         loop {
-            if position == input.len() {
+            if position == reader.len() {
                 break;
             }
-            let available = input.len() - position;
+            let available = reader.len().saturating_sub(position);
             if available < BLOCK_SIZE {
                 return Err(TarError::TruncatedHeader {
                     offset: position,
                     available,
                 });
             }
-            let header = &input[position..position + BLOCK_SIZE];
+            let mut header_buf = [0u8; BLOCK_SIZE];
+            reader.read_at(position, &mut header_buf)?;
+            let header = &header_buf;
             if header.iter().all(|&byte| byte == 0) {
                 // POSIX uses two zero blocks; some writers emit only one or add
                 // record padding. Treat the first all-zero block as the end.
@@ -282,8 +302,10 @@ impl TarArchive {
                         resource: TarResource::MetadataBytes,
                         limit: limits.max_metadata_bytes,
                     })?;
-                let (data_end, padded_end) = data_extent(data_start, header_size, input.len())?;
-                let payload = &input[data_start..data_end];
+                let (data_end, padded_end) = data_extent(data_start, header_size, reader.len())?;
+                let mut payload = vec![0u8; data_end - data_start];
+                reader.read_at(data_start, &mut payload)?;
+                let payload = payload.as_slice();
                 match typeflag {
                     b'L' => {
                         let name = trim_trailing_nuls(payload);
@@ -402,7 +424,7 @@ impl TarArchive {
                     limit: limits.max_total_data_bytes,
                 })?;
 
-            let (data_end, padded_end) = data_extent(data_start, size, input.len())?;
+            let (data_end, padded_end) = data_extent(data_start, size, reader.len())?;
             entries.push(TarEntry {
                 raw_name,
                 link_name,
@@ -458,6 +480,47 @@ impl<'a> IntoIterator for &'a TarArchive {
 
     fn into_iter(self) -> Self::IntoIter {
         self.entries.iter()
+    }
+}
+
+trait TarReader {
+    fn len(&self) -> usize;
+    fn read_at(&self, offset: usize, buffer: &mut [u8]) -> Result<(), TarError>;
+}
+
+struct SliceTarReader<'a>(&'a [u8]);
+
+impl TarReader for SliceTarReader<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn read_at(&self, offset: usize, buffer: &mut [u8]) -> Result<(), TarError> {
+        let end = offset.checked_add(buffer.len()).ok_or(TarError::Io {
+            offset: offset as u64,
+            message: "offset overflows".to_owned(),
+        })?;
+        let source = self.0.get(offset..end).ok_or(TarError::TruncatedHeader {
+            offset,
+            available: self.0.len().saturating_sub(offset),
+        })?;
+        buffer.copy_from_slice(source);
+        Ok(())
+    }
+}
+
+struct InputTarReader<'a>(&'a dyn ArchiveInput);
+
+impl TarReader for InputTarReader<'_> {
+    fn len(&self) -> usize {
+        usize::try_from(self.0.len()).unwrap_or(usize::MAX)
+    }
+    fn read_at(&self, offset: usize, buffer: &mut [u8]) -> Result<(), TarError> {
+        self.0
+            .read_exact_at(offset as u64, buffer)
+            .map_err(|error| TarError::Io {
+                offset: error.offset,
+                message: error.message,
+            })
     }
 }
 

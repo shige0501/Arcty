@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use arcty_codecs::bzip2::decompress_bzip2_to_sink;
+use arcty_codecs::bzip2::decompress_bzip2_reader_to_sink;
 use arcty_codecs::crc32::Crc32;
 use arcty_formats::{
     ArchiveEntry, ArchiveIndex, ArchiveInput, ByteRange, CompressionMethod, DescriptorKind,
@@ -26,13 +26,34 @@ fn is_tar_bz2_name(path: &Path) -> bool {
     name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz")
 }
 
+struct SequentialReader<'a> {
+    input: &'a dyn ArchiveInput,
+    offset: u64,
+}
+
+impl std::io::Read for SequentialReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.input.len().saturating_sub(self.offset);
+        if remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let count = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        self.input
+            .read_exact_at(self.offset, &mut buf[..count])
+            .map_err(|error| std::io::Error::other(error.message))?;
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+
 pub(crate) fn open_bzip2_spooled(
     input: &dyn ArchiveInput,
     path_hint: Option<&Path>,
     limits: &IndexLimits,
     stage: ErrorStage,
 ) -> Result<crate::archive::Archive, ArchiveError> {
-    let compressed = super::read_all_bounded(input, limits, stage)?;
     let (mut spool_file, spool_path) = spool::create_spool()
         .map_err(|error| format_data(stage, format!("could not create bzip2 spool: {error}")))?;
     let mut spool_crc = Crc32::new();
@@ -45,7 +66,11 @@ pub(crate) fn open_bzip2_spooled(
             spool_crc.update(bytes);
             Ok(())
         };
-        if let Err(error) = decompress_bzip2_to_sink(&compressed, u64::MAX, &mut sink) {
+        if let Err(error) = decompress_bzip2_reader_to_sink(
+            SequentialReader { input, offset: 0 },
+            u64::MAX,
+            &mut sink,
+        ) {
             spool::discard_spool(spool_file, &spool_path);
             return Err(format_data(stage, format!("bzip2: {error}")));
         }

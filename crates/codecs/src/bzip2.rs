@@ -27,6 +27,7 @@ pub enum Bz2Error {
         produced: u64,
     },
     Sink(String),
+    Io(String),
 }
 
 impl fmt::Display for Bz2Error {
@@ -49,14 +50,25 @@ impl fmt::Display for Bz2Error {
                 "bzip2 output limit {limit} exceeded (already produced {produced})"
             ),
             Self::Sink(message) => write!(f, "bzip2 output sink failed: {message}"),
+            Self::Io(message) => write!(f, "bzip2 input read failed: {message}"),
         }
     }
 }
 
 impl std::error::Error for Bz2Error {}
 
+enum BitSource<'a> {
+    Slice(&'a [u8]),
+    Reader {
+        reader: Box<dyn std::io::Read + 'a>,
+        buffer: Vec<u8>,
+        pos: usize,
+        eof: bool,
+    },
+}
+
 struct Bits<'a> {
-    data: &'a [u8],
+    source: BitSource<'a>,
     byte: usize,
     bit: u8,
 }
@@ -64,14 +76,63 @@ struct Bits<'a> {
 impl<'a> Bits<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self {
-            data,
+            source: BitSource::Slice(data),
+            byte: 0,
+            bit: 0,
+        }
+    }
+
+    fn new_reader(reader: Box<dyn std::io::Read + 'a>) -> Self {
+        Self {
+            source: BitSource::Reader {
+                reader,
+                buffer: Vec::new(),
+                pos: 0,
+                eof: false,
+            },
             byte: 0,
             bit: 0,
         }
     }
 
     fn read_bit(&mut self) -> Result<u32, Bz2Error> {
-        let byte = *self.data.get(self.byte).ok_or(Bz2Error::Truncated)?;
+        let byte = match &mut self.source {
+            BitSource::Slice(data) => *data.get(self.byte).ok_or(Bz2Error::Truncated)?,
+            BitSource::Reader {
+                reader,
+                buffer,
+                pos,
+                eof,
+            } => {
+                if self.bit == 0 {
+                    if *pos >= buffer.len() {
+                        if *eof {
+                            return Err(Bz2Error::Truncated);
+                        }
+                        let mut chunk = [0u8; 65_536];
+                        let count = loop {
+                            match reader.read(&mut chunk) {
+                                Ok(count) => break count,
+                                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                                Err(error) => return Err(Bz2Error::Io(error.to_string())),
+                            }
+                        };
+                        if count == 0 {
+                            *eof = true;
+                            return Err(Bz2Error::Truncated);
+                        }
+                        buffer.clear();
+                        buffer.extend_from_slice(&chunk[..count]);
+                        *pos = 0;
+                    }
+                    let value = buffer[*pos];
+                    *pos += 1;
+                    value
+                } else {
+                    buffer[*pos - 1]
+                }
+            }
+        };
         let value = u32::from((byte >> (7 - self.bit)) & 1);
         self.bit += 1;
         if self.bit == 8 {
@@ -366,22 +427,20 @@ fn decode_block(
 }
 
 /// Decode one or more concatenated bzip2 streams into a bounded sink.
-pub fn decompress_bzip2_to_sink(
-    input: &[u8],
+fn decode_bzip2_streams(
+    bits: &mut Bits<'_>,
     max_output: u64,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<u64, Bz2Error> {
-    let mut bits = Bits::new(input);
     let mut total_output = 0u64;
     let mut streams = 0usize;
     loop {
-        if bits.byte == input.len() && bits.bit == 0 {
-            if streams == 0 {
-                return Err(Bz2Error::Truncated);
-            }
-            return Ok(total_output);
-        }
-        let b = bits.read_bits(8)?;
+        let b = match bits.read_bits(8) {
+            Ok(value) => value,
+            Err(Bz2Error::Truncated) if streams > 0 && bits.bit == 0 => return Ok(total_output),
+            Err(Bz2Error::Truncated) if streams == 0 => return Err(Bz2Error::Truncated),
+            Err(error) => return Err(error),
+        };
         let z = bits.read_bits(8)?;
         let h = bits.read_bits(8)?;
         let level = bits.read_bits(8)?;
@@ -415,7 +474,7 @@ pub fn decompress_bzip2_to_sink(
             }
             let orig_ptr = bits.read_bits(24)? as usize;
             let in_use_16 = bits.read_bits(16)?;
-            let output = decode_block(&mut bits, block_crc, orig_ptr, in_use_16)?;
+            let output = decode_block(bits, block_crc, orig_ptr, in_use_16)?;
             combined_crc = combined_crc.rotate_left(1) ^ block_crc;
             let next_total = total_output
                 .checked_add(output.len() as u64)
@@ -436,12 +495,29 @@ pub fn decompress_bzip2_to_sink(
                 }
             }
         }
-        if bits.byte == input.len() {
-            return Ok(total_output);
-        }
         // Another stream starts on the next byte boundary; loop to validate
         // its BZh header and combined CRC before emitting its blocks.
     }
+}
+
+/// Decode one or more concatenated bzip2 streams from a slice into a sink.
+pub fn decompress_bzip2_to_sink(
+    input: &[u8],
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, Bz2Error> {
+    let mut bits = Bits::new(input);
+    decode_bzip2_streams(&mut bits, max_output, sink)
+}
+
+/// Decode bzip2 streams from a `Read` source without retaining compressed input.
+pub fn decompress_bzip2_reader_to_sink<R: std::io::Read>(
+    reader: R,
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, Bz2Error> {
+    let mut bits = Bits::new_reader(Box::new(reader));
+    decode_bzip2_streams(&mut bits, max_output, sink)
 }
 
 /// Decode a bzip2 stream into memory (bounded by `max_output`).

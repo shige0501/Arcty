@@ -686,6 +686,133 @@ fn rar5_compressed_encrypted_and_rar4_cases_fail_explicitly() {
     ));
 }
 
+fn sevenz_fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/sevenz")
+        .join(name);
+    fs::read(path).expect("read 7z fixture")
+}
+
+#[test]
+fn supports_7z_copy_lzma2_and_solid_archives() {
+    for fixture in ["copy_unencoded.7z", "lzma2_encoded.7z", "lzma2_solid.7z"] {
+        let bytes = sevenz_fixture(fixture);
+        let probe = Archive::probe_bytes(&bytes).unwrap();
+        assert_eq!(probe.format, ArchiveFormat::SevenZ, "{fixture}");
+        assert_eq!(probe.entry_count, 9, "{fixture}");
+        let archive = Archive::open_bytes(bytes).unwrap();
+        assert_eq!(archive.format(), ArchiveFormat::SevenZ);
+        let plan = archive
+            .plan(Selection::All, &PlanOptions::default())
+            .unwrap();
+        assert_eq!(plan.entries().len(), 7, "{fixture}");
+        let report = archive.verify(&plan).unwrap();
+        let verified = report
+            .entries
+            .iter()
+            .filter(|entry| entry.outcome.is_verified())
+            .count();
+        assert_eq!(verified, 6, "{fixture}: only empty.txt lacks a CRC");
+        let empty = report
+            .entries
+            .iter()
+            .find(|entry| entry.path.as_str() == "empty.txt")
+            .unwrap();
+        assert_eq!(empty.outcome, VerificationOutcome::NoIntegrityInformation);
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(
+            completed.workspace.files["alpha.txt"],
+            b"hello, 7z! Copy method stores these bytes verbatim.\n"
+        );
+        assert_eq!(completed.workspace.files["beta.txt"].len(), 123);
+        assert_eq!(completed.workspace.files["gamma.bin"].len(), 7493);
+        assert!(completed.workspace.files["empty.txt"].is_empty());
+        assert_eq!(
+            completed.workspace.files["日本語ファイル.txt"],
+            "日本語のファイル名と内容。\n".as_bytes()
+        );
+        assert_eq!(
+            completed.workspace.files["dir/nested.txt"],
+            b"nested file\n"
+        );
+        assert_eq!(
+            completed.workspace.files["dir/subdir/deep.txt"],
+            b"deep file\n"
+        );
+        assert!(control.job().is_visible());
+    }
+}
+
+#[test]
+fn supports_7z_large_lzma2_and_lzma_variants() {
+    let bytes = sevenz_fixture("lzma2_large.7z");
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    let data = &completed.workspace.files["large_repeat.bin"];
+    assert_eq!(data.len(), 4_526_500);
+    assert!(data.ends_with(b"chunk-marker-01099-"));
+
+    for fixture in ["lzma_unencoded.7z", "lzma_encoded.7z", "lzma_solid.7z"] {
+        let archive = Archive::open_bytes(sevenz_fixture(fixture)).unwrap();
+        let plan = archive
+            .plan(Selection::single(EntryId(3)), &PlanOptions::default())
+            .unwrap();
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(
+            completed.workspace.files["alpha.txt"],
+            b"hello, 7z! Copy method stores these bytes verbatim.\n",
+            "{fixture}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_7z_filters_encryption_and_split_volumes_fail_explicitly() {
+    let bcj = sevenz_fixture("bcj.7z");
+    let error = Archive::open_bytes(bcj).unwrap_err();
+    assert_eq!(error.stage, ErrorStage::Open);
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Format(FormatErrorKind::UnsupportedMethod(_))
+    ));
+
+    for fixture in [
+        "encrypted_data.7z",
+        "encrypted_header.7z",
+        "split_first_volume.7z.001",
+    ] {
+        let error = Archive::open_bytes(sevenz_fixture(fixture)).unwrap_err();
+        assert_eq!(error.stage, ErrorStage::Open, "{fixture}");
+        let expected_encrypted = fixture.starts_with("encrypted_");
+        if expected_encrypted {
+            assert!(
+                matches!(error.kind, ErrorKind::Format(FormatErrorKind::Encrypted)),
+                "{fixture}: {error:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    error.kind,
+                    ErrorKind::Format(FormatErrorKind::MissingVolume)
+                ),
+                "{fixture}: {error:?}"
+            );
+        }
+    }
+}
+
 fn build_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
     for (name, data) in entries {

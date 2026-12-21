@@ -617,6 +617,23 @@ fn probe_input(
             warnings: archive.warnings,
         });
     }
+    if input.len() >= 512 {
+        let mut tar_block = [0u8; 512];
+        input.read_exact_at(0, &mut tar_block).map_err(|error| {
+            ArchiveError::io(
+                stage,
+                format!("could not read TAR header: {}", error.message),
+            )
+        })?;
+        if adapters::tar::looks_like_tar_header(&tar_block) {
+            let entry_count = adapters::tar::probe_tar_direct(input, limits, stage)?;
+            return Ok(ProbeReport {
+                format: ArchiveFormat::Tar,
+                entry_count,
+                warnings: Vec::new(),
+            });
+        }
+    }
     let bytes = adapters::read_all_bounded(input, limits, stage)?;
     let (format, normalized) = adapters::normalize_bytes(&bytes, path_hint, limits, stage)?;
     let archive = Archive::from_normalized(format, normalized, limits, stage)?;

@@ -1761,3 +1761,19 @@ fn detects_cpio_inside_unix_compress() {
         .unwrap();
     assert_eq!(completed.workspace.files["hello.txt"], b"hi Z\n");
 }
+
+#[test]
+fn tar_probe_is_streamed_beyond_normalized_limit() {
+    let payload = vec![b'a'; 4096];
+    let bytes = build_tar(&[("big.bin", &payload)]);
+    let temp = TestDir::new("tar-probe");
+    let path = temp.path().join("big.tar");
+    fs::write(&path, bytes).unwrap();
+    let limits = arcty_formats::IndexLimits {
+        max_normalized_bytes: 128,
+        ..arcty_formats::IndexLimits::default()
+    };
+    let probe = Archive::probe_file_with_index_limits(&path, &limits).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Tar);
+    assert_eq!(probe.entry_count, 1);
+}

@@ -161,6 +161,17 @@ fn format_tar(stage: ErrorStage, error: TarError) -> ArchiveError {
 
 /// Cheap first-block check used by the GZIP spool path before committing to a
 /// TAR index. A full parse still validates checksums and every header.
+/// Probe a plain TAR without reading its full contents into memory.
+pub(crate) fn probe_tar_direct(
+    input: &dyn arcty_formats::ArchiveInput,
+    limits: &arcty_formats::IndexLimits,
+    stage: ErrorStage,
+) -> Result<usize, ArchiveError> {
+    let tar = TarArchive::parse_input(input, &tar_limits(limits))
+        .map_err(|error| format_tar(stage, error))?;
+    Ok(tar.entries().len())
+}
+
 pub(crate) fn looks_like_tar_header(block: &[u8]) -> bool {
     if block.len() < 512 {
         return false;

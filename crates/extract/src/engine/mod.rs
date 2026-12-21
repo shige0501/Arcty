@@ -1,0 +1,469 @@
+//! Verification and transactional extraction use cases.
+
+use std::fmt;
+
+use arcty_codecs::crc32::Crc32;
+use arcty_codecs::CodecError;
+use arcty_formats::{ArchiveInput, CompressionMethod, EntryId};
+
+use crate::job::{CancelToken, ExtractionControl, JobError, JobPhase};
+use crate::path::SafeRelativePath;
+use crate::plan::{ExtractionPlan, PlannedEntry};
+
+mod extract;
+mod verify;
+
+pub use extract::{extract_into, extract_into_with_progress, extract_into_with_progress_parallel};
+pub use verify::{verify, verify_parallel, verify_with_progress};
+
+/// Integrity or decompression failure for one entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IntegrityFailure {
+    ChecksumMismatch { expected: u32, actual: u32 },
+    SizeMismatch { expected: u64, actual: u64 },
+    SizeLimitExceeded { expected: u64, limit: u64 },
+    InvalidCompressedData(CodecError),
+}
+
+impl fmt::Display for IntegrityFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ChecksumMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "CRC-32 mismatch: expected {expected:08x}, actual {actual:08x}"
+                )
+            }
+            Self::SizeMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "size mismatch: expected {expected} bytes, decoded {actual}"
+                )
+            }
+            Self::SizeLimitExceeded { expected, limit } => {
+                write!(
+                    f,
+                    "decoded output would exceed declared size {expected} (limit {limit})"
+                )
+            }
+            Self::InvalidCompressedData(error) => write!(f, "invalid compressed data: {error}"),
+        }
+    }
+}
+
+/// Per-entry outcome of a non-writing verification run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerificationOutcome {
+    Verified { bytes: u64 },
+    Mismatch { failure: IntegrityFailure },
+    NoIntegrityInformation,
+    NotChecked { reason: String },
+}
+
+/// Live progress notification emitted by verification and extraction.
+///
+/// Events are advisory: they never change transaction state and a slow
+/// observer only delays the worker that called it. `bytes` counts verified or
+/// written output bytes, never compressed input bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgressEvent {
+    EntryStarted {
+        entry: EntryId,
+        path: SafeRelativePath,
+        index: usize,
+        total_entries: usize,
+        uncompressed_size: u64,
+        total_bytes: u64,
+    },
+    EntryProgress {
+        entry: EntryId,
+        bytes: u64,
+        uncompressed_size: u64,
+        total_written: u64,
+        total_bytes: u64,
+    },
+    EntryFinished {
+        entry: EntryId,
+        index: usize,
+        total_entries: usize,
+        bytes: u64,
+        total_written: u64,
+    },
+}
+
+impl VerificationOutcome {
+    pub const fn is_verified(&self) -> bool {
+        matches!(self, Self::Verified { .. })
+    }
+
+    pub const fn bytes(&self) -> u64 {
+        match self {
+            Self::Verified { bytes } => *bytes,
+            _ => 0,
+        }
+    }
+}
+
+/// Verification result for one planned entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryVerification {
+    pub id: EntryId,
+    pub path: SafeRelativePath,
+    pub outcome: VerificationOutcome,
+}
+
+/// Report over exactly the entries in a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationReport {
+    pub entries: Vec<EntryVerification>,
+}
+
+impl VerificationReport {
+    pub fn is_all_verified(&self) -> bool {
+        self.entries.iter().all(|entry| entry.outcome.is_verified())
+    }
+
+    pub fn mismatches(&self) -> impl Iterator<Item = &EntryVerification> {
+        self.entries
+            .iter()
+            .filter(|entry| matches!(entry.outcome, VerificationOutcome::Mismatch { .. }))
+    }
+}
+
+/// Failure of a verify or extract operation as a whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractError {
+    Cancelled {
+        entry: Option<EntryId>,
+    },
+    Input {
+        entry: Option<EntryId>,
+        offset: u64,
+        message: String,
+    },
+    Output {
+        entry: Option<EntryId>,
+        operation: &'static str,
+        message: String,
+    },
+    Integrity {
+        entry: EntryId,
+        failure: IntegrityFailure,
+    },
+    UnsupportedMethod {
+        entry: EntryId,
+        method: u16,
+    },
+    Job(JobError),
+    ControlMismatch {
+        expected: u64,
+        actual: u64,
+    },
+}
+
+impl fmt::Display for ExtractError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled { entry } => {
+                if let Some(id) = entry {
+                    write!(f, "extraction cancelled at entry {}", id.0)
+                } else {
+                    f.write_str("extraction cancelled")
+                }
+            }
+            Self::Input {
+                entry,
+                offset,
+                message,
+            } => {
+                if let Some(id) = entry {
+                    write!(f, "entry {}: ", id.0)?;
+                }
+                write!(f, "input read failed at offset {offset}: {message}")
+            }
+            Self::Output {
+                entry,
+                operation,
+                message,
+            } => {
+                if let Some(id) = entry {
+                    write!(f, "entry {}: ", id.0)?;
+                }
+                write!(f, "workspace {operation} failed: {message}")
+            }
+            Self::Integrity { entry, failure } => {
+                write!(f, "entry {}: {failure}", entry.0)
+            }
+            Self::UnsupportedMethod { entry, method } => {
+                write!(
+                    f,
+                    "entry {}: compression method {method} is unsupported",
+                    entry.0
+                )
+            }
+            Self::Job(error) => write!(f, "job error: {error}"),
+            Self::ControlMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "control expects {expected} bytes but plan requires {actual}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ExtractError {}
+
+impl From<JobError> for ExtractError {
+    fn from(error: JobError) -> Self {
+        Self::Job(error)
+    }
+}
+
+/// Metadata for one file in a committed extraction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletedFile {
+    pub id: EntryId,
+    pub path: SafeRelativePath,
+    pub bytes: u64,
+    pub crc32: u32,
+}
+
+/// A committed extraction: only values of this type carry a finished workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletedExtraction<F> {
+    pub workspace: F,
+    pub files: Vec<CompletedFile>,
+}
+
+#[allow(dead_code)]
+enum DecodeFailure {
+    Cancelled,
+    Input { offset: u64, message: String },
+    Codec(CodecError),
+    Sink(ExtractError),
+    Unsupported(u16),
+}
+
+/// Per-job scratch storage reused across entries. The 32 KiB DEFLATE history
+/// and the 16 KiB/64 KiB streaming buffers are allocated once instead of once
+/// per small file.
+struct DecoderReuse {
+    #[cfg(feature = "deflate")]
+    deflate: Option<arcty_codecs::deflate::DeflateDecoder>,
+    #[cfg(feature = "deflate")]
+    input_buffer: Box<[u8; 16_384]>,
+    #[cfg(feature = "deflate")]
+    output_buffer: Box<[u8; 65_536]>,
+}
+
+#[allow(clippy::derivable_impls)]
+impl Default for DecoderReuse {
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "deflate")]
+            deflate: None,
+            #[cfg(feature = "deflate")]
+            input_buffer: Box::new([0u8; 16_384]),
+            #[cfg(feature = "deflate")]
+            output_buffer: Box::new([0u8; 65_536]),
+        }
+    }
+}
+
+fn check_integrity(
+    entry: &PlannedEntry,
+    actual: u64,
+    actual_crc: u32,
+) -> Result<bool, IntegrityFailure> {
+    if actual != entry.uncompressed_size {
+        return Err(IntegrityFailure::SizeMismatch {
+            expected: entry.uncompressed_size,
+            actual,
+        });
+    }
+    if !entry.has_integrity {
+        return Ok(false);
+    }
+    if actual_crc != entry.crc32 {
+        return Err(IntegrityFailure::ChecksumMismatch {
+            expected: entry.crc32,
+            actual: actual_crc,
+        });
+    }
+    Ok(true)
+}
+
+fn codec_failure(entry: &PlannedEntry, error: CodecError) -> IntegrityFailure {
+    match error {
+        CodecError::OutputLimitExceeded { limit, .. } => IntegrityFailure::SizeLimitExceeded {
+            expected: entry.uncompressed_size,
+            limit,
+        },
+        other => IntegrityFailure::InvalidCompressedData(other),
+    }
+}
+
+fn decode_failure(entry: &PlannedEntry, failure: DecodeFailure) -> ExtractError {
+    match failure {
+        DecodeFailure::Cancelled => ExtractError::Cancelled {
+            entry: Some(entry.id),
+        },
+        DecodeFailure::Input { offset, message } => ExtractError::Input {
+            entry: Some(entry.id),
+            offset,
+            message,
+        },
+        DecodeFailure::Codec(error) => ExtractError::Integrity {
+            entry: entry.id,
+            failure: codec_failure(entry, error),
+        },
+        DecodeFailure::Sink(error) => error,
+        DecodeFailure::Unsupported(method) => ExtractError::UnsupportedMethod {
+            entry: entry.id,
+            method,
+        },
+    }
+}
+
+fn stream_entry<F>(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+    cancel: &CancelToken,
+    on_output: &mut F,
+    reuse: &mut DecoderReuse,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    #[cfg(not(feature = "deflate"))]
+    let _ = reuse;
+    if cancel.is_cancelled() {
+        return Err(DecodeFailure::Cancelled);
+    }
+    if entry.decoded {
+        stream_store(input, entry, cancel, on_output)?;
+        if cancel.is_cancelled() {
+            return Err(DecodeFailure::Cancelled);
+        }
+        return Ok(());
+    }
+    match entry.method {
+        CompressionMethod::Store => stream_store(input, entry, cancel, on_output)?,
+        CompressionMethod::Deflate => {
+            #[cfg(feature = "deflate")]
+            {
+                stream_deflate(input, entry, cancel, on_output, reuse)?;
+            }
+            #[cfg(not(feature = "deflate"))]
+            {
+                return Err(DecodeFailure::Unsupported(8));
+            }
+        }
+        CompressionMethod::Other(method) => return Err(DecodeFailure::Unsupported(method)),
+        CompressionMethod::Gzip
+        | CompressionMethod::Lha(_)
+        | CompressionMethod::SevenZip(_)
+        | CompressionMethod::Rar(_) => return Err(DecodeFailure::Unsupported(u16::MAX)),
+    }
+    if cancel.is_cancelled() {
+        return Err(DecodeFailure::Cancelled);
+    }
+    Ok(())
+}
+
+fn stream_store<F>(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+    cancel: &CancelToken,
+    on_output: &mut F,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    let mut buffer = [0u8; 65_536];
+    let mut offset = entry.data_range.offset();
+    let mut remaining = entry.data_range.len();
+    while remaining > 0 {
+        if cancel.is_cancelled() {
+            return Err(DecodeFailure::Cancelled);
+        }
+        let count = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
+        input
+            .read_exact_at(offset, &mut buffer[..count])
+            .map_err(|error| DecodeFailure::Input {
+                offset: error.offset,
+                message: error.message,
+            })?;
+        on_output(&buffer[..count]).map_err(DecodeFailure::Sink)?;
+        offset += count as u64;
+        remaining -= count as u64;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "deflate")]
+fn stream_deflate<F>(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+    cancel: &CancelToken,
+    on_output: &mut F,
+    reuse: &mut DecoderReuse,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    use arcty_codecs::deflate::{DecodeStatus, DeflateDecoder};
+
+    let DecoderReuse {
+        deflate,
+        input_buffer,
+        output_buffer,
+    } = reuse;
+    let decoder = deflate.get_or_insert_with(|| DeflateDecoder::with_output_limit(0));
+    decoder.reset_with_output_limit(entry.uncompressed_size);
+    let mut offset = entry.data_range.offset();
+    let mut remaining = entry.data_range.len();
+    let mut feed_more = true;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(DecodeFailure::Cancelled);
+        }
+        let chunk = if feed_more && remaining > 0 {
+            let count = usize::try_from(remaining.min(input_buffer.len() as u64))
+                .unwrap_or(input_buffer.len());
+            input
+                .read_exact_at(offset, &mut input_buffer[..count])
+                .map_err(|error| DecodeFailure::Input {
+                    offset: error.offset,
+                    message: error.message,
+                })?;
+            offset += count as u64;
+            remaining -= count as u64;
+            &input_buffer[..count]
+        } else {
+            &[]
+        };
+        let outcome = decoder
+            .decode(chunk, &mut output_buffer[..])
+            .map_err(DecodeFailure::Codec)?;
+        if outcome.produced_output > 0 {
+            on_output(&output_buffer[..outcome.produced_output]).map_err(DecodeFailure::Sink)?;
+        }
+        match outcome.status {
+            DecodeStatus::Finished => {
+                if decoder.stream_bytes_consumed() != entry.data_range.len() {
+                    return Err(DecodeFailure::Codec(CodecError::TrailingData));
+                }
+                return Ok(());
+            }
+            DecodeStatus::NeedOutput => feed_more = false,
+            DecodeStatus::NeedInput => {
+                if remaining == 0 {
+                    return Err(DecodeFailure::Codec(CodecError::UnexpectedEof));
+                }
+                feed_more = true;
+            }
+        }
+    }
+}

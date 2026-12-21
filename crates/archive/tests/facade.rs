@@ -1938,4 +1938,10 @@ fn supports_cab_uncompressed_and_mszip_folders() {
             "{name}"
         );
     }
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab/plain.cab");
+    let mut corrupted = fs::read(path).unwrap();
+    // The first CFDATA header starts at the folder's coffCabStart (92).
+    corrupted[92] ^= 0xFF;
+    assert!(Archive::open_bytes(corrupted).is_err());
 }

@@ -15,6 +15,24 @@ use crate::archive::ArchiveFormat;
 use crate::error::{ArchiveError, ErrorStage};
 use crate::spool;
 
+#[allow(clippy::chunks_exact_to_as_chunks)]
+fn cabinet_checksum(data: &[u8], seed: u32) -> u32 {
+    let mut checksum = seed;
+    let mut chunks = data.chunks_exact(4);
+    for chunk in &mut chunks {
+        checksum ^= u32::from_le_bytes(chunk.try_into().unwrap());
+    }
+    let tail = chunks.remainder();
+    if tail.len() == 3 {
+        checksum ^= (u32::from(tail[0]) << 16) | (u32::from(tail[1]) << 8) | u32::from(tail[2]);
+    } else if tail.len() == 2 {
+        checksum ^= (u32::from(tail[0]) << 8) | u32::from(tail[1]);
+    } else if tail.len() == 1 {
+        checksum ^= u32::from(tail[0]);
+    }
+    checksum
+}
+
 pub(crate) fn looks_like_cab(bytes: &[u8]) -> bool {
     bytes.starts_with(b"MSCF")
 }
@@ -102,8 +120,22 @@ pub(crate) fn open_cab_spooled(
                 .checked_add(cb_data)
                 .filter(|&end| end <= bytes.len())
                 .ok_or_else(|| format_data(stage, "CAB data block is truncated".to_owned()))?;
-            let _ = checksum;
             let block = &bytes[data_start..data_end];
+            if checksum != 0 {
+                let header = [
+                    cb_data as u8,
+                    (cb_data >> 8) as u8,
+                    cb_uncomp as u8,
+                    (cb_uncomp >> 8) as u8,
+                ];
+                let actual = cabinet_checksum(block, cabinet_checksum(&header, 0));
+                if actual != checksum {
+                    return Err(format_data(
+                        stage,
+                        format!("CAB CFDATA checksum mismatch: expected {checksum:08x}, actual {actual:08x}"),
+                    ));
+                }
+            }
             if method == 0 {
                 if cb_data != cb_uncomp {
                     return Err(format_data(

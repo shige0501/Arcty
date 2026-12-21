@@ -267,6 +267,8 @@ struct DecoderReuse {
     #[cfg(feature = "deflate")]
     deflate: Option<arcty_codecs::deflate::DeflateDecoder>,
     #[cfg(feature = "deflate")]
+    deflate64: Option<arcty_codecs::deflate64::Deflate64Decoder>,
+    #[cfg(feature = "deflate")]
     input_buffer: Box<[u8; 16_384]>,
     #[cfg(feature = "deflate")]
     output_buffer: Box<[u8; 65_536]>,
@@ -278,6 +280,8 @@ impl Default for DecoderReuse {
         Self {
             #[cfg(feature = "deflate")]
             deflate: None,
+            #[cfg(feature = "deflate")]
+            deflate64: None,
             #[cfg(feature = "deflate")]
             input_buffer: Box::new([0u8; 16_384]),
             #[cfg(feature = "deflate")]
@@ -377,6 +381,16 @@ where
             #[cfg(not(feature = "deflate"))]
             {
                 return Err(DecodeFailure::Unsupported(8));
+            }
+        }
+        CompressionMethod::Deflate64 => {
+            #[cfg(feature = "deflate")]
+            {
+                stream_deflate64(input, entry, cancel, on_output, reuse)?;
+            }
+            #[cfg(not(feature = "deflate"))]
+            {
+                return Err(DecodeFailure::Unsupported(9));
             }
         }
         CompressionMethod::Bzip2 => stream_bzip2(input, entry, cancel, on_output)?,
@@ -692,8 +706,77 @@ where
         deflate,
         input_buffer,
         output_buffer,
+        ..
     } = reuse;
     let decoder = deflate.get_or_insert_with(|| DeflateDecoder::with_output_limit(0));
+    decoder.reset_with_output_limit(entry.uncompressed_size);
+    let mut offset = entry.data_range.offset();
+    let mut remaining = entry.data_range.len();
+    let mut feed_more = true;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(DecodeFailure::Cancelled);
+        }
+        let chunk = if feed_more && remaining > 0 {
+            let count = usize::try_from(remaining.min(input_buffer.len() as u64))
+                .unwrap_or(input_buffer.len());
+            input
+                .read_exact_at(offset, &mut input_buffer[..count])
+                .map_err(|error| DecodeFailure::Input {
+                    offset: error.offset,
+                    message: error.message,
+                })?;
+            offset += count as u64;
+            remaining -= count as u64;
+            &input_buffer[..count]
+        } else {
+            &[]
+        };
+        let outcome = decoder
+            .decode(chunk, &mut output_buffer[..])
+            .map_err(DecodeFailure::Codec)?;
+        if outcome.produced_output > 0 {
+            on_output(&output_buffer[..outcome.produced_output]).map_err(DecodeFailure::Sink)?;
+        }
+        match outcome.status {
+            DecodeStatus::Finished => {
+                if decoder.stream_bytes_consumed() != entry.data_range.len() {
+                    return Err(DecodeFailure::Codec(CodecError::TrailingData));
+                }
+                return Ok(());
+            }
+            DecodeStatus::NeedOutput => feed_more = false,
+            DecodeStatus::NeedInput => {
+                if remaining == 0 {
+                    return Err(DecodeFailure::Codec(CodecError::UnexpectedEof));
+                }
+                feed_more = true;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "deflate")]
+fn stream_deflate64<F>(
+    input: &dyn ArchiveInput,
+    entry: &PlannedEntry,
+    cancel: &CancelToken,
+    on_output: &mut F,
+    reuse: &mut DecoderReuse,
+) -> Result<(), DecodeFailure>
+where
+    F: FnMut(&[u8]) -> Result<(), ExtractError>,
+{
+    use arcty_codecs::deflate::DecodeStatus;
+    use arcty_codecs::deflate64::Deflate64Decoder;
+
+    let DecoderReuse {
+        deflate64,
+        input_buffer,
+        output_buffer,
+        ..
+    } = reuse;
+    let decoder = deflate64.get_or_insert_with(|| Deflate64Decoder::with_output_limit(0));
     decoder.reset_with_output_limit(entry.uncompressed_size);
     let mut offset = entry.data_range.offset();
     let mut remaining = entry.data_range.len();

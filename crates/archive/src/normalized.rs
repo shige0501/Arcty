@@ -124,7 +124,9 @@ pub(crate) fn build(
             && !entry.encrypted
             && matches!(
                 entry.method,
-                CompressionMethod::Store | CompressionMethod::Deflate
+                CompressionMethod::Store
+                    | CompressionMethod::Deflate
+                    | CompressionMethod::Deflate64
             ) {
             // An adapter without payload must never look like a directly
             // decodable Store/Deflate entry.

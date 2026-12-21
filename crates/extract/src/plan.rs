@@ -332,7 +332,7 @@ fn validate_capabilities(entry: &ArchiveEntry) -> Result<(), PlanError> {
         | CompressionMethod::Lzma
         | CompressionMethod::Xz
         | CompressionMethod::Zstd => Ok(()),
-        CompressionMethod::Deflate => {
+        CompressionMethod::Deflate | CompressionMethod::Deflate64 => {
             #[cfg(feature = "deflate")]
             {
                 Ok(())
@@ -341,7 +341,7 @@ fn validate_capabilities(entry: &ArchiveEntry) -> Result<(), PlanError> {
             {
                 Err(PlanError {
                     entry: Some(id),
-                    kind: PlanErrorKind::UnsupportedMethod(8),
+                    kind: PlanErrorKind::UnsupportedMethod(entry.method.as_u16()),
                 })
             }
         }

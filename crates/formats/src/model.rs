@@ -21,6 +21,7 @@ impl fmt::Display for EntryId {
 pub enum CompressionMethod {
     Store,
     Deflate,
+    Deflate64,
     Bzip2,
     Lzma,
     Xz,
@@ -37,6 +38,7 @@ impl CompressionMethod {
         match raw {
             0 => Self::Store,
             8 => Self::Deflate,
+            9 => Self::Deflate64,
             12 => Self::Bzip2,
             14 => Self::Lzma,
             95 => Self::Xz,
@@ -49,6 +51,7 @@ impl CompressionMethod {
         match self {
             Self::Store => 0,
             Self::Deflate => 8,
+            Self::Deflate64 => 9,
             Self::Bzip2 => 12,
             Self::Lzma => 14,
             Self::Xz => 95,
@@ -64,6 +67,7 @@ impl fmt::Display for CompressionMethod {
         match self {
             Self::Store => f.write_str("store"),
             Self::Deflate => f.write_str("deflate"),
+            Self::Deflate64 => f.write_str("deflate64"),
             Self::Bzip2 => f.write_str("bzip2"),
             Self::Lzma => f.write_str("lzma"),
             Self::Xz => f.write_str("xz"),
@@ -220,10 +224,13 @@ mod tests {
     fn method_display_and_zip_numeric_mapping() {
         assert_eq!(CompressionMethod::from_u16(0), CompressionMethod::Store);
         assert_eq!(CompressionMethod::from_u16(8), CompressionMethod::Deflate);
+        assert_eq!(CompressionMethod::from_u16(9), CompressionMethod::Deflate64);
         assert_eq!(CompressionMethod::from_u16(12), CompressionMethod::Bzip2);
         assert_eq!(CompressionMethod::from_u16(14), CompressionMethod::Lzma);
         assert_eq!(CompressionMethod::Store.as_u16(), 0);
         assert_eq!(CompressionMethod::Deflate.as_u16(), 8);
+        assert_eq!(CompressionMethod::Deflate64.as_u16(), 9);
+        assert_eq!(CompressionMethod::Deflate64.to_string(), "deflate64");
         assert_eq!(CompressionMethod::Other(12).as_u16(), 12);
         assert_eq!(CompressionMethod::Bzip2.as_u16(), 12);
         assert_eq!(CompressionMethod::Lzma.as_u16(), 14);

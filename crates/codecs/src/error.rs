@@ -19,7 +19,8 @@ pub enum CodecError {
     InvalidHuffmanCode,
     /// A decoded symbol is not legal in the current table.
     InvalidSymbol(u16),
-    /// A back-reference points before the available history or beyond 32 KiB.
+    /// A back-reference points before the available history or beyond the
+    /// decoder's history window (32 KiB for DEFLATE, 64 KiB for Deflate64).
     InvalidDistance(u32),
     /// A match length is outside the DEFLATE range (kept for API symmetry).
     InvalidLength(u16),

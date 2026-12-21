@@ -9,11 +9,11 @@ mod bit;
 mod huffman;
 
 pub use bit::BitReader;
+pub(crate) use bit::Cursor;
+pub(crate) use huffman::HuffmanTable;
 
 use crate::error::{CodecError, HuffmanError};
 use crate::lz77::{HistoryWindow, WINDOW_SIZE};
-use bit::Cursor;
-use huffman::HuffmanTable;
 
 /// Result of one decoder call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,6 +321,7 @@ impl DeflateDecoder {
                         self.cursor,
                         &mut self.lit_table,
                         &mut self.dist_table,
+                        30,
                     ) {
                         None => return Ok(DecodeStatus::NeedInput),
                         Some(Err(error)) => return Err(error),
@@ -509,7 +510,7 @@ fn build_fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
 
 /// Fixed Huffman tables are immutable and identical for every DEFLATE block.
 /// Cache them once; cloning a table only clones the shared symbol Arc.
-fn fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
+pub(crate) fn fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
     static CACHE: std::sync::OnceLock<Result<(HuffmanTable, HuffmanTable), CodecError>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(build_fixed_tables).clone()
@@ -518,18 +519,19 @@ fn fixed_tables() -> Result<(HuffmanTable, HuffmanTable), CodecError> {
 /// Speculatively parse a complete dynamic header. `None` means more bits are
 /// required; the caller's cursor is untouched in every case.
 #[allow(clippy::option_option)]
-fn parse_dynamic_header(
+pub(crate) fn parse_dynamic_header(
     data: &[u8],
     start: Cursor,
     lit_table: &mut HuffmanTable,
     dist_table: &mut HuffmanTable,
+    max_distance_symbols: usize,
 ) -> Option<Result<Cursor, CodecError>> {
     let mut cursor = start;
     let header = cursor.read_bits(data, 14)?;
     let hlit = (header & 0x1F) as usize + 257;
     let hdist = ((header >> 5) & 0x1F) as usize + 1;
     let hclen = ((header >> 10) & 0x0F) as usize + 4;
-    if hlit > 286 || hdist > 30 {
+    if hlit > 286 || hdist > max_distance_symbols {
         return Some(Err(CodecError::Huffman(HuffmanError::TooManySymbols)));
     }
 

@@ -786,6 +786,55 @@ fn build_store_zip(name: &[u8], data: &[u8]) -> Vec<u8> {
     build_multi_store_zip(&[(name, data)])
 }
 
+fn build_single_method_zip(name: &[u8], method: u16, data: &[u8], compressed: &[u8]) -> Vec<u8> {
+    let crc = crc32(data);
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&20u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&method.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(compressed);
+    let cd_offset = bytes.len() as u32;
+    let mut central = Vec::new();
+    central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+    central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&method.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(name);
+    let cd_size = central.len() as u32;
+    bytes.extend_from_slice(&central);
+    bytes.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&cd_size.to_le_bytes());
+    bytes.extend_from_slice(&cd_offset.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
+}
+
 fn build_multi_store_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut central = Vec::new();
@@ -1489,4 +1538,40 @@ fn extract_deb_data_unix_compress_member() {
         .unwrap();
     assert!(extract.status.success(), "{}", stderr(&extract));
     assert_eq!(fs::read(out.join("z.txt")).unwrap(), b"hello Z deb tar\n");
+}
+
+#[test]
+fn extract_and_verify_zip_deflate64_entry_through_cli() {
+    let temp = TestDir::new("zip-deflate64");
+    let path = temp.path().join("method9.zip");
+    let data = vec![b'A'; 100];
+    let compressed = [115u8, 28, 5, 3, 0, 0];
+    fs::write(
+        &path,
+        build_single_method_zip(b"a100.txt", 9, &data, &compressed),
+    )
+    .unwrap();
+    let list = Command::new(binary())
+        .arg("list")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(list.status.success(), "{}", stderr(&list));
+    assert!(stdout(&list).contains("deflate64"), "{}", stdout(&list));
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 1/1 entries"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&out)
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("a100.txt")).unwrap(), data);
 }

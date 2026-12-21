@@ -3,13 +3,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use arcty_archive::CompressionMethod;
+#[cfg(feature = "deflate")]
+use arcty_archive::EntryKind;
 use arcty_archive::{
     Archive, ArchiveError, ArchiveFormat, CancelToken, EntryId, ErrorKind, ErrorStage,
     ExportStatus, ExtractionControl, FileInput, MemoryWorkspace, PathError, PlanErrorKind,
     PlanOptions, Selection, VerificationOutcome,
 };
-#[cfg(feature = "deflate")]
-use arcty_archive::{CompressionMethod, EntryKind};
 use arcty_codecs::crc32::crc32;
 use arcty_formats::{ArchiveInput, FormatErrorKind};
 
@@ -1150,6 +1151,123 @@ fn build_gzip(data: &[u8], name: Option<&str>) -> Vec<u8> {
 
 fn build_store_zip(entries: &[(&str, &[u8], Option<u32>)]) -> Vec<u8> {
     build_store_zip_with_gap(entries, &[])
+}
+
+/// Single-entry ZIP with an explicit method and pre-compressed payload.
+fn build_single_method_zip(name: &[u8], method: u16, data: &[u8], compressed: &[u8]) -> Vec<u8> {
+    let crc = crc32(data);
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&20u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&method.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&crc.to_le_bytes());
+    bytes.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(compressed);
+    let cd_offset = bytes.len() as u32;
+    let mut central = Vec::new();
+    central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+    central.extend_from_slice(&((3u16 << 8) | 20).to_le_bytes());
+    central.extend_from_slice(&20u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&method.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&crc.to_le_bytes());
+    central.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&0u16.to_le_bytes());
+    central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes());
+    central.extend_from_slice(&0u32.to_le_bytes());
+    central.extend_from_slice(name);
+    let cd_size = central.len() as u32;
+    bytes.extend_from_slice(&central);
+    bytes.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&cd_size.to_le_bytes());
+    bytes.extend_from_slice(&cd_offset.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
+}
+
+#[cfg(feature = "deflate")]
+#[test]
+fn zip_method9_deflate64_is_listed_verified_and_extracted() {
+    // Fixed-Huffman Deflate64: literal 'A', length code 285 with extra 96
+    // (length 99) at distance 1, then end-of-block. Output is 100 'A' bytes.
+    let data = vec![b'A'; 100];
+    let compressed = [115u8, 28, 5, 3, 0, 0];
+    let bytes = build_single_method_zip(b"a100.txt", 9, &data, &compressed);
+    let probe = Archive::probe_bytes(&bytes).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::Zip);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries[0].name, "a100.txt");
+    assert_eq!(page.entries[0].method, CompressionMethod::Deflate64);
+    assert_eq!(page.entries[0].kind, EntryKind::File);
+    assert_eq!(
+        page.entries[0].compressed_size,
+        Some(compressed.len() as u64)
+    );
+    assert_eq!(page.entries[0].uncompressed_size, Some(data.len() as u64));
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    assert_eq!(
+        report.entries[0].outcome,
+        VerificationOutcome::Verified { bytes: 100 }
+    );
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["a100.txt"], data);
+
+    // A corrupted compressed payload fails integrity verification instead of
+    // producing the declared bytes.
+    let mut corrupted = build_single_method_zip(b"a100.txt", 9, &data, &compressed);
+    let payload_start = 30 + b"a100.txt".len();
+    corrupted[payload_start] ^= 0x01;
+    let archive = Archive::open_bytes(corrupted).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(!report.is_all_verified());
+}
+
+#[cfg(not(feature = "deflate"))]
+#[test]
+fn store_only_build_rejects_deflate64_entries_explicitly() {
+    let bytes = build_single_method_zip(b"a100.txt", 9, &[b'A'; 100], &[115, 28, 5, 3, 0, 0]);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    assert_eq!(
+        archive.list(0, 10).entries[0].method,
+        CompressionMethod::Deflate64
+    );
+    let error = archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap_err();
+    assert!(matches!(
+        error.kind,
+        ErrorKind::Plan(PlanErrorKind::UnsupportedMethod(9))
+    ));
 }
 
 fn build_store_zip_with_gap(entries: &[(&str, &[u8], Option<u32>)], gap: &[u8]) -> Vec<u8> {

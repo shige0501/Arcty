@@ -10,6 +10,8 @@ pub mod crc16;
 pub mod crc32;
 #[cfg(feature = "deflate")]
 pub mod deflate;
+#[cfg(feature = "deflate")]
+pub mod deflate64;
 pub mod error;
 #[cfg(feature = "deflate")]
 pub mod gzip;
@@ -27,6 +29,8 @@ pub use compress::{
     decompress_compress, decompress_compress_reader_to_sink, decompress_compress_to_sink,
     CompressError,
 };
+#[cfg(feature = "deflate")]
+pub use deflate64::{decompress_deflate64, Deflate64Decoder};
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]
 pub use gzip::{

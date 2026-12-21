@@ -562,6 +562,33 @@ impl Archive {
         )
     }
 
+    /// Open a multi-cabinet `.cab` set in cabinet order. Each path must refer
+    /// to one cabinet of the same set (`setID` equal and cabinet indices
+    /// consecutive). Files continued across cabinets are returned once with
+    /// their complete content. Uncompressed, MSZIP and LZX folders are
+    /// supported; Quantum and split compressed CFDATA blocks are rejected.
+    pub fn open_cab_files<P: AsRef<Path>>(
+        paths: &[P],
+        limits: &IndexLimits,
+    ) -> Result<Self, ArchiveError> {
+        let mut cabinets = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path = path.as_ref();
+            let input = crate::input::FileInput::open(path).map_err(|error| {
+                ArchiveError::io(
+                    ErrorStage::Open,
+                    format!("could not open CAB part {}: {error}", path.display()),
+                )
+            })?;
+            cabinets.push(adapters::read_all_bounded(
+                &input,
+                limits,
+                ErrorStage::Open,
+            )?);
+        }
+        adapters::cab::open_cab_multi_spooled(&cabinets, limits, ErrorStage::Open)
+    }
+
     /// Build a session from any repeatable input adapter.
     pub fn from_input(
         input: Arc<dyn ArchiveInput>,

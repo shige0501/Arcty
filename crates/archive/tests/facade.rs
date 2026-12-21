@@ -1253,7 +1253,7 @@ fn zip_method9_deflate64_is_listed_verified_and_extracted() {
     let page = archive.list(0, 10);
     assert_eq!(page.entries[0].name, "a100.txt");
     assert_eq!(page.entries[0].method, CompressionMethod::Deflate64);
-    assert_eq!(page.entries[0].kind, EntryKind::File);
+    assert_eq!(page.entries[0].kind, arcty_archive::EntryKind::File);
     assert_eq!(
         page.entries[0].compressed_size,
         Some(compressed.len() as u64)
@@ -2489,4 +2489,31 @@ fn supports_cab_lzx_folders_with_e8_and_multiple_blocks() {
             0x43, 0x21,
         ]
     );
+}
+
+#[test]
+fn supports_multi_cabinet_sets_across_parts() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let paths = [
+        base.join("multi_volume.p1.cab"),
+        base.join("multi_volume.p2.cab"),
+    ];
+    let archive = Archive::open_cab_files(&paths, &arcty_formats::IndexLimits::default()).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].name, "ones");
+    assert_eq!(page.entries[0].uncompressed_size, Some(512));
+    assert_eq!(page.entries[0].kind, arcty_archive::EntryKind::File);
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["ones"], vec![1u8; 512]);
+    let reversed = [paths[1].clone(), paths[0].clone()];
+    assert!(Archive::open_cab_files(&reversed, &arcty_formats::IndexLimits::default()).is_err());
 }

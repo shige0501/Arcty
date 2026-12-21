@@ -23,9 +23,19 @@ test fixtures are covered by the same notice.
 Both archives were independently extracted with 7-Zip 25.01 during fixture
 preparation and the expected bytes are reconstructed in the Arcty facade test.
 
+`multi_volume.p1.cab` (512 bytes) and `multi_volume.p2.cab` (216 bytes) are
+libarchive's `test_read_format_cab_multi.p1.cab.uu` and
+`test_read_format_cab_multi.p2.cab.uu` fixtures (same libarchive origin and
+BSD-2-Clause notice). The two cabinets share set ID 437 and contain the
+512-byte uncompressed file `ones` (all bytes `0x01`), split across the two
+parts. The facade test opens them in order with `Archive::open_cab_files` and
+compares the combined output with 7-Zip 25.01's extraction result.
+
 SHA-256:
 
 ```text
 e0e679fc38b64ee633dd9d162518f498f70252a10b7670ec7932dfe750cbcea8  lzx.cab
 94e940b88b42e83f62847e728c47e4fa86bebed7f34913d8822279f618f248f8  lzx_e8.cab
+0dad014b11a122d08a4cb7aca1c76f8bd07cc730f0f7733bc1a885464d5ba33f  multi_volume.p1.cab
+4f92ee4ff26d063fd99c28b62f638982d8c6c9d9f82fabef52e8607a8ffa038d  multi_volume.p2.cab
 ```

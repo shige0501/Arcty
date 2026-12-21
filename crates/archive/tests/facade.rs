@@ -1744,3 +1744,20 @@ fn supports_unix_compress_z_and_tar_z() {
         .unwrap();
     assert_eq!(completed.workspace.files["c.txt"], b"hello compress tar\n");
 }
+
+#[test]
+fn detects_cpio_inside_unix_compress() {
+    let bytes = decode_hex("1f 9d 90 30 6e 04 84 11 03 86 c1 83 04 11 e2 88 11 86 06 c2 87 10 23 26 94 08 b1 06 c5 8b 18 29 86 91 88 a6 0c 1b 36 6f 5c d0 c1 43 07 00 9a 34 20 b4 28 00 c0 72 a0 c0 82 10 61 66 9c 89 50 26 cd 9b 38 23 8a 91 48 45 4a 90 24 4c 8a 48 09 41 94 25 4b");
+    let probe = Archive::probe_bytes(&bytes).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::CompressCpio);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["hello.txt"], b"hi Z\n");
+}

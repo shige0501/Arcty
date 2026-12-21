@@ -21,6 +21,7 @@ const FILTER_POWERPC: u64 = 0x05;
 const FILTER_IA64: u64 = 0x06;
 const FILTER_ARMTHUMB: u64 = 0x08;
 const FILTER_ARM64: u64 = 0x0A;
+const FILTER_RISCV: u64 = 0x0B;
 const FILTER_SPARC: u64 = 0x09;
 const CRC64_POLY: u64 = 0xC96C_5795_D787_0F42;
 
@@ -239,6 +240,67 @@ pub fn arm64_bcj_decode(data: &mut [u8], now_pos: u32) {
             data[index..index + 4].copy_from_slice(&out.to_le_bytes());
         }
         index += 4;
+    }
+}
+
+/// Decode RISC-V JAL and AUIPC pairs (32-bit instruction stream).
+pub fn riscv_bcj_decode(data: &mut [u8], now_pos: u32) {
+    if data.len() < 8 {
+        return;
+    }
+    let size = data.len() - 8;
+    let mut i = 0usize;
+    while i <= size {
+        let first = u32::from(data[i]);
+        if first == 0xEF {
+            let b1 = u32::from(data[i + 1]);
+            if b1 & 0x0D != 0 {
+                i += 2;
+                continue;
+            }
+            let b2 = u32::from(data[i + 2]);
+            let b3 = u32::from(data[i + 3]);
+            let pc = now_pos.wrapping_add(i as u32);
+            let mut addr = ((b1 & 0xF0) << 13) | (b2 << 9) | (b3 << 1);
+            addr = addr.wrapping_sub(pc);
+            data[i + 1] = ((b1 & 0x0F) | ((addr >> 8) & 0xF0)) as u8;
+            data[i + 2] =
+                (((addr >> 16) & 0x0F) | ((addr >> 7) & 0x10) | ((addr << 4) & 0xE0)) as u8;
+            data[i + 3] = (((addr >> 4) & 0x7F) | ((addr >> 13) & 0x80)) as u8;
+            i += 4;
+            continue;
+        }
+        if first & 0x7F == 0x17 {
+            let inst = u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+            let inst2;
+            if inst & 0xE80 != 0 {
+                inst2 = u32::from_le_bytes(data[i + 4..i + 8].try_into().unwrap());
+                if (((inst << 8) ^ inst2.wrapping_sub(3)) & 0xF8003) != 0 {
+                    i += 6;
+                    continue;
+                }
+                let addr = (inst & 0xFFFF_F000).wrapping_add(inst2 >> 20);
+                let new_inst = 0x17 | (2 << 7) | (inst2 << 12);
+                let new_inst2 = addr;
+                data[i..i + 4].copy_from_slice(&new_inst.to_le_bytes());
+                data[i + 4..i + 8].copy_from_slice(&new_inst2.to_le_bytes());
+            } else {
+                let inst2_rs1 = inst >> 27;
+                if inst.wrapping_sub(0x3117) << 18 >= (inst2_rs1 & 0x1D) {
+                    i += 4;
+                    continue;
+                }
+                let mut addr = u32::from_be_bytes(data[i + 4..i + 8].try_into().unwrap());
+                addr = addr.wrapping_sub(now_pos.wrapping_add(i as u32));
+                let new_inst2 = (inst >> 12) | (addr << 20);
+                let new_inst = 0x17 | (inst2_rs1 << 7) | (addr.wrapping_add(0x800) & 0xFFFF_F000);
+                data[i..i + 4].copy_from_slice(&new_inst.to_le_bytes());
+                data[i + 4..i + 8].copy_from_slice(&new_inst2.to_le_bytes());
+            }
+            i += 8;
+            continue;
+        }
+        i += 2;
     }
 }
 
@@ -471,7 +533,7 @@ fn decode_xz_block(job: &XzBlockJob<'_>) -> Result<Vec<u8>, XzError> {
                 }
             }
             FILTER_ARM | FILTER_ARM64 | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86
-            | FILTER_POWERPC | FILTER_SPARC => {
+            | FILTER_POWERPC | FILTER_RISCV | FILTER_SPARC => {
                 let now_pos = if props.len() == 4 {
                     u32::from_le_bytes(props.as_slice().try_into().unwrap())
                 } else {
@@ -484,6 +546,7 @@ fn decode_xz_block(job: &XzBlockJob<'_>) -> Result<Vec<u8>, XzError> {
                     FILTER_IA64 => ia64_bcj_decode(&mut decoded, now_pos),
                     FILTER_X86 => x86_bcj_decode(&mut decoded, now_pos),
                     FILTER_POWERPC => powerpc_bcj_decode(&mut decoded, now_pos),
+                    FILTER_RISCV => riscv_bcj_decode(&mut decoded, now_pos),
                     FILTER_SPARC => sparc_bcj_decode(&mut decoded, now_pos),
                     _ => unreachable!(),
                 }
@@ -637,7 +700,7 @@ fn decompress_xz_single_to_sink(
             match *filter_id {
                 FILTER_DELTA if props.len() == 1 => {}
                 FILTER_ARM | FILTER_ARM64 | FILTER_ARMTHUMB | FILTER_IA64 | FILTER_X86
-                | FILTER_POWERPC | FILTER_SPARC
+                | FILTER_POWERPC | FILTER_RISCV | FILTER_SPARC
                     if props.is_empty() || props.len() == 4 => {}
                 other => return Err(XzError::UnsupportedFilter(other)),
             }

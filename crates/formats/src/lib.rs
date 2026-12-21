@@ -12,6 +12,7 @@ pub mod error;
 pub mod input;
 pub mod range;
 pub mod rar;
+pub mod sevenz;
 pub mod tar;
 pub mod zip;
 
@@ -24,6 +25,7 @@ pub use rar::{
     RarRedirection, RarRedirectionType, RarUnsupported, RarVintIssue, RAR4_SIGNATURE,
     RAR5_SIGNATURE, RAR_SFX_MAX_PREFIX,
 };
+pub use sevenz::{SevenZArchive, SevenZEntry, SevenZEntryKind, SevenZLimits, SevenZMethod};
 pub use tar::{TarArchive, TarEntry, TarError, TarLimits, TarResource};
 pub use zip::{
     ArchiveEntry, ArchiveIndex, CompressionMethod, DescriptorKind, EntryId, EntryKind, IndexLimits,

@@ -35,8 +35,29 @@ pub enum FormatErrorKind {
     InvalidData(String),
     UnsupportedZip64,
     MultiDiskUnsupported,
-    LimitExceeded { resource: &'static str, limit: u64 },
-    Io { offset: u64, message: String },
+    LimitExceeded {
+        resource: &'static str,
+        limit: u64,
+    },
+    Io {
+        offset: u64,
+        message: String,
+    },
+    /// A 7z coder identifies an unsupported compression or filter method.
+    /// The payload is the raw 7z method ID bytes.
+    UnsupportedMethod(Vec<u8>),
+    /// The archive or one of its folders is encrypted (7zAES or an encrypted header).
+    Encrypted,
+    /// A recognized 7z feature is outside the supported subset.
+    UnsupportedFeature(&'static str),
+    /// The archive is split across volumes, or it is truncated so referenced
+    /// data lies outside the supplied input.
+    MissingVolume,
+    /// A header, packed stream, folder, or entry CRC-32 did not match.
+    ChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
 }
 
 impl fmt::Display for FormatError {
@@ -59,6 +80,25 @@ impl fmt::Display for FormatError {
             FormatErrorKind::Io { offset, message } => {
                 write!(f, "input read failed at offset {offset}: {message}")?
             }
+            FormatErrorKind::UnsupportedMethod(id) => {
+                write!(f, "unsupported 7z method ")?;
+                for byte in id {
+                    write!(f, "{byte:02x}")?;
+                }
+            }
+            FormatErrorKind::Encrypted => {
+                f.write_str("encrypted 7z archives are not supported")?
+            }
+            FormatErrorKind::UnsupportedFeature(feature) => {
+                write!(f, "unsupported 7z feature: {feature}")?
+            }
+            FormatErrorKind::MissingVolume => f.write_str(
+                "7z data lies outside this input: multi-volume archives are not supported and the file may be truncated",
+            )?,
+            FormatErrorKind::ChecksumMismatch { expected, actual } => write!(
+                f,
+                "CRC-32 mismatch: expected {expected:08x}, computed {actual:08x}"
+            )?,
         }
         if let Some(offset) = self.offset {
             write!(f, " at offset {offset}")?;

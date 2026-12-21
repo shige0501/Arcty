@@ -45,3 +45,16 @@ fn rejects_bad_crc_limit_truncation_and_randomized() {
             | Err(Bz2Error::ChecksumMismatch { .. })
     ));
 }
+
+#[test]
+fn decodes_concatenated_bzip2_streams() {
+    let bytes = decode("42 5a 68 39 31 41 59 26 53 59 cd be af e5 00 00 03 d9 80 00 10 40 00 10 00 33 22 1c 10 20 00 22 99 30 d1 94 20 1a 00 06 10 a3 7b 80 cd 2e 2f 8b b9 22 9c 28 48 66 df 57 f2 80 42 5a 68 39 31 41 59 26 53 59 cd 5a f0 e4 00 00 07 59 80 00 10 40 00 10 00 3e 03 9c 10 20 00 31 4c 00 01 43 4c 03 29 0f e3 2d ca c1 40 11 2c 7e 2e e4 8a 70 a1 21 9a b5 e1 c8");
+    assert_eq!(
+        decompress_bzip2(&bytes, 1024).unwrap(),
+        b"first bz2 stream\nsecond bz2 stream\n"
+    );
+    assert!(matches!(
+        decompress_bzip2(&bytes, 10),
+        Err(Bz2Error::OutputLimitExceeded { .. })
+    ));
+}

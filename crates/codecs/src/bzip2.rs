@@ -96,20 +96,6 @@ impl<'a> Bits<'a> {
         }
         Ok(value)
     }
-
-    fn finish(&mut self) -> Result<(), Bz2Error> {
-        if self.bit != 0 {
-            while self.bit != 0 {
-                if self.read_bit()? != 0 {
-                    return Err(Bz2Error::InvalidData("non-zero padding bits"));
-                }
-            }
-        }
-        if self.byte != self.data.len() {
-            return Err(Bz2Error::InvalidData("trailing bytes after bzip2 stream"));
-        }
-        Ok(())
-    }
 }
 
 fn crc32_bzip2(bytes: &[u8]) -> u32 {
@@ -379,8 +365,7 @@ fn decode_block(
     Ok(output)
 }
 
-/// Decode one bzip2 stream into a bounded sink.
-#[allow(clippy::never_loop)]
+/// Decode one or more concatenated bzip2 streams into a bounded sink.
 pub fn decompress_bzip2_to_sink(
     input: &[u8],
     max_output: u64,
@@ -444,17 +429,18 @@ pub fn decompress_bzip2_to_sink(
             }
             total_output = next_total;
         }
-        bits.finish()?;
-        if streams > 0 && bits.byte == input.len() {
+        if bits.bit != 0 {
+            while bits.bit != 0 {
+                if bits.read_bit()? != 0 {
+                    return Err(Bz2Error::InvalidData("non-zero padding bits"));
+                }
+            }
+        }
+        if bits.byte == input.len() {
             return Ok(total_output);
         }
-        // Multiple streams: finish() only accepted zero padding in the current
-        // byte, so continue if another stream header follows.
-        return if bits.byte == input.len() {
-            Ok(total_output)
-        } else {
-            Err(Bz2Error::InvalidData("trailing bytes after bzip2 stream"))
-        };
+        // Another stream starts on the next byte boundary; loop to validate
+        // its BZh header and combined CRC before emitting its blocks.
     }
 }
 

@@ -221,3 +221,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 - Rust エコシステムで広く使われる組み合わせであり、片方だけを選ぶより採用時の摩擦が小さい。コントリビューションも同じデュアルライセンスで受け入れる想定。
 
 依存クレートのライセンス一覧と配布条件の最終確認は、公開前に `cargo license` 等で別途行う。
+
+## ライセンス
+
+Arcty 本体は MIT OR Apache-2.0 です。依存クレート（`ruzstd` を含む）のライセンス一覧と `ruzstd` の MIT 全文は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。

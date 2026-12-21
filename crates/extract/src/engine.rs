@@ -247,7 +247,8 @@ pub fn verify(
                 Ok(()) => {
                     let actual_crc = crc.finalize();
                     match check_integrity(entry, actual, actual_crc) {
-                        Ok(()) => VerificationOutcome::Verified { bytes: actual },
+                        Ok(true) => VerificationOutcome::Verified { bytes: actual },
+                        Ok(false) => VerificationOutcome::NoIntegrityInformation,
                         Err(failure) => VerificationOutcome::Mismatch { failure },
                     }
                 }
@@ -474,12 +475,15 @@ fn check_integrity(
     entry: &PlannedEntry,
     actual: u64,
     actual_crc: u32,
-) -> Result<(), IntegrityFailure> {
+) -> Result<bool, IntegrityFailure> {
     if actual != entry.uncompressed_size {
         return Err(IntegrityFailure::SizeMismatch {
             expected: entry.uncompressed_size,
             actual,
         });
+    }
+    if !entry.has_integrity {
+        return Ok(false);
     }
     if actual_crc != entry.crc32 {
         return Err(IntegrityFailure::ChecksumMismatch {
@@ -487,7 +491,7 @@ fn check_integrity(
             actual: actual_crc,
         });
     }
-    Ok(())
+    Ok(true)
 }
 
 fn codec_failure(entry: &PlannedEntry, error: CodecError) -> IntegrityFailure {
@@ -534,6 +538,13 @@ where
     if cancel.is_cancelled() {
         return Err(DecodeFailure::Cancelled);
     }
+    if entry.decoded {
+        stream_store(input, entry, cancel, on_output)?;
+        if cancel.is_cancelled() {
+            return Err(DecodeFailure::Cancelled);
+        }
+        return Ok(());
+    }
     match entry.method {
         CompressionMethod::Store => stream_store(input, entry, cancel, on_output)?,
         CompressionMethod::Deflate => {
@@ -547,6 +558,10 @@ where
             }
         }
         CompressionMethod::Other(method) => return Err(DecodeFailure::Unsupported(method)),
+        CompressionMethod::Gzip
+        | CompressionMethod::Lha(_)
+        | CompressionMethod::SevenZip(_)
+        | CompressionMethod::Rar(_) => return Err(DecodeFailure::Unsupported(u16::MAX)),
     }
     if cancel.is_cancelled() {
         return Err(DecodeFailure::Cancelled);

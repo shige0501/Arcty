@@ -375,6 +375,8 @@ mod tests {
             kind: EntryKind::File,
             external_attributes: 0,
             version_made_by: 0,
+            decoded: false,
+            has_integrity: true,
         };
         let info = entry_info(&entry, None);
         assert_eq!(info.name, "日本語.txt");
@@ -400,6 +402,8 @@ mod tests {
             kind: EntryKind::File,
             external_attributes: 0,
             version_made_by: 0,
+            decoded: false,
+            has_integrity: true,
         };
         assert_eq!(
             entry_info(&entry, None).name,

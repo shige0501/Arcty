@@ -39,6 +39,10 @@ impl fmt::Display for EntryId {
 pub enum CompressionMethod {
     Store,
     Deflate,
+    Gzip,
+    Lha([u8; 5]),
+    SevenZip(u64),
+    Rar(u8),
     Other(u16),
 }
 
@@ -55,6 +59,7 @@ impl CompressionMethod {
         match self {
             Self::Store => 0,
             Self::Deflate => 8,
+            Self::Gzip | Self::Lha(_) | Self::SevenZip(_) | Self::Rar(_) => u16::MAX,
             Self::Other(other) => other,
         }
     }
@@ -65,6 +70,12 @@ impl fmt::Display for CompressionMethod {
         match self {
             Self::Store => f.write_str("store"),
             Self::Deflate => f.write_str("deflate"),
+            Self::Gzip => f.write_str("gzip"),
+            Self::Lha(method) => write!(f, "{}", String::from_utf8_lossy(method)),
+            Self::SevenZip(0) => f.write_str("copy"),
+            Self::SevenZip(id) => write!(f, "7z-{id:x}"),
+            Self::Rar(0) => f.write_str("rar-store"),
+            Self::Rar(method) => write!(f, "rar-m{method}"),
             Self::Other(raw) => write!(f, "method-{raw}"),
         }
     }
@@ -135,6 +146,12 @@ pub struct ArchiveEntry {
     pub kind: EntryKind,
     pub external_attributes: u32,
     pub version_made_by: u16,
+    /// True when `data_range` already points at decoded bytes in a normalized
+    /// input buffer (TAR/GZIP/LHA/7z/RAR adapters). ZIP entries are false.
+    pub decoded: bool,
+    /// True when `crc32` is an integrity value supplied by the archive format.
+    /// TAR, for example, has no per-entry checksum and sets this to false.
+    pub has_integrity: bool,
 }
 
 /// Resource limits applied before allocating index storage.
@@ -145,6 +162,9 @@ pub struct IndexLimits {
     pub max_name_bytes: usize,
     pub max_extra_bytes: usize,
     pub max_comment_bytes: usize,
+    /// Memory cap for normalized non-ZIP archive payloads in this initial
+    /// multi-format implementation.
+    pub max_normalized_bytes: u64,
 }
 
 impl Default for IndexLimits {
@@ -155,6 +175,7 @@ impl Default for IndexLimits {
             max_name_bytes: 4096,
             max_extra_bytes: usize::from(u16::MAX),
             max_comment_bytes: usize::from(u16::MAX),
+            max_normalized_bytes: 512 * 1024 * 1024,
         }
     }
 }
@@ -166,6 +187,14 @@ pub struct ArchiveIndex {
 }
 
 impl ArchiveIndex {
+    /// Build an index from already-normalized entries whose data ranges point
+    /// into a decoded input buffer supplied by the caller. The archive facade
+    /// uses this for non-ZIP adapters after validating and bounding them.
+    #[doc(hidden)]
+    pub fn from_normalized_entries(entries: Vec<ArchiveEntry>) -> Self {
+        Self { entries }
+    }
+
     /// Parse and validate a ZIP32 archive from a repeatable input adapter.
     pub fn parse_zip(input: &dyn ArchiveInput, limits: &IndexLimits) -> Result<Self, FormatError> {
         let file_len = input.len();
@@ -471,6 +500,8 @@ impl ArchiveIndex {
                 kind,
                 external_attributes,
                 version_made_by,
+                decoded: false,
+                has_integrity: true,
             });
             cursor = variable_end;
         }
@@ -934,6 +965,8 @@ mod tests {
             kind: EntryKind::File,
             external_attributes: 0,
             version_made_by: 0,
+            decoded: false,
+            has_integrity: true,
         };
         let error = parse_data_descriptor(&BytesInput::new(bytes), 0, 16, &entry).unwrap_err();
         assert!(matches!(

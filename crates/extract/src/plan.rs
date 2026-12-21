@@ -90,6 +90,9 @@ impl fmt::Display for PlanError {
             PlanErrorKind::UnsupportedMethod(method) => {
                 write!(f, "compression method {method} is not supported")
             }
+            PlanErrorKind::UnsupportedMethodName(method) => {
+                write!(f, "compression method {method} is not supported")
+            }
             PlanErrorKind::Encrypted => f.write_str("encrypted entries are not supported"),
             PlanErrorKind::UnsupportedEntryKind(kind) => {
                 write!(f, "entry kind {kind:?} is not extractable")
@@ -127,6 +130,7 @@ impl std::error::Error for PlanError {}
 pub enum PlanErrorKind {
     UnknownEntry(EntryId),
     UnsupportedMethod(u16),
+    UnsupportedMethodName(String),
     Encrypted,
     UnsupportedEntryKind(EntryKind),
     UnsupportedFlags(u16),
@@ -156,6 +160,8 @@ pub struct PlannedEntry {
     pub uncompressed_size: u64,
     pub crc32: u32,
     pub flags: u16,
+    pub decoded: bool,
+    pub has_integrity: bool,
 }
 
 /// Immutable, validated plan produced for one archive and policy.
@@ -277,6 +283,8 @@ pub fn plan_extraction(
             uncompressed_size: entry.uncompressed_size,
             crc32: entry.crc32,
             flags: entry.flags,
+            decoded: entry.decoded,
+            has_integrity: entry.has_integrity,
         });
     }
     detect_path_conflicts(&planned)?;
@@ -310,6 +318,9 @@ fn validate_capabilities(entry: &ArchiveEntry) -> Result<(), PlanError> {
             kind: PlanErrorKind::UnsupportedEntryKind(entry.kind),
         });
     }
+    if entry.decoded {
+        return Ok(());
+    }
     match entry.method {
         CompressionMethod::Store => Ok(()),
         CompressionMethod::Deflate => {
@@ -328,6 +339,10 @@ fn validate_capabilities(entry: &ArchiveEntry) -> Result<(), PlanError> {
         CompressionMethod::Other(raw) => Err(PlanError {
             entry: Some(id),
             kind: PlanErrorKind::UnsupportedMethod(raw),
+        }),
+        other => Err(PlanError {
+            entry: Some(id),
+            kind: PlanErrorKind::UnsupportedMethodName(other.to_string()),
         }),
     }
 }

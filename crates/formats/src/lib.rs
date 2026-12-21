@@ -1,15 +1,15 @@
 //! Archive format interpretation for Arcty.
 //!
-//! ZIP32 (Store and raw DEFLATE) is the first supported container. RAR
-//! support is staged: RAR4/RAR5 identification, RAR5 plaintext header listing
-//! (including service headers and extra records), and Store extraction.
-//! Compressed RAR5 methods, encrypted/solid/multi-volume archives, and links
-//! are reported explicitly rather than decoded. This crate validates headers
-//! and checked byte ranges, exposes raw names and encoding metadata, and never
+//! Supported containers include ZIP32/JAR/APK, TAR, LHA/LZH header levels 0–2,
+//! single-volume 7z (Copy/LZMA/LZMA2), and RAR5 plaintext headers with Store
+//! extraction. Unsupported methods, encryption, filters and split archives are
+//! reported explicitly rather than decoded. This crate validates headers and
+//! checked byte ranges, exposes raw names and encoding metadata, and never
 //! touches the file system or chooses output paths.
 
 pub mod error;
 pub mod input;
+pub mod lha;
 pub mod range;
 pub mod rar;
 pub mod sevenz;
@@ -18,6 +18,10 @@ pub mod zip;
 
 pub use error::{FormatError, FormatErrorKind};
 pub use input::{ArchiveInput, BytesInput, InputError};
+pub use lha::{
+    LhaArchive, LhaDecodeError, LhaEntry, LhaError, LhaErrorKind, LhaExtraHeader, LhaLimits,
+    LhaMethod, LhaTimestamp,
+};
 pub use range::ByteRange;
 pub use rar::{
     detect_signature, RarArchive, RarCompressionInfo, RarEncryption, RarEntry, RarEntryId,

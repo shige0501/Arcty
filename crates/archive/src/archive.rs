@@ -196,6 +196,33 @@ impl Archive {
                 warnings: Vec::new(),
             });
         }
+        if adapters::ar_looks_like(&prefix) {
+            let (format, index) = adapters::open_ar(&*input, limits, stage)?;
+            return Ok(Self {
+                input,
+                index,
+                format,
+                warnings: Vec::new(),
+            });
+        }
+        if adapters::cpio_looks_like(&prefix) {
+            let (format, index) = adapters::open_cpio(&*input, limits, stage)?;
+            return Ok(Self {
+                input,
+                index,
+                format,
+                warnings: Vec::new(),
+            });
+        }
+        if prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
+            let (format, index) = adapters::open_rar(&*input, limits, stage)?;
+            return Ok(Self {
+                input,
+                index,
+                format,
+                warnings: Vec::new(),
+            });
+        }
         let bytes = adapters::read_all_bounded(&*input, limits, stage)?;
         if let Some(parts) =
             adapters::tar::normalize_tar_lazy_if_valid(&bytes, input.clone(), limits, stage)?
@@ -428,6 +455,30 @@ fn probe_input(
         let index = ArchiveIndex::parse_zip(input, limits)
             .map_err(|error| ArchiveError::from_format(stage, error))?;
         let format = classify_zip_format(&index);
+        return Ok(ProbeReport {
+            format,
+            entry_count: index.len(),
+            warnings: Vec::new(),
+        });
+    }
+    if adapters::ar_looks_like(&prefix) {
+        let (format, index) = adapters::open_ar(input, limits, stage)?;
+        return Ok(ProbeReport {
+            format,
+            entry_count: index.len(),
+            warnings: Vec::new(),
+        });
+    }
+    if adapters::cpio_looks_like(&prefix) {
+        let (format, index) = adapters::open_cpio(input, limits, stage)?;
+        return Ok(ProbeReport {
+            format,
+            entry_count: index.len(),
+            warnings: Vec::new(),
+        });
+    }
+    if prefix.starts_with(b"Rar!\x1a\x07\x01\x00") {
+        let (format, index) = adapters::open_rar(input, limits, stage)?;
         return Ok(ProbeReport {
             format,
             entry_count: index.len(),

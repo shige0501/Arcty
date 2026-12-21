@@ -669,7 +669,8 @@ pub fn extract_into_with_progress_parallel<W: Workspace>(
     max_buffered_bytes: u64,
 ) -> Result<CompletedExtraction<W::Finished>, ExtractError> {
     let entries = plan.entries();
-    if jobs <= 1 || entries.len() <= 1 || plan.total_output() > max_buffered_bytes {
+    let jobs = jobs.max(1).min(entries.len().max(1));
+    if jobs <= 1 || entries.len() <= 1 {
         return extract_into_with_progress(input, plan, workspace, control, progress);
     }
     let phase = control.job.phase();
@@ -692,138 +693,204 @@ pub fn extract_into_with_progress_parallel<W: Workspace>(
             actual: plan.total_output(),
         });
     }
-    let jobs = jobs.min(entries.len());
-    let buffers: Vec<std::sync::Mutex<Option<Vec<u8>>>> = entries
-        .iter()
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let failure: std::sync::Mutex<Option<ExtractError>> = std::sync::Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..jobs {
-            scope.spawn(|| {
-                let mut reuse = DecoderReuse::default();
-                loop {
-                    if control.is_cancelled() {
-                        let mut guard = failure.lock().unwrap();
-                        if guard.is_none() {
-                            *guard = Some(ExtractError::Cancelled { entry: None });
-                        }
-                        break;
-                    }
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let Some(entry) = entries.get(index) else {
-                        break;
-                    };
-                    match decode_entry_to_vec(input, entry, &control.token, &mut reuse) {
-                        Ok(data) => *buffers[index].lock().unwrap() = Some(data),
-                        Err(error) => {
-                            let mut guard = failure.lock().unwrap();
-                            if guard.is_none() {
-                                *guard = Some(error);
-                            }
-                            break;
-                        }
-                    }
-                }
-            });
-        }
-    });
     let mut workspace = workspace;
-    if let Some(error) = failure.into_inner().unwrap() {
-        return abort_with(control, workspace, error);
-    }
-    let mut decoded = Vec::with_capacity(buffers.len());
-    for slot in buffers {
-        let Some(data) = slot.into_inner().unwrap() else {
-            return abort_with(control, workspace, ExtractError::Cancelled { entry: None });
-        };
-        decoded.push(data);
-    }
     let mut files = Vec::with_capacity(entries.len());
     let total_entries = entries.len();
     let total_bytes = plan.total_output();
     let mut total_written = 0u64;
-    for (index, entry) in entries.iter().enumerate() {
+    let mut reuse = DecoderReuse::default();
+    let mut batch_start = 0usize;
+    while batch_start < entries.len() {
         if control.is_cancelled() {
-            return abort_with(
-                control,
-                workspace,
-                ExtractError::Cancelled {
-                    entry: Some(entry.id),
-                },
-            );
+            return abort_with(control, workspace, ExtractError::Cancelled { entry: None });
         }
-        progress(ProgressEvent::EntryStarted {
-            entry: entry.id,
-            path: entry.save_path.clone(),
-            index,
-            total_entries,
-            uncompressed_size: entry.uncompressed_size,
-            total_bytes,
-        });
-        let write_result = (|| -> Result<(), ExtractError> {
-            let mut writer =
-                workspace
-                    .create_file(&entry.save_path)
-                    .map_err(|error| ExtractError::Output {
-                        entry: Some(entry.id),
-                        operation: error.operation(),
-                        message: error.message().to_owned(),
-                    })?;
+        // A single entry larger than the parallel buffer is streamed directly
+        // through the normal sequential path instead of being materialized.
+        if entries[batch_start].uncompressed_size > max_buffered_bytes {
+            let index = batch_start;
+            let entry = &entries[index];
+            progress(ProgressEvent::EntryStarted {
+                entry: entry.id,
+                path: entry.save_path.clone(),
+                index,
+                total_entries,
+                uncompressed_size: entry.uncompressed_size,
+                total_bytes,
+            });
             let mut entry_written = 0u64;
-            for chunk in decoded[index].chunks(65_536) {
-                let length = chunk.len() as u64;
-                if let Err(error) = control.job.record_written(length) {
-                    return Err(match error {
-                        JobError::InvalidTransition {
-                            phase: JobPhase::Cancelled,
-                            ..
-                        } => ExtractError::Cancelled {
-                            entry: Some(entry.id),
-                        },
-                        other => ExtractError::Job(other),
-                    });
-                }
-                writer
-                    .write_chunk(chunk)
-                    .map_err(|error| ExtractError::Output {
-                        entry: Some(entry.id),
-                        operation: error.operation(),
-                        message: error.message().to_owned(),
-                    })?;
-                entry_written += length;
-                total_written = total_written.saturating_add(length);
+            let mut on_bytes = |bytes: u64| {
+                let delta = bytes.saturating_sub(entry_written);
+                entry_written = bytes;
+                total_written = total_written.saturating_add(delta);
                 progress(ProgressEvent::EntryProgress {
                     entry: entry.id,
-                    bytes: entry_written,
+                    bytes,
                     uncompressed_size: entry.uncompressed_size,
                     total_written,
                     total_bytes,
                 });
+            };
+            match extract_one(
+                &mut workspace,
+                input,
+                entry,
+                control,
+                &mut reuse,
+                &mut on_bytes,
+            ) {
+                Ok(file) => {
+                    progress(ProgressEvent::EntryFinished {
+                        entry: entry.id,
+                        index,
+                        total_entries,
+                        bytes: file.bytes,
+                        total_written,
+                    });
+                    files.push(file);
+                }
+                Err(error) => return abort_with(control, workspace, error),
             }
-            writer.finish().map_err(|error| ExtractError::Output {
-                entry: Some(entry.id),
-                operation: error.operation(),
-                message: error.message().to_owned(),
-            })
-        })();
-        if let Err(error) = write_result {
+            batch_start += 1;
+            continue;
+        }
+        let mut batch_end = batch_start;
+        let mut batch_bytes = 0u64;
+        while batch_end < entries.len() {
+            let size = entries[batch_end].uncompressed_size;
+            if batch_end > batch_start && batch_bytes.saturating_add(size) > max_buffered_bytes {
+                break;
+            }
+            batch_bytes = batch_bytes.saturating_add(size);
+            batch_end += 1;
+        }
+        let batch = &entries[batch_start..batch_end];
+        let batch_jobs = jobs.min(batch.len());
+        let buffers: Vec<std::sync::Mutex<Option<Vec<u8>>>> =
+            batch.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failure: std::sync::Mutex<Option<ExtractError>> = std::sync::Mutex::new(None);
+        std::thread::scope(|scope| {
+            for _ in 0..batch_jobs {
+                scope.spawn(|| {
+                    let mut reuse = DecoderReuse::default();
+                    loop {
+                        if control.is_cancelled() {
+                            let mut guard = failure.lock().unwrap();
+                            if guard.is_none() {
+                                *guard = Some(ExtractError::Cancelled { entry: None });
+                            }
+                            break;
+                        }
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let Some(entry) = batch.get(index) else {
+                            break;
+                        };
+                        match decode_entry_to_vec(input, entry, &control.token, &mut reuse) {
+                            Ok(data) => *buffers[index].lock().unwrap() = Some(data),
+                            Err(error) => {
+                                let mut guard = failure.lock().unwrap();
+                                if guard.is_none() {
+                                    *guard = Some(error);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(error) = failure.into_inner().unwrap() {
             return abort_with(control, workspace, error);
         }
-        progress(ProgressEvent::EntryFinished {
-            entry: entry.id,
-            index,
-            total_entries,
-            bytes: entry.uncompressed_size,
-            total_written,
-        });
-        files.push(CompletedFile {
-            id: entry.id,
-            path: entry.save_path.clone(),
-            bytes: entry.uncompressed_size,
-            crc32: entry.crc32,
-        });
+        let mut decoded = Vec::with_capacity(buffers.len());
+        for slot in buffers {
+            let Some(data) = slot.into_inner().unwrap() else {
+                return abort_with(control, workspace, ExtractError::Cancelled { entry: None });
+            };
+            decoded.push(data);
+        }
+        for (offset, entry) in batch.iter().enumerate() {
+            let index = batch_start + offset;
+            if control.is_cancelled() {
+                return abort_with(
+                    control,
+                    workspace,
+                    ExtractError::Cancelled {
+                        entry: Some(entry.id),
+                    },
+                );
+            }
+            progress(ProgressEvent::EntryStarted {
+                entry: entry.id,
+                path: entry.save_path.clone(),
+                index,
+                total_entries,
+                uncompressed_size: entry.uncompressed_size,
+                total_bytes,
+            });
+            let write_result = (|| -> Result<(), ExtractError> {
+                let mut writer = workspace.create_file(&entry.save_path).map_err(|error| {
+                    ExtractError::Output {
+                        entry: Some(entry.id),
+                        operation: error.operation(),
+                        message: error.message().to_owned(),
+                    }
+                })?;
+                let mut entry_written = 0u64;
+                for chunk in decoded[offset].chunks(65_536) {
+                    let length = chunk.len() as u64;
+                    if let Err(error) = control.job.record_written(length) {
+                        return Err(match error {
+                            JobError::InvalidTransition {
+                                phase: JobPhase::Cancelled,
+                                ..
+                            } => ExtractError::Cancelled {
+                                entry: Some(entry.id),
+                            },
+                            other => ExtractError::Job(other),
+                        });
+                    }
+                    writer
+                        .write_chunk(chunk)
+                        .map_err(|error| ExtractError::Output {
+                            entry: Some(entry.id),
+                            operation: error.operation(),
+                            message: error.message().to_owned(),
+                        })?;
+                    entry_written += length;
+                    total_written = total_written.saturating_add(length);
+                    progress(ProgressEvent::EntryProgress {
+                        entry: entry.id,
+                        bytes: entry_written,
+                        uncompressed_size: entry.uncompressed_size,
+                        total_written,
+                        total_bytes,
+                    });
+                }
+                writer.finish().map_err(|error| ExtractError::Output {
+                    entry: Some(entry.id),
+                    operation: error.operation(),
+                    message: error.message().to_owned(),
+                })
+            })();
+            if let Err(error) = write_result {
+                return abort_with(control, workspace, error);
+            }
+            progress(ProgressEvent::EntryFinished {
+                entry: entry.id,
+                index,
+                total_entries,
+                bytes: entry.uncompressed_size,
+                total_written,
+            });
+            files.push(CompletedFile {
+                id: entry.id,
+                path: entry.save_path.clone(),
+                bytes: entry.uncompressed_size,
+                crc32: entry.crc32,
+            });
+        }
+        batch_start = batch_end;
     }
     if control.is_cancelled() {
         return abort_with(control, workspace, ExtractError::Cancelled { entry: None });

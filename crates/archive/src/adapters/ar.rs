@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use arcty_formats::{ArArchive, ArLimits, CompressionMethod, EntryKind, IndexLimits};
+use arcty_formats::{
+    ArArchive, ArLimits, ArchiveEntry, ArchiveIndex, ArchiveInput, CompressionMethod,
+    DescriptorKind, EntryId, EntryKind, IndexLimits, UnicodePathState,
+};
 
 use super::{format_data, name_encoding, SliceInput};
 use crate::archive::ArchiveFormat;
@@ -74,5 +77,59 @@ pub(super) fn normalize_ar(
             entries,
             warnings: Vec::new(),
         },
+    ))
+}
+
+/// Parse an ar archive directly from its input adapter. Members are lazy
+/// Store ranges, so opening does not copy or read member payloads.
+pub(crate) fn open_ar(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<(ArchiveFormat, ArchiveIndex), ArchiveError> {
+    let ar_limits = ArLimits {
+        max_entries: limits.max_entries,
+        max_metadata_bytes: limits.max_metadata_bytes,
+        max_name_bytes: limits.max_name_bytes,
+        ..ArLimits::default()
+    };
+    let archive = ArArchive::parse(input, &ar_limits)
+        .map_err(|error| ArchiveError::from_format(stage, error))?;
+    let is_deb = archive
+        .entries()
+        .iter()
+        .any(|entry| entry.raw_name == b"debian-binary");
+    let entries = archive
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| ArchiveEntry {
+            id: EntryId(index as u32),
+            raw_name: entry.raw_name.clone(),
+            name_encoding: name_encoding(&entry.raw_name),
+            unicode_path: UnicodePathState::Absent,
+            method: CompressionMethod::Store,
+            flags: 0,
+            crc32: 0,
+            compressed_size: entry.size,
+            uncompressed_size: entry.size,
+            local_header_offset: 0,
+            data_range: entry.data_range,
+            descriptor_kind: DescriptorKind::None,
+            kind: EntryKind::File,
+            external_attributes: entry.mode,
+            version_made_by: 0,
+            decoded: false,
+            has_integrity: false,
+            zip64: false,
+        })
+        .collect();
+    Ok((
+        if is_deb {
+            ArchiveFormat::Deb
+        } else {
+            ArchiveFormat::Ar
+        },
+        ArchiveIndex::from_normalized_entries(entries),
     ))
 }

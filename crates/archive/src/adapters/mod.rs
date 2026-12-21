@@ -190,6 +190,34 @@ pub(super) fn format_data(stage: ErrorStage, reason: String) -> ArchiveError {
     )
 }
 
+pub(crate) fn ar_looks_like(prefix: &[u8]) -> bool {
+    ar::looks_like_ar(prefix)
+}
+pub(crate) fn cpio_looks_like(prefix: &[u8]) -> bool {
+    cpio::looks_like_cpio(prefix)
+}
+pub(crate) fn open_ar(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<(ArchiveFormat, arcty_formats::ArchiveIndex), ArchiveError> {
+    ar::open_ar(input, limits, stage)
+}
+pub(crate) fn open_cpio(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<(ArchiveFormat, arcty_formats::ArchiveIndex), ArchiveError> {
+    cpio::open_cpio(input, limits, stage)
+}
+pub(crate) fn open_rar(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<(ArchiveFormat, arcty_formats::ArchiveIndex), ArchiveError> {
+    rar::open_rar(input, limits, stage)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

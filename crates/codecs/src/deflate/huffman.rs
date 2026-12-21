@@ -7,10 +7,22 @@ use crate::error::HuffmanError;
 use crate::CodecError;
 
 /// Canonical Huffman codebook in DEFLATE's bit-reversed wire order.
+#[derive(Debug, Clone, Copy)]
+struct FastEntry {
+    symbol: u16,
+    bits: u8,
+}
+
+const FAST_BITS: u8 = 9;
+const FAST_SIZE: usize = 1 << FAST_BITS;
+
 #[derive(Debug, Clone)]
 pub(crate) struct HuffmanTable {
     counts: [u16; 16],
     symbols: Arc<[u16]>,
+    /// Direct lookup for codes up to 9 bits, indexed by the next 9 stream
+    /// bits in LSB-first order. Longer codes fall back to the canonical walk.
+    fast: Arc<[FastEntry]>,
     pub(crate) max_bits: u8,
     pub(crate) symbol_count: usize,
     pub(crate) incomplete: bool,
@@ -21,6 +33,7 @@ impl HuffmanTable {
         Self {
             counts: [0; 16],
             symbols: Arc::from([]),
+            fast: Arc::from([]),
             max_bits: 0,
             symbol_count: 0,
             incomplete: false,
@@ -78,9 +91,35 @@ impl HuffmanTable {
                 next[usize::from(length)] += 1;
             }
         }
+        let mut fast = vec![FastEntry { symbol: 0, bits: 0 }; FAST_SIZE];
+        let mut code = 0u32;
+        let mut symbol_pos = 0usize;
+        for length in 1..=max_bits {
+            let count = usize::from(counts[usize::from(length)]);
+            if length <= FAST_BITS {
+                for offset in 0..count {
+                    let canonical = code + offset as u32;
+                    let reversed = canonical.reverse_bits() >> (32 - u32::from(length));
+                    let base = reversed as usize;
+                    let step = 1usize << length;
+                    let entry = FastEntry {
+                        symbol: symbols[symbol_pos + offset],
+                        bits: length,
+                    };
+                    let mut index = base;
+                    while index < FAST_SIZE {
+                        fast[index] = entry;
+                        index += step;
+                    }
+                }
+            }
+            symbol_pos += count;
+            code = (code + count as u32) << 1;
+        }
         Ok(Self {
             counts,
             symbols: Arc::from(symbols),
+            fast: Arc::from(fast),
             max_bits,
             symbol_count,
             incomplete,
@@ -96,6 +135,13 @@ impl HuffmanTable {
     ) -> Result<Option<(u16, u8)>, CodecError> {
         if self.is_empty() {
             return Err(CodecError::InvalidHuffmanCode);
+        }
+        if !self.fast.is_empty() && cursor.available_bits(data) >= usize::from(FAST_BITS) {
+            let index = cursor.peek_bits(data, FAST_BITS).unwrap_or(0) as usize;
+            let entry = self.fast[index];
+            if entry.bits != 0 {
+                return Ok(Some((entry.symbol, entry.bits)));
+            }
         }
         let mut code = 0u32;
         let mut first = 0u32;

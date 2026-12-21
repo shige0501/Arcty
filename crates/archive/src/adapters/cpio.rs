@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use arcty_codecs::crc32::crc32;
-use arcty_formats::{CompressionMethod, CpioArchive, CpioLimits, EntryKind, IndexLimits};
+use arcty_formats::{
+    ArchiveEntry, ArchiveIndex, ArchiveInput, CompressionMethod, CpioArchive, CpioLimits,
+    DescriptorKind, EntryId, EntryKind, IndexLimits, UnicodePathState,
+};
 
 use super::{format_data, name_encoding, SliceInput};
 use crate::archive::ArchiveFormat;
@@ -76,5 +79,50 @@ pub(super) fn normalize_cpio(
             entries,
             warnings: Vec::new(),
         },
+    ))
+}
+
+/// Parse CPIO directly from its input adapter. Member payloads stay in the
+/// original input and are read only when selected for extraction.
+pub(crate) fn open_cpio(
+    input: &dyn ArchiveInput,
+    limits: &IndexLimits,
+    stage: ErrorStage,
+) -> Result<(ArchiveFormat, ArchiveIndex), ArchiveError> {
+    let cpio_limits = CpioLimits {
+        max_entries: limits.max_entries,
+        max_metadata_bytes: limits.max_metadata_bytes,
+        max_name_bytes: limits.max_name_bytes,
+    };
+    let archive = CpioArchive::parse(input, &cpio_limits)
+        .map_err(|error| ArchiveError::from_format(stage, error))?;
+    let entries = archive
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| ArchiveEntry {
+            id: EntryId(index as u32),
+            raw_name: entry.raw_name.clone(),
+            name_encoding: name_encoding(&entry.raw_name),
+            unicode_path: UnicodePathState::Absent,
+            method: CompressionMethod::Store,
+            flags: 0,
+            crc32: 0,
+            compressed_size: entry.size,
+            uncompressed_size: entry.size,
+            local_header_offset: 0,
+            data_range: entry.data_range,
+            descriptor_kind: DescriptorKind::None,
+            kind: entry.kind,
+            external_attributes: entry.mode,
+            version_made_by: 0,
+            decoded: false,
+            has_integrity: false,
+            zip64: false,
+        })
+        .collect();
+    Ok((
+        ArchiveFormat::Cpio,
+        ArchiveIndex::from_normalized_entries(entries),
     ))
 }

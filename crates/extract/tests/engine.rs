@@ -753,4 +753,19 @@ fn parallel_verify_and_buffered_extract_match_sequential_results() {
     assert!(events
         .iter()
         .any(|event| matches!(event, ProgressEvent::EntryProgress { .. })));
+
+    // Total output is larger than the per-batch buffer: entries are split into
+    // bounded batches (and a single oversized entry falls back to streaming).
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = arcty_extract::extract_into_with_progress_parallel(
+        &input,
+        &plan,
+        MemoryWorkspace::new(),
+        &control,
+        &mut |_| {},
+        4,
+        16,
+    )
+    .unwrap();
+    assert_eq!(completed.files.len(), 8);
 }

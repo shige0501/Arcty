@@ -38,6 +38,15 @@ jobs:
       - run: cargo check -p arcty-cli --no-default-features
       - run: cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown
 
+  benchmark-smoke:
+    name: benchmark smoke regression check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Many-small-files benchmark
+        run: ARCTY_BENCH_CHECK=1 ./scripts/benchmark.sh
+
   msrv:
     name: declared MSRV (Rust 1.88.0)
     runs-on: ubuntu-latest

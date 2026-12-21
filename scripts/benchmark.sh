@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Reproducible many-small-files benchmark for Arcty.
 # Requires Python 3 (fixture generation only) and a Rust toolchain.
+# ARCTY_BENCH_CHECK=1 enables generous smoke-regression ceilings for CI.
+# ARCTY_BENCH_EXTRACT_100K=1 additionally measures the 100,000-file extract.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,7 +32,7 @@ printf 'host=%s\n' "$(uname -srm)"
 run_timed() {
     local label="$1"; shift
     python3 - "$label" "$@" <<'PY'
-import subprocess, sys, time
+import os, subprocess, sys, time
 label, *cmd = sys.argv[1:]
 start = time.perf_counter()
 proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -38,6 +40,19 @@ elapsed = time.perf_counter() - start
 if proc.returncode != 0:
     sys.stderr.write(proc.stderr.decode(errors="replace"))
 print(f"{label}: {elapsed:.3f}s (exit {proc.returncode})")
+if os.environ.get("ARCTY_BENCH_CHECK") == "1":
+    # Generous smoke-regression ceilings, not hardware-independent targets.
+    limits = {
+        "probe-10k": 5.0, "probe-100k": 10.0,
+        "list-10k": 5.0, "list-100k": 15.0,
+        "verify-10k-jobs0": 10.0, "verify-100k-jobs0": 30.0,
+        "verify-10k-jobs1": 10.0, "verify-100k-jobs1": 30.0,
+        "extract-10k-jobs0": 90.0,
+    }
+    limit = limits.get(label)
+    if limit is not None and elapsed > limit:
+        sys.stderr.write(f"benchmark regression: {label} took {elapsed:.3f}s > {limit:.1f}s\n")
+        sys.exit(3)
 sys.exit(proc.returncode)
 PY
 }

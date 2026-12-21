@@ -2057,22 +2057,30 @@ fn malformed_and_truncated_rar4_inputs_never_panic() {
 
 #[test]
 fn supports_cab_multiple_folders_in_order() {
-    let bytes = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/cab/multi_folder.cab"),
-    )
-    .unwrap();
-    let archive = Archive::open_bytes(bytes).unwrap();
-    assert_eq!(archive.format(), ArchiveFormat::Cab);
-    let plan = archive
-        .plan(Selection::All, &PlanOptions::default())
+    let fixtures: &[&str] = if cfg!(feature = "deflate") {
+        &["multi_folder.cab", "multi_folder_mszip.cab"]
+    } else {
+        &["multi_folder.cab"]
+    };
+    for fixture in fixtures {
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/cab")
+                .join(fixture),
+        )
         .unwrap();
-    let report = archive.verify(&plan).unwrap();
-    assert!(report.is_all_verified(), "{report:?}");
-    let control = ExtractionControl::for_plan(&plan);
-    let completed = archive
-        .extract_into(&plan, MemoryWorkspace::new(), &control)
-        .unwrap();
-    assert_eq!(completed.workspace.files["a.txt"], b"hello folder a\n");
-    assert_eq!(completed.workspace.files["b.txt"], b"hello folder b\n");
+        let archive = Archive::open_bytes(bytes).unwrap();
+        assert_eq!(archive.format(), ArchiveFormat::Cab, "{fixture}");
+        let plan = archive
+            .plan(Selection::All, &PlanOptions::default())
+            .unwrap();
+        let report = archive.verify(&plan).unwrap();
+        assert!(report.is_all_verified(), "{fixture}: {report:?}");
+        let control = ExtractionControl::for_plan(&plan);
+        let completed = archive
+            .extract_into(&plan, MemoryWorkspace::new(), &control)
+            .unwrap();
+        assert_eq!(completed.workspace.files["a.txt"], b"hello folder a\n");
+        assert_eq!(completed.workspace.files["b.txt"], b"hello folder b\n");
+    }
 }

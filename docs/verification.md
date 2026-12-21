@@ -16,7 +16,7 @@
 
 ## 2. 自動テストの対応
 
-### codecs（111 件）
+### codecs（112 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -80,7 +80,7 @@
 | F06（RAR5） | `facade::supports_rar5_store_listing_verification_and_extraction`、`facade::rar5_compressed_encrypted_and_rar4_cases_fail_explicitly`、`cli::supports_7z_and_rar5_store_through_the_cli` |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **352 件**（codecs 111、formats 112、extract 41、archive 62、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **353 件**（codecs 112、formats 112、extract 41、archive 62、CLI 26）。`--no-default-features` の Store のみビルドでも archive の 47 件が通過し、Deflate/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -158,7 +158,7 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 352 件成功 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 353 件成功 |
 | 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 350 件成功（2026-12-21、Zstandard 辞書の ZIP/7z/deb 伝播後。ruzstd 0.9.1 は MSRV 1.87）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 Zstandard 辞書の ZIP/7z/deb 伝播後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 Zstandard 辞書の ZIP/7z/deb 伝播後再確認） |
@@ -170,7 +170,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate に加え、方法 12 (bzip2) / 14 (LZMA) / 93 (Zstd) / 95 (XZ) を復号する。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、その他の方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
 - RAR は RAR5 の平文ヘッダー一覧と Store（方式 0）、および RAR4 の平文ヘッダー一覧（SFX プレフィックス検出含む）と Store（method 0x30）まで。RAR5 圧縮方式 1〜5、RAR4 圧縮、暗号化、ソリッド、複数ボリュームの結合は未実装。7z は Copy/LZMA/LZMA2/bzip2/Deflate/Zstd・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・単一ボリューム・単純な多段コーダーまでで、BCJ2 等のフィルター、7zAES、PPMd、複数ボリューム、複雑な多入出力コーダーは未実装。LHA はヘッダーレベル 0〜2 の `-lh0-`/`-lh5-`/`-lh6-`/`-lh7-` までで、レベル 3・lh1〜lh4・lzs・分割は未実装。
-- 非 ZIP 形式は GZIP / LZ4 / XZ / bzip2 / Zstandard / Unix compress / legacy LZMA をディスクスプールへ復号し、TAR/CPIO を遅延索引化する。圧縮入力自体は多くの形式で `read_all_bounded` によりメモリへ読み込む経路が残り、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は保証しない。7z の遅延スプールはフォルダー単位で復号する。
+- 非 ZIP 形式は GZIP（圧縮入力も逐次読み）/ LZ4 / XZ / bzip2 / Zstandard / Unix compress / legacy LZMA をディスクスプールへ復号し、TAR/CPIO を遅延索引化する。GZIP 以外の形式では圧縮入力自体を `read_all_bounded` によりメモリへ読み込む経路が残り、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は保証しない。7z の遅延スプールはフォルダー単位で復号する。
 - `.cab`（非圧縮・MSZIP・単一キャビネット）、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.xz` / `.bz2` / `.zst` 単体、`.Z` は実装済み。CAB の LZX/Quantum・複数キャビネット、Zstandard の並列ブロック復号、`.iso` / `.wim` / `.dmg` は未実装。Zstandard 辞書は `--zstd-dict <FILE>` で対応。
 - `.deb` は既定で ar メンバーを一覧・選択展開し、`--deb-data` / `--deb-control` 指定時のみ `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` を遅延 TAR 索引化する。`.cpio` は newc/crc/odc/binary と `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` の複合展開に対応。LZ4 は通常フレームの独立ブロック並列と legacy の linked 複数ブロックに対応し、プリセット辞書 ID は拒否する。
 - 製品 Rust の形式証明（Charon/Aeneas）、D05、Z01/P01 の形式証明、Quint Connect は未着手。
@@ -191,6 +191,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - 追加の性能改善: DEFLATE の固定 Huffman 表をプロセス内で 1 回だけ構築して共有し、`HistoryWindow` と入出力バッファを項目間で再利用する。さらに最大 9bit のコードを直接引く Huffman ルックアップ表を追加し、長いコードだけ従来の正準木探索へフォールバックする。`--jobs 0` の自動選択は、全項目が 4KiB 未満の Store かつ合計 4MiB 未満なら逐次へ寄せ、それ以外は上限付き並列を使う。`--jobs` により `verify` は全サイズで、`extract` は上限付きバッチ（CLI 既定 64MiB）で独立項目を並列復号してから順次トランザクション書き込みする。合計出力が上限を超えてもバッチを繰り返すため、多数の小ファイルは全体サイズにかかわらず並列化され、単一項目だけが上限を超える場合はその項目を逐次ストリーミングする。`FsWorkspace` と export は作成済み／検証済みディレクトリをキャッシュし、Unix ではコピー後に保存先ディレクトリごとに 1 回だけ fsync する。
 - 非ZIPの直接入力化: 平文 TAR、Unix ar/deb/a、CPIO newc/crc/odc/binary、RAR5/RAR4 Store は、ペイロードを正規化バッファへコピーせず元 `ArchiveInput` の検査済み `ByteRange` を直接参照する。ar / CPIO / RAR5 / RAR4 は `probe` と `open` がヘッダーだけを読み、選択項目の展開時にその範囲だけを読む。TAR は `parse_input` で 512 バイトヘッダーとメタデータだけを読む逐次索引化を行う。CPIO `crc` のバイトサムは索引作成時に検証するが、遅延 Store 項目の `verify` は CRC-32 を持たないため `NoIntegrityInformation` を返す。
 - **GZIP スプールストリーミング（タスク1の第一歩）**: 単一 GZIP は `gunzip_with_sink` でデコードしながら一意な一時ファイルへ書き、`ArchiveInput` の範囲読み取りとして選択項目だけをストリームする。`max_normalized_bytes` を超える展開結果もディスク容量の範囲で扱える（テストで 4KiB 出力・上限 128B を確認）。`tar.gz` もデコード結果をスプールしてから TAR 索引を作るため正規化バッファへの二重コピーをなくした。一時ファイルは Archive の Drop で削除する。
+- **GZIP 圧縮入力の逐次読み（タスク1）**: `gunzip_reader_to_sink` を追加し、`std::io::Read` からヘッダー・DEFLATE データ・トレーラーを逐次読みしてスプールへ出力する。`open_gzip_spooled` は `read_all_bounded` をやめ、`ArchiveInput` を `SequentialReader` でラップして渡す。3バイト刻みの `Read` による連結メンバー一致テストと既存 GZIP facade テストを通過。
 - **LZ4 frame スプールストリーミング**: `decompress_lz4_to_sink` を追加し、64KiB の履歴リングだけで LZ4 ブロックを復号してスプールへ書く。単一 `.lz4` は `max_normalized_bytes` を超える出力も扱え、`.tar.lz4` はスプールから遅延 TAR 索引を作る。コード側テストでストリーミング結果が一括デコーダーと一致し、出力上限が効くことを確認。
 - **TAR 逐次索引（タスク2）**: `TarArchive::parse_input` を追加し、`ArchiveInput` から 512 バイトのヘッダーと GNU/pax メタデータだけを読んで索引化する。平文 TAR はファイル全体を読まず、選択項目のペイロードだけをストリームする。`tar.gz` / `tar.lz4` もスプールを `ArchiveInput` として直接索引化するため、索引段階で `max_normalized_bytes` を超える（4KiB TAR を上限 128B で展開するテストを追加）。
 - **LHA / 7z スプール遅延化**: LHA は `LhaArchive::parse` を元入力に対して行い、項目ごとに圧縮範囲だけを読んで復号し、結果をディスクスプールへ書く。7z は `SevenZArchive::open` を元入力に対して行い、フォルダーを一度だけ復号してスプールへ書き、各項目はスプール内の遅延範囲になる。LHA は合計ペイロードが `max_normalized_bytes` を超えても項目単位上限内なら展開可能（4KiB 超のテストを追加）。7z はフォルダー単位の上限は維持するが、複数フォルダーの合計はメモリに保持しない。

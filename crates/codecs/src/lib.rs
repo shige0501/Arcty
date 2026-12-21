@@ -25,7 +25,8 @@ pub use compress::{decompress_compress, decompress_compress_to_sink, CompressErr
 pub use error::{CodecError, HuffmanError};
 #[cfg(feature = "deflate")]
 pub use gzip::{
-    gunzip, gunzip_with_info, gunzip_with_sink, GzipError, GzipOutput, GzipPhase, GzipSinkInfo,
+    gunzip, gunzip_reader_to_sink, gunzip_with_info, gunzip_with_sink, GzipError, GzipOutput,
+    GzipPhase, GzipSinkInfo,
 };
 pub use lha::{LhaCodec, LhaDecodeError};
 pub use lz4::{decompress_lz4, decompress_lz4_to_sink, xxhash32, Lz4Error};

@@ -109,6 +109,8 @@ pub enum GzipError {
     },
     /// The output sink failed while accepting decoded bytes.
     Sink(String),
+    /// Reading from the compressed input stream failed.
+    Io(String),
 }
 
 impl fmt::Display for GzipError {
@@ -163,6 +165,7 @@ impl fmt::Display for GzipError {
                 write!(f, "trailing data after the last GZIP member at offset {offset}")
             }
             Self::Sink(message) => write!(f, "GZIP output sink failed: {message}"),
+            Self::Io(message) => write!(f, "GZIP input read failed: {message}"),
         }
     }
 }
@@ -449,6 +452,186 @@ pub fn gunzip_with_sink(
         }
         info.members += 1;
         position = trailer_end;
+    }
+}
+
+fn read_stream_chunk<R: std::io::Read>(
+    reader: &mut R,
+    buffer: &mut [u8],
+) -> Result<usize, GzipError> {
+    loop {
+        match reader.read(buffer) {
+            Ok(count) => return Ok(count),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(GzipError::Io(error.to_string())),
+        }
+    }
+}
+
+/// Decode GZIP from a `Read` source without retaining the compressed input.
+/// The DEFLATE payload is streamed through the same bounded decoder as the
+/// slice-based API; only the current member buffer is kept in memory.
+pub fn gunzip_reader_to_sink<R: std::io::Read>(
+    mut reader: R,
+    output_limit: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<GzipSinkInfo, GzipError> {
+    let mut info = GzipSinkInfo::default();
+    let mut total_produced = 0u64;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut member = 0usize;
+    let mut input_offset = 0usize;
+    loop {
+        if carry.is_empty() {
+            let mut tmp = [0u8; 8192];
+            let count = read_stream_chunk(&mut reader, &mut tmp)?;
+            if count == 0 {
+                if info.members == 0 {
+                    return Err(GzipError::UnexpectedEof {
+                        offset: 0,
+                        phase: GzipPhase::Header,
+                    });
+                }
+                return Ok(info);
+            }
+            carry.extend_from_slice(&tmp[..count]);
+        }
+        let deflate_start = loop {
+            match parse_header(&carry, 0, member == 0, &mut info.first_name) {
+                Ok(start) => break start,
+                Err(GzipError::UnexpectedEof {
+                    phase: GzipPhase::Header,
+                    ..
+                }) => {
+                    let mut tmp = [0u8; 4096];
+                    let count = read_stream_chunk(&mut reader, &mut tmp)?;
+                    if count == 0 {
+                        return Err(GzipError::UnexpectedEof {
+                            offset: input_offset + carry.len(),
+                            phase: GzipPhase::Header,
+                        });
+                    }
+                    carry.extend_from_slice(&tmp[..count]);
+                    if carry.len() > 64 * 1024 * 1024 {
+                        return Err(GzipError::InvalidHeader {
+                            offset: input_offset,
+                            reason: "GZIP header exceeds the supported size",
+                        });
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        input_offset += deflate_start;
+        let mut member_buf = carry.split_off(deflate_start);
+        carry.clear();
+        let remaining_limit =
+            output_limit
+                .checked_sub(total_produced)
+                .ok_or(GzipError::OutputLimitExceeded {
+                    limit: output_limit,
+                    produced: total_produced,
+                    requested: 1,
+                })?;
+        let mut decoder = DeflateDecoder::with_output_limit(remaining_limit);
+        let mut buffer = [0u8; OUTPUT_CHUNK];
+        let mut fed = 0usize;
+        let mut eof = false;
+        let mut member_crc = Crc32::new();
+        let mut member_size = 0u64;
+        let consumed = loop {
+            if fed == member_buf.len() && !eof {
+                let mut tmp = [0u8; INPUT_CHUNK];
+                let count = read_stream_chunk(&mut reader, &mut tmp)?;
+                if count == 0 {
+                    eof = true;
+                } else {
+                    member_buf.extend_from_slice(&tmp[..count]);
+                }
+            }
+            let chunk = &member_buf[fed..];
+            fed = member_buf.len();
+            let outcome = decoder.decode(chunk, &mut buffer).map_err(|error| {
+                map_deflate_error(error, total_produced, output_limit, input_offset)
+            })?;
+            let produced = &buffer[..outcome.produced_output];
+            if !produced.is_empty() {
+                total_produced = total_produced
+                    .checked_add(produced.len() as u64)
+                    .filter(|&end| end <= output_limit)
+                    .ok_or(GzipError::OutputLimitExceeded {
+                        limit: output_limit,
+                        produced: total_produced,
+                        requested: produced.len() as u64,
+                    })?;
+                member_crc.update(produced);
+                member_size =
+                    member_size
+                        .checked_add(produced.len() as u64)
+                        .ok_or(GzipError::Deflate {
+                            offset: input_offset,
+                            source: CodecError::TrailingData,
+                        })?;
+                sink(produced).map_err(GzipError::Sink)?;
+            }
+            match outcome.status {
+                DecodeStatus::NeedInput => {
+                    if eof && fed == member_buf.len() {
+                        return Err(GzipError::Deflate {
+                            offset: input_offset,
+                            source: CodecError::UnexpectedEof,
+                        });
+                    }
+                }
+                DecodeStatus::NeedOutput => {}
+                DecodeStatus::Finished => break decoder.stream_bytes_consumed(),
+            }
+        };
+        if consumed > member_buf.len() as u64 {
+            return Err(GzipError::Deflate {
+                offset: input_offset,
+                source: CodecError::TrailingData,
+            });
+        }
+        let trailer_start = consumed as usize;
+        while member_buf.len() < trailer_start + TRAILER_LEN && !eof {
+            let mut tmp = [0u8; 4096];
+            let count = read_stream_chunk(&mut reader, &mut tmp)?;
+            if count == 0 {
+                eof = true;
+            } else {
+                member_buf.extend_from_slice(&tmp[..count]);
+            }
+        }
+        if member_buf.len() < trailer_start + TRAILER_LEN {
+            return Err(GzipError::UnexpectedEof {
+                offset: input_offset + member_buf.len(),
+                phase: GzipPhase::Trailer,
+            });
+        }
+        let trailer = &member_buf[trailer_start..trailer_start + TRAILER_LEN];
+        let expected_crc = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+        let expected_size = u32::from_le_bytes([trailer[4], trailer[5], trailer[6], trailer[7]]);
+        let actual_crc = member_crc.finalize();
+        if actual_crc != expected_crc {
+            return Err(GzipError::CrcMismatch {
+                member,
+                expected: expected_crc,
+                actual: actual_crc,
+            });
+        }
+        let actual_size = (member_size & 0xFFFF_FFFF) as u32;
+        if actual_size != expected_size {
+            return Err(GzipError::SizeMismatch {
+                member,
+                expected: expected_size,
+                actual: actual_size,
+            });
+        }
+        input_offset += trailer_start + TRAILER_LEN;
+        carry = member_buf[trailer_start + TRAILER_LEN..].to_vec();
+        info.members += 1;
+        member += 1;
     }
 }
 

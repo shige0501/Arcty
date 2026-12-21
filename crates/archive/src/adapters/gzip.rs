@@ -7,7 +7,7 @@ use arcty_codecs::crc32::crc32;
 #[cfg(feature = "deflate")]
 use arcty_codecs::crc32::Crc32;
 #[cfg(feature = "deflate")]
-use arcty_codecs::gzip::{gunzip_with_info, gunzip_with_sink};
+use arcty_codecs::gzip::{gunzip_reader_to_sink, gunzip_with_info};
 #[cfg(feature = "deflate")]
 use arcty_formats::ArchiveInput;
 use arcty_formats::IndexLimits;
@@ -108,6 +108,30 @@ pub(super) fn is_tar_gz_name(path: &Path) -> bool {
 }
 
 #[cfg(feature = "deflate")]
+struct SequentialReader<'a> {
+    input: &'a dyn ArchiveInput,
+    offset: u64,
+}
+
+#[cfg(feature = "deflate")]
+impl std::io::Read for SequentialReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.input.len().saturating_sub(self.offset);
+        if remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let count = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        self.input
+            .read_exact_at(self.offset, &mut buf[..count])
+            .map_err(|error| std::io::Error::other(error.message))?;
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+
+#[cfg(feature = "deflate")]
 pub(crate) fn open_gzip_spooled(
     input: &dyn ArchiveInput,
     path_hint: Option<&Path>,
@@ -118,7 +142,6 @@ pub(crate) fn open_gzip_spooled(
         ArchiveEntry, ArchiveIndex, ByteRange, DescriptorKind, EntryId, EntryKind, UnicodePathState,
     };
 
-    let compressed = super::read_all_bounded(input, limits, stage)?;
     let (mut spool_file, spool_path) = spool::create_spool()
         .map_err(|error| format_data(stage, format!("could not create GZIP spool: {error}")))?;
     let mut spool_crc = Crc32::new();
@@ -131,7 +154,7 @@ pub(crate) fn open_gzip_spooled(
             spool_crc.update(bytes);
             Ok(())
         };
-        match gunzip_with_sink(&compressed, u64::MAX, &mut sink) {
+        match gunzip_reader_to_sink(SequentialReader { input, offset: 0 }, u64::MAX, &mut sink) {
             Ok(info) => info,
             Err(error) => {
                 spool::discard_spool(spool_file, &spool_path);

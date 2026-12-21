@@ -670,3 +670,51 @@ fn every_truncation_of_a_valid_member_is_rejected_without_panicking() {
         }
     }
 }
+
+#[test]
+fn reader_streaming_matches_slice_decoder_for_concatenated_members() {
+    use arcty_codecs::gunzip_reader_to_sink;
+    use std::io::Read;
+    struct Chunked<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(3).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    let mut input = member(b"first member\n");
+    input.extend_from_slice(&member(b"second member\n"));
+    let expected = gunzip_with_info(&input, 4096).unwrap().data;
+    let mut output = Vec::new();
+    let info = gunzip_reader_to_sink(
+        Chunked {
+            data: &input,
+            pos: 0,
+        },
+        4096,
+        &mut |chunk| {
+            output.extend_from_slice(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(info.members, 2);
+    assert_eq!(output, expected);
+    assert!(gunzip_reader_to_sink(
+        Chunked {
+            data: &input,
+            pos: 0
+        },
+        5,
+        &mut |_| Ok(())
+    )
+    .is_err());
+}

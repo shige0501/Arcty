@@ -2027,3 +2027,47 @@ fn extract_7z_aes_data_and_header_with_password() {
         assert_eq!(wrong.status.code(), Some(1), "{name}: {}", stderr(&wrong));
     }
 }
+
+#[test]
+fn extract_split_mszip_cabinet_parts_with_repeated_cab_part() {
+    let temp = TestDir::new("cab-split-mszip");
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let mut command = Command::new(binary());
+    command.args(["extract", "-o"]);
+    command.arg(temp.path().join("out"));
+    command.arg(base.join("split_mszip.part1.cab"));
+    for index in 2..=5 {
+        command.arg("--cab-part");
+        command.arg(base.join(format!("split_mszip.part{index}.cab")));
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = temp.path().join("out");
+    let expected = [
+        ("small1.bin", 2000usize, 0x12d6_7cbd),
+        ("small2.bin", 8000, 0x7ae7_cac3),
+        ("medium1.bin", 40000, 0x6194_fa6f),
+        ("medium2.bin", 50000, 0xc761_e509),
+        ("small3.bin", 128, 0xb224_feb2),
+        ("medium3.bin", 40000, 0x1884_4346),
+    ];
+    for (name, length, crc) in expected {
+        let data = fs::read(out.join(name)).unwrap();
+        assert_eq!(data.len(), length, "{name}");
+        let computed = {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &byte in &data {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        };
+        assert_eq!(computed, crc, "{name}");
+    }
+}

@@ -134,4 +134,7 @@ at runtime and is not vendored.
 The CAB Quantum regression fixture `tests/corpus/cab/quantum_mixed.cab` is the
 unmodified `libmspack/test/test_files/cabd/mszip_lzx_qtm.cab` file from
 libmspack's test data (LGPL-2.1; used only as a test fixture, not linked into
-Arcty).
+Arcty). The split multi-volume fixtures `tests/corpus/cab/split_mszip.part1.cab`
+through `split_mszip.part5.cab` are the unmodified
+`cabextract/test/cabs/split-1.cab` through `split-5.cab` files from the same
+repository (LGPL-2.1; test fixtures only).

@@ -2677,3 +2677,53 @@ fn supports_cab_quantum_with_mszip_and_lzx_folders() {
         .unwrap()
         .contains("LZX decompressor is working!"));
 }
+
+#[cfg(feature = "deflate")]
+#[test]
+fn supports_split_cdata_blocks_and_merged_folders_across_cabinet_parts() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let paths: Vec<_> = (1..=5)
+        .map(|index| base.join(format!("split_mszip.part{index}.cab")))
+        .collect();
+    let archive = Archive::open_cab_files(&paths, &arcty_formats::IndexLimits::default()).unwrap();
+    let page = archive.list(0, 20);
+    let mut names: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "medium1.bin",
+            "medium2.bin",
+            "medium3.bin",
+            "small1.bin",
+            "small2.bin",
+            "small3.bin"
+        ]
+    );
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    let expected = [
+        ("small1.bin", 2000usize, 0x12d6_7cbd),
+        ("small2.bin", 8000, 0x7ae7_cac3),
+        ("medium1.bin", 40000, 0x6194_fa6f),
+        ("medium2.bin", 50000, 0xc761_e509),
+        ("small3.bin", 128, 0xb224_feb2),
+        ("medium3.bin", 40000, 0x1884_4346),
+    ];
+    for (name, length, crc) in expected {
+        let data = &completed.workspace.files[name];
+        assert_eq!(data.len(), length, "{name}");
+        assert_eq!(arcty_codecs::crc32::crc32(data), crc, "{name}");
+    }
+}

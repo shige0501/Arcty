@@ -48,3 +48,23 @@ e0e679fc38b64ee633dd9d162518f498f70252a10b7670ec7932dfe750cbcea8  lzx.cab
 0dad014b11a122d08a4cb7aca1c76f8bd07cc730f0f7733bc1a885464d5ba33f  multi_volume.p1.cab
 4f92ee4ff26d063fd99c28b62f638982d8c6c9d9f82fabef52e8607a8ffa038d  multi_volume.p2.cab
 ```
+
+
+## Split multi-volume MSZip fixtures
+
+`split_mszip.part1.cab` through `split_mszip.part5.cab` are the unmodified
+`cabextract/test/cabs/split-1.cab` through `split-5.cab` fixtures from
+libmspack (LGPL-2.1; test data only). They contain six files
+(`small1.bin` 2000, `small2.bin` 8000, `medium1.bin` 40000, `medium2.bin`
+50000, `small3.bin` 128, `medium3.bin` 40000), MSZip folders merged across
+cabinet boundaries, and CFDATA blocks split across cabinets with `cbUncomp=0`
+continuation fragments. Expected lengths/CRC-32 values were checked against
+7-Zip 25.01 extraction.
+
+```text
+802de38233dbdeb5ff006c14e62c504740320385f16f1db63bcef4811c768413  split_mszip.part1.cab
+e364408c0549b8845d929e1d5b85cd8ae53dc7216382fd935f8adad9a1e5f55f  split_mszip.part2.cab
+567fff7f7029129643072f62b9ef1256dbfd1e45f8707936cd30f8b735571a71  split_mszip.part3.cab
+a3589cdf11e420c39b3e32162d7b59135bb0863dab54eb19a2abb987a7c1f266  split_mszip.part4.cab
+fc9ed6b84b2d766019cc8b314ce0199d06f907225fe3604fbfbfafafdb449447  split_mszip.part5.cab
+```

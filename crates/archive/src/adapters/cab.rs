@@ -470,10 +470,19 @@ fn decode_cab_folder(
 
 struct MultiCabinet<'a> {
     bytes: &'a [u8],
-    coff_files: usize,
-    files_count: usize,
     folders: Vec<(usize, usize, u16)>,
+    files: Vec<MultiCabFile>,
     cf_data_reserve: usize,
+    merge_prev: bool,
+    merge_next: bool,
+}
+
+struct MultiCabFile {
+    cb_file: usize,
+    uoff: usize,
+    folder_index: usize,
+    attribs: u16,
+    raw_name: Vec<u8>,
 }
 
 fn skip_c_string(bytes: &[u8], start: usize, stage: ErrorStage) -> Result<usize, ArchiveError> {
@@ -581,37 +590,214 @@ fn parse_multi_cabinet<'a>(
         let compression = u16_at(bytes, entry_pos + 6)
             .ok_or_else(|| format_data(stage, "CAB folder entry is truncated".to_owned()))?;
         let method = compression & 0x000F;
-        if method == 2 {
-            quantum_window_bits(compression, stage)?;
-        }
         if method > 3 {
             return Err(format_data(
                 stage,
                 format!("unsupported CAB compression method {method}"),
             ));
         }
+        if method == 2 {
+            quantum_window_bits(compression, stage)?;
+        }
         if method == 3 {
             lzx_window_size((compression >> 8) & 0x1F, stage)?;
         }
         folders.push((coff_cab_start, c_cf_data, compression));
     }
+    let mut files = Vec::with_capacity(files_count);
+    let mut file_pos = coff_files;
+    for _ in 0..files_count {
+        if file_pos + 16 > bytes.len() {
+            return Err(format_data(stage, "CAB file entry is truncated".to_owned()));
+        }
+        let cb_file = u32_at(bytes, file_pos).unwrap() as usize;
+        let uoff = u32_at(bytes, file_pos + 4).unwrap() as usize;
+        let folder_index = u16_at(bytes, file_pos + 8).unwrap() as usize;
+        let attribs = u16_at(bytes, file_pos + 14).unwrap();
+        file_pos += 16;
+        let name_start = file_pos;
+        let name_end = bytes[name_start..]
+            .iter()
+            .position(|&byte| byte == 0)
+            .map(|offset| name_start + offset)
+            .ok_or_else(|| format_data(stage, "CAB file name is not NUL terminated".to_owned()))?;
+        let raw_name: Vec<u8> = bytes[name_start..name_end]
+            .iter()
+            .map(|&byte| if byte == b'\\' { b'/' } else { byte })
+            .collect();
+        file_pos = name_end + 1;
+        files.push(MultiCabFile {
+            cb_file,
+            uoff,
+            folder_index,
+            attribs,
+            raw_name,
+        });
+    }
+    let merge_prev = files
+        .iter()
+        .any(|file| matches!(file.folder_index, 0xFFFD | 0xFFFF));
+    let merge_next = files
+        .iter()
+        .any(|file| matches!(file.folder_index, 0xFFFE | 0xFFFF));
     Ok(MultiCabinet {
         bytes,
-        coff_files,
-        files_count,
         folders,
+        files,
         cf_data_reserve,
+        merge_prev,
+        merge_next,
     })
+}
+
+struct LogicalCabFolder {
+    compression: u16,
+    segments: Vec<(usize, usize)>,
+}
+
+fn build_logical_folders(
+    cabinets: &[MultiCabinet<'_>],
+    stage: ErrorStage,
+) -> Result<(Vec<LogicalCabFolder>, Vec<Vec<usize>>), ArchiveError> {
+    let mut logical: Vec<LogicalCabFolder> = Vec::new();
+    let mut mappings: Vec<Vec<usize>> = Vec::with_capacity(cabinets.len());
+    let mut previous_merge_next = false;
+    for (cabinet_index, cabinet) in cabinets.iter().enumerate() {
+        if cabinet.folders.is_empty() {
+            return Err(format_data(stage, "CAB folder count is invalid".to_owned()));
+        }
+        let mut map = Vec::with_capacity(cabinet.folders.len());
+        for (folder_index, &(_, _, compression)) in cabinet.folders.iter().enumerate() {
+            let first = folder_index == 0;
+            if first && cabinet_index > 0 {
+                if previous_merge_next != cabinet.merge_prev {
+                    return Err(format_data(
+                        stage,
+                        "CAB folder continuation markers disagree between adjacent cabinets"
+                            .to_owned(),
+                    ));
+                }
+                if cabinet.merge_prev {
+                    let logical_index = logical.len() - 1;
+                    if logical[logical_index].compression != compression {
+                        return Err(format_data(
+                            stage,
+                            "CAB parts disagree on continued folder compression settings"
+                                .to_owned(),
+                        ));
+                    }
+                    logical[logical_index]
+                        .segments
+                        .push((cabinet_index, folder_index));
+                    map.push(logical_index);
+                    continue;
+                }
+            }
+            if first && cabinet_index == 0 && cabinet.merge_prev {
+                return Err(format_data(
+                    stage,
+                    "first CAB part declares continuation from a missing previous cabinet"
+                        .to_owned(),
+                ));
+            }
+            logical.push(LogicalCabFolder {
+                compression,
+                segments: vec![(cabinet_index, folder_index)],
+            });
+            map.push(logical.len() - 1);
+        }
+        previous_merge_next = cabinet.merge_next;
+        mappings.push(map);
+    }
+    if previous_merge_next {
+        return Err(format_data(
+            stage,
+            "final CAB part declares continuation to a missing next cabinet".to_owned(),
+        ));
+    }
+    Ok((logical, mappings))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_multi_cab_block(
+    method: u16,
+    block: &[u8],
+    cb_uncomp: usize,
+    lzx: &mut Option<lzxd::Lzxd>,
+    quantum: &mut Option<compcol::quantum::Decoder>,
+    previous_block: &mut Vec<u8>,
+    stage: ErrorStage,
+) -> Result<Vec<u8>, ArchiveError> {
+    if method == 0 {
+        if block.len() != cb_uncomp {
+            return Err(format_data(
+                stage,
+                "uncompressed CAB block sizes disagree".to_owned(),
+            ));
+        }
+        return Ok(block.to_vec());
+    }
+    if method == 1 {
+        #[cfg(feature = "deflate")]
+        {
+            if block.len() < 2 || &block[..2] != b"CK" {
+                return Err(format_data(
+                    stage,
+                    "MSZIP block is missing the CK signature".to_owned(),
+                ));
+            }
+            let decoded = arcty_codecs::deflate::decompress_with_dictionary(
+                &block[2..],
+                cb_uncomp,
+                previous_block,
+            )
+            .map_err(|error| format_data(stage, format!("invalid MSZIP block: {error}")))?;
+            if decoded.len() != cb_uncomp {
+                return Err(format_data(
+                    stage,
+                    "MSZIP block decoded to an unexpected size".to_owned(),
+                ));
+            }
+            *previous_block = decoded.clone();
+            return Ok(decoded);
+        }
+        #[cfg(not(feature = "deflate"))]
+        {
+            let _ = (block, cb_uncomp, previous_block);
+            return Err(format_data(
+                stage,
+                "MSZIP CAB folders require the deflate feature".to_owned(),
+            ));
+        }
+    }
+    if method == 2 {
+        let decoder = quantum.as_mut().ok_or_else(|| {
+            format_data(stage, "CAB Quantum decoder is not initialized".to_owned())
+        })?;
+        return decode_quantum_block(decoder, block, cb_uncomp, stage);
+    }
+    let decoder = lzx
+        .as_mut()
+        .ok_or_else(|| format_data(stage, "CAB LZX decoder is not initialized".to_owned()))?;
+    let decoded = decoder
+        .decompress_next(block, cb_uncomp)
+        .map_err(|error| format_data(stage, format!("invalid CAB LZX block: {error}")))?;
+    if decoded.len() != cb_uncomp {
+        return Err(format_data(
+            stage,
+            "LZX block decoded to an unexpected size".to_owned(),
+        ));
+    }
+    Ok(decoded.to_vec())
 }
 
 fn decode_multi_cab_folder(
     cabinets: &[MultiCabinet<'_>],
-    folder_index: usize,
+    folder: &LogicalCabFolder,
     stage: ErrorStage,
 ) -> Result<Vec<u8>, ArchiveError> {
-    let compression = cabinets[0].folders[folder_index].2;
+    let compression = folder.compression;
     let method = compression & 0x000F;
-    let mut folder = Vec::new();
     let mut lzx = if method == 3 {
         Some(lzxd::Lzxd::new(lzx_window_size(
             (compression >> 8) & 0x1F,
@@ -628,9 +814,11 @@ fn decode_multi_cab_folder(
     } else {
         None
     };
-    #[cfg(feature = "deflate")]
     let mut previous_block: Vec<u8> = Vec::new();
-    for cabinet in cabinets {
+    let mut output = Vec::new();
+    let mut pending: Vec<u8> = Vec::new();
+    for &(cabinet_index, folder_index) in &folder.segments {
+        let cabinet = &cabinets[cabinet_index];
         let (coff_cab_start, c_cf_data, _) = cabinet.folders[folder_index];
         let mut pos = coff_cab_start;
         for _ in 0..c_cf_data {
@@ -640,9 +828,7 @@ fn decode_multi_cab_folder(
                     "CAB data block header is truncated".to_owned(),
                 ));
             }
-            let checksum = u32_at(cabinet.bytes, pos).ok_or_else(|| {
-                format_data(stage, "CAB data block header is truncated".to_owned())
-            })?;
+            let checksum = u32_at(cabinet.bytes, pos).unwrap();
             let cb_data = u16_at(cabinet.bytes, pos + 4).unwrap() as usize;
             let cb_uncomp = u16_at(cabinet.bytes, pos + 6).unwrap() as usize;
             let data_start = pos + 8 + cabinet.cf_data_reserve;
@@ -666,65 +852,46 @@ fn decode_multi_cab_folder(
                     ));
                 }
             }
-            if method == 0 {
-                folder.extend_from_slice(block);
-            } else if method == 1 {
-                #[cfg(feature = "deflate")]
-                {
-                    if block.len() < 2 || &block[..2] != b"CK" {
-                        return Err(format_data(
-                            stage,
-                            "MSZIP block is missing the CK signature".to_owned(),
-                        ));
-                    }
-                    let decoded = arcty_codecs::deflate::decompress_with_dictionary(
-                        &block[2..],
-                        cb_uncomp,
-                        &previous_block,
-                    )
-                    .map_err(|error| format_data(stage, format!("invalid MSZIP block: {error}")))?;
-                    if decoded.len() != cb_uncomp {
-                        return Err(format_data(
-                            stage,
-                            "MSZIP block decoded to an unexpected size".to_owned(),
-                        ));
-                    }
-                    folder.extend_from_slice(&decoded);
-                    previous_block = decoded;
-                }
-                #[cfg(not(feature = "deflate"))]
-                {
-                    let _ = (cb_uncomp, block);
-                    return Err(format_data(
-                        stage,
-                        "MSZIP CAB folders require the deflate feature".to_owned(),
-                    ));
-                }
-            } else if method == 2 {
-                let decoder = quantum.as_mut().ok_or_else(|| {
-                    format_data(stage, "CAB Quantum decoder is not initialized".to_owned())
-                })?;
-                let decoded = decode_quantum_block(decoder, block, cb_uncomp, stage)?;
-                folder.extend_from_slice(&decoded);
-            } else {
-                let decoder = lzx.as_mut().ok_or_else(|| {
-                    format_data(stage, "CAB LZX decoder is not initialized".to_owned())
-                })?;
-                let decoded = decoder.decompress_next(block, cb_uncomp).map_err(|error| {
-                    format_data(stage, format!("invalid CAB LZX block: {error}"))
-                })?;
-                if decoded.len() != cb_uncomp {
-                    return Err(format_data(
-                        stage,
-                        "LZX block decoded to an unexpected size".to_owned(),
-                    ));
-                }
-                folder.extend_from_slice(decoded);
+            if cb_uncomp == 0 {
+                pending.extend_from_slice(block);
+                pos = data_end;
+                continue;
             }
+            let decoded = if pending.is_empty() {
+                decode_multi_cab_block(
+                    method,
+                    block,
+                    cb_uncomp,
+                    &mut lzx,
+                    &mut quantum,
+                    &mut previous_block,
+                    stage,
+                )?
+            } else {
+                pending.extend_from_slice(block);
+                let result = decode_multi_cab_block(
+                    method,
+                    &pending,
+                    cb_uncomp,
+                    &mut lzx,
+                    &mut quantum,
+                    &mut previous_block,
+                    stage,
+                );
+                pending.clear();
+                result?
+            };
+            output.extend_from_slice(&decoded);
             pos = data_end;
         }
     }
-    Ok(folder)
+    if !pending.is_empty() {
+        return Err(format_data(
+            stage,
+            "CAB split CFDATA block continues past the final cabinet".to_owned(),
+        ));
+    }
+    Ok(output)
 }
 
 pub(crate) fn open_cab_multi_spooled(
@@ -747,33 +914,12 @@ pub(crate) fn open_cab_multi_spooled(
             stage,
         )?);
     }
-    let folders_count = cabinets[0].folders.len();
-    if cabinets
-        .iter()
-        .any(|cabinet| cabinet.folders.len() != folders_count)
-    {
-        return Err(format_data(
-            stage,
-            "CAB parts have different folder counts".to_owned(),
-        ));
+    let (logical_folders, mappings) = build_logical_folders(&cabinets, stage)?;
+    let mut folders = Vec::with_capacity(logical_folders.len());
+    for folder in &logical_folders {
+        folders.push(decode_multi_cab_folder(&cabinets, folder, stage)?);
     }
-    for folder_index in 0..folders_count {
-        let compression = cabinets[0].folders[folder_index].2;
-        if cabinets
-            .iter()
-            .any(|cabinet| cabinet.folders[folder_index].2 != compression)
-        {
-            return Err(format_data(
-                stage,
-                "CAB parts disagree on folder compression settings".to_owned(),
-            ));
-        }
-    }
-    let mut folders = Vec::with_capacity(folders_count);
-    for folder_index in 0..folders_count {
-        folders.push(decode_multi_cab_folder(&cabinets, folder_index, stage)?);
-    }
-    let total_files: usize = cabinets.iter().map(|cabinet| cabinet.files_count).sum();
+    let total_files: usize = cabinets.iter().map(|cabinet| cabinet.files.len()).sum();
     if total_files > limits.max_entries {
         return Err(format_data(
             stage,
@@ -785,72 +931,61 @@ pub(crate) fn open_cab_multi_spooled(
     use std::io::Write;
     let mut entries = Vec::new();
     let mut spool_pos = 0u64;
-    for cabinet in &cabinets {
-        let mut pos = cabinet.coff_files;
-        for _ in 0..cabinet.files_count {
-            let cb_file = u32_at(cabinet.bytes, pos)
-                .ok_or_else(|| format_data(stage, "CAB file entry is truncated".to_owned()))?
-                as usize;
-            if pos + 16 > cabinet.bytes.len() {
-                return Err(format_data(stage, "CAB file entry is truncated".to_owned()));
-            }
-            let uoff = u32_at(cabinet.bytes, pos + 4).unwrap() as usize;
-            let folder_index = u16_at(cabinet.bytes, pos + 8).unwrap() as usize;
-            let attribs = u16_at(cabinet.bytes, pos + 14).unwrap();
-            let kind = if attribs & 0x0010 != 0 {
-                EntryKind::Directory
-            } else {
-                EntryKind::File
-            };
-            pos += 16;
-            let name_start = pos;
-            let name_end = cabinet.bytes[name_start..]
-                .iter()
-                .position(|&byte| byte == 0)
-                .map(|offset| name_start + offset)
-                .ok_or_else(|| {
-                    format_data(stage, "CAB file name is not NUL terminated".to_owned())
-                })?;
-            let raw_name: Vec<u8> = cabinet.bytes[name_start..name_end]
-                .iter()
-                .map(|&byte| if byte == b'\\' { b'/' } else { byte })
-                .collect();
-            pos = name_end + 1;
-            // 0xFFFD marks the continuation of a file listed by the previous
-            // cabinet; 0xFFFE marks a file continued in the next cabinet.
-            if folder_index == 0xFFFD {
+    for (cabinet_index, cabinet) in cabinets.iter().enumerate() {
+        for file in &cabinet.files {
+            // Files in a merged first folder of a later cabinet duplicate the
+            // entries listed by the previous cabinet; libmspack removes them.
+            if cabinet_index > 0
+                && cabinet.merge_prev
+                && (file.folder_index == 0 || matches!(file.folder_index, 0xFFFD | 0xFFFF))
+            {
                 continue;
             }
-            let mapped_folder = if folder_index == 0xFFFE {
-                folders_count - 1
+            if file.folder_index == 0xFFFD || file.folder_index == 0xFFFF {
+                continue;
+            }
+            let mapped_folder = if file.folder_index == 0xFFFE {
+                *mappings[cabinet_index].last().ok_or_else(|| {
+                    format_data(stage, "CAB file references an unknown folder".to_owned())
+                })?
             } else {
-                folder_index
+                *mappings[cabinet_index]
+                    .get(file.folder_index)
+                    .ok_or_else(|| {
+                        format_data(stage, "CAB file references an unknown folder".to_owned())
+                    })?
             };
             let folder = folders.get(mapped_folder).ok_or_else(|| {
                 format_data(stage, "CAB file references an unknown folder".to_owned())
             })?;
-            let end = uoff
-                .checked_add(cb_file)
+            let end = file
+                .uoff
+                .checked_add(file.cb_file)
                 .filter(|&end| end <= folder.len())
                 .ok_or_else(|| {
                     format_data(stage, "CAB file range is outside its folder".to_owned())
                 })?;
-            let file_data = &folder[uoff..end];
+            let file_data = &folder[file.uoff..end];
             spool_file.write_all(file_data).map_err(|error| {
                 ArchiveError::io(stage, format!("could not write CAB spool: {error}"))
             })?;
-            let data_range = ByteRange::new(spool_pos, cb_file as u64)
+            let data_range = ByteRange::new(spool_pos, file.cb_file as u64)
                 .ok_or_else(|| format_data(stage, "CAB spool range overflows".to_owned()))?;
+            let kind = if file.attribs & 0x0010 != 0 {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            };
             entries.push(ArchiveEntry {
                 id: EntryId(entries.len() as u32),
-                raw_name: raw_name.clone(),
-                name_encoding: name_encoding(&raw_name),
+                raw_name: file.raw_name.clone(),
+                name_encoding: name_encoding(&file.raw_name),
                 unicode_path: UnicodePathState::Absent,
                 method: CompressionMethod::Store,
                 flags: 0,
                 crc32: crc32(file_data),
-                compressed_size: cb_file as u64,
-                uncompressed_size: cb_file as u64,
+                compressed_size: file.cb_file as u64,
+                uncompressed_size: file.cb_file as u64,
                 local_header_offset: 0,
                 data_range,
                 descriptor_kind: DescriptorKind::None,
@@ -861,7 +996,7 @@ pub(crate) fn open_cab_multi_spooled(
                 has_integrity: true,
                 zip64: false,
             });
-            spool_pos += cb_file as u64;
+            spool_pos += file.cb_file as u64;
         }
     }
     let spool_input = match spool::finish_spool(spool_file, spool_path.clone()) {

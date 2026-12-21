@@ -48,6 +48,7 @@ pub(super) fn parse_folder(
             [0x03, 0x01, 0x01] => SevenZMethod::Lzma,
             [0x21] => SevenZMethod::Lzma2,
             [0x03, 0x03, 0x01, 0x03] => SevenZMethod::BcjX86,
+            [0x03, 0x03, 0x01, 0x1b] => SevenZMethod::Bcj2,
             [0x03, 0x03, 0x05, 0x01] => SevenZMethod::BcjArm,
             [0x03, 0x03, 0x07, 0x01] => SevenZMethod::BcjArmThumb,
             [0x03, 0x03, 0x02, 0x05] => SevenZMethod::BcjPowerPc,
@@ -73,21 +74,28 @@ pub(super) fn parse_folder(
             }
         };
 
-        if flags & 0x10 != 0 {
+        let (inputs, outputs) = if flags & 0x10 != 0 {
             let inputs = cur.read_number()?;
             let outputs = cur.read_number()?;
             if inputs == 0 || outputs == 0 || inputs > 64 || outputs > 64 {
                 return Err(cur.error("unsupported 7z coder stream counts"));
             }
-            if inputs != 1 || outputs != 1 {
-                return Err(FormatError::new(
-                    FormatErrorKind::UnsupportedFeature(
-                        "7z coders with multiple input or output streams are not supported",
-                    ),
-                    cur.offset(),
-                    None,
-                ));
-            }
+            (inputs as usize, outputs as usize)
+        } else {
+            (1usize, 1usize)
+        };
+        let valid_streams = match method {
+            SevenZMethod::Bcj2 => inputs == 4 && outputs == 1,
+            _ => inputs == 1 && outputs == 1,
+        };
+        if !valid_streams {
+            return Err(FormatError::new(
+                FormatErrorKind::UnsupportedFeature(
+                    "7z coder stream counts do not match its supported layout",
+                ),
+                cur.offset(),
+                None,
+            ));
         }
 
         let props = if flags & 0x20 != 0 {
@@ -107,26 +115,33 @@ pub(super) fn parse_folder(
         };
         validate_coder_props(method, &props, limits, cur.offset())?;
 
+        let input_base = total_in;
         total_in = total_in
-            .checked_add(1)
+            .checked_add(inputs)
             .ok_or_else(|| cur.error("7z coder input count overflows"))?;
         total_out = total_out
-            .checked_add(1)
+            .checked_add(outputs)
             .ok_or_else(|| cur.error("7z coder output count overflows"))?;
         if total_in > 64 || total_out > 64 {
             return Err(cur.error("too many coder streams in 7z folder"));
         }
-        coders.push(CoderDef { method, props });
+        coders.push(CoderDef {
+            method,
+            props,
+            input_base,
+            input_count: inputs,
+        });
     }
 
-    // All supported coders are simple (one input, one output), so global
-    // input/output stream indices coincide with coder indices.
+    // Every supported coder has exactly one output stream, so global output
+    // indices coincide with coder indices. Input indices are tracked per
+    // coder in `CoderDef::input_base`.
     let num_bind_pairs = total_out
         .checked_sub(1)
         .ok_or_else(|| cur.error("7z folder has no output stream"))?;
     let mut bound_in = vec![false; total_in];
     let mut bound_out = vec![false; total_out];
-    let mut next_in_for_out: Vec<Option<usize>> = vec![None; total_out];
+    let mut input_sources: Vec<Option<usize>> = vec![None; total_in];
     for _ in 0..num_bind_pairs {
         let in_index = cur.read_number()?;
         let out_index = cur.read_number()?;
@@ -140,7 +155,7 @@ pub(super) fn parse_folder(
         }
         bound_in[in_index] = true;
         bound_out[out_index] = true;
-        next_in_for_out[out_index] = Some(in_index);
+        input_sources[in_index] = Some(out_index);
     }
 
     let num_packed = total_in
@@ -193,54 +208,47 @@ pub(super) fn parse_folder(
     }
     let final_out_index = unbound_outputs[0];
 
-    if packed_inputs.len() != 1 {
-        return Err(FormatError::new(
-            FormatErrorKind::UnsupportedFeature(
-                "7z folders with multiple packed streams are not supported",
-            ),
-            cur.offset(),
-            None,
-        ));
-    }
-    // Every supported coder is simple, so input index == coder index and the
-    // unbound final output index identifies the last coder in the chain.
-    let mut order = Vec::with_capacity(num_coders);
-    let mut visited = vec![false; num_coders];
-    let mut current_input = packed_inputs[0];
-    loop {
-        if current_input >= num_coders {
-            return Err(FormatError::new(
-                FormatErrorKind::UnsupportedFeature(
-                    "7z complex coder stream layouts are not supported",
-                ),
-                cur.offset(),
-                None,
-            ));
-        }
-        if visited[current_input] {
-            return Err(cur.error("7z folder coder graph contains a cycle"));
-        }
-        visited[current_input] = true;
-        order.push(current_input);
-        let output_index = current_input;
-        if output_index == final_out_index {
-            break;
-        }
-        current_input = next_in_for_out[output_index]
-            .ok_or_else(|| cur.error("7z folder has a dangling coder output"))?;
-    }
-    if order.len() != num_coders {
-        return Err(cur.error("7z folder coder graph is not a single chain"));
+    // Validate that the coder graph rooted at the final output is acyclic and
+    // connected. This covers simple linear chains as well as the multi-input
+    // BCJ2 layout (one LZMA2/coder output bound to BCJ2's main input, with the
+    // remaining three inputs supplied by packed side streams).
+    let mut state = vec![0u8; num_coders];
+    visit_coder_graph(final_out_index, &coders, &input_sources, &mut state, cur)?;
+    if state.iter().any(|&value| value != 2) {
+        return Err(cur.error("7z folder coder graph is not connected"));
     }
 
     Ok(FolderDef {
         coders,
-        order,
         unpack_sizes: Vec::new(),
         final_out_index,
         packed_inputs,
+        input_sources,
         final_unpack_size: 0,
     })
+}
+
+fn visit_coder_graph(
+    coder_index: usize,
+    coders: &[CoderDef],
+    input_sources: &[Option<usize>],
+    state: &mut [u8],
+    cur: &Cursor<'_>,
+) -> Result<(), FormatError> {
+    match state[coder_index] {
+        1 => return Err(cur.error("7z folder coder graph contains a cycle")),
+        2 => return Ok(()),
+        _ => {}
+    }
+    state[coder_index] = 1;
+    let coder = &coders[coder_index];
+    for input in coder.input_base..coder.input_base + coder.input_count {
+        if let Some(source_output) = input_sources[input] {
+            visit_coder_graph(source_output, coders, input_sources, state, cur)?;
+        }
+    }
+    state[coder_index] = 2;
+    Ok(())
 }
 
 pub(super) fn parse_unpack_info(
@@ -582,46 +590,53 @@ pub(super) fn parse_streams_info(
     let mut folders = Vec::with_capacity(num_folders);
     for (folder_index, definition) in folder_defs.iter().enumerate() {
         let needed = definition.packed_inputs.len();
-        if needed != 1 {
-            return Err(FormatError::new(
-                FormatErrorKind::UnsupportedFeature(
-                    "7z folders with multiple packed streams are not supported",
-                ),
-                cur.offset(),
-                None,
-            ));
-        }
-        if pack_cursor >= pack_sizes.len() {
+        if needed == 0 || pack_cursor + needed > pack_sizes.len() {
             return Err(cur.error("7z folder references a missing packed stream"));
         }
-        let pack_size = pack_sizes[pack_cursor];
-        if pack_size > limits.max_packed_stream_size {
-            return Err(limit_error(
-                "7z packed stream size",
-                limits.max_packed_stream_size,
-                cur.offset(),
-            ));
+        let mut packs = Vec::with_capacity(needed);
+        for offset_index in 0..needed {
+            let pack_index = pack_cursor + offset_index;
+            let pack_size = pack_sizes[pack_index];
+            if pack_size > limits.max_packed_stream_size {
+                return Err(limit_error(
+                    "7z packed stream size",
+                    limits.max_packed_stream_size,
+                    cur.offset(),
+                ));
+            }
+            let pack_offset = *pack_offsets
+                .get(pack_index)
+                .ok_or_else(|| cur.error("7z folder references a missing packed stream"))?;
+            packs.push(PackedStream {
+                offset: pack_offset,
+                size: pack_size,
+                crc32: pack_crcs.get(pack_index).copied().flatten(),
+            });
         }
-        let steps = definition
-            .order
+        let coders = definition
+            .coders
             .iter()
-            .map(|&coder_index| ChainStep {
-                method: definition.coders[coder_index].method,
-                props: definition.coders[coder_index].props.clone(),
+            .enumerate()
+            .map(|(coder_index, coder)| FolderCoder {
+                method: coder.method,
+                props: coder.props.clone(),
+                input_base: coder.input_base,
+                input_count: coder.input_count,
                 unpack_size: definition.unpack_sizes[coder_index],
             })
             .collect::<Vec<_>>();
-        let method = steps
-            .last()
-            .map(|step| step.method)
+        let method = coders
+            .get(definition.final_out_index)
+            .map(|coder| coder.method)
             .ok_or_else(|| cur.error("7z folder has no coders"))?;
         folders.push(Folder {
-            steps,
+            coders,
+            input_sources: definition.input_sources.clone(),
+            packed_inputs: definition.packed_inputs.clone(),
+            packs,
+            final_coder: definition.final_out_index,
             final_unpack_size: definition.final_unpack_size,
             crc32: folder_crcs.get(folder_index).copied().flatten(),
-            pack_offset: pack_offsets[pack_cursor],
-            pack_size,
-            pack_crc32: pack_crcs.get(pack_cursor).copied().flatten(),
             method,
         });
         pack_cursor += needed;

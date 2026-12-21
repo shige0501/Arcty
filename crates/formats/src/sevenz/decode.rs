@@ -13,164 +13,73 @@ pub(super) fn decode_folder(
     if final_size > output_budget {
         return Err(limit_error("output", output_budget, None));
     }
-    if folder.pack_size > limits.max_packed_stream_size {
-        return Err(limit_error(
-            "7z packed stream size",
-            limits.max_packed_stream_size,
-            Some(folder.pack_offset),
-        ));
-    }
-    let pack_length = usize::try_from(folder.pack_size).map_err(|_| {
-        invalid(
-            "7z packed stream size does not fit the address space",
-            Some(folder.pack_offset),
-        )
-    })?;
-    let mut packed = vec![0u8; pack_length];
-    input
-        .read_exact_at(folder.pack_offset, &mut packed)
-        .map_err(io_error)?;
-    if let Some(expected) = folder.pack_crc32 {
-        let actual = crc32(&packed);
-        if actual != expected {
-            return Err(FormatError::new(
-                FormatErrorKind::ChecksumMismatch { expected, actual },
-                Some(folder.pack_offset),
-                None,
-            ));
-        }
+    // Charge every intermediate coder output against the budget, mirroring
+    // the linear chain accounting used before BCJ2 support.
+    let mut declared_total = 0u64;
+    for coder in &folder.coders {
+        declared_total = declared_total
+            .checked_add(coder.unpack_size)
+            .filter(|&total| total <= output_budget)
+            .ok_or_else(|| limit_error("output", output_budget, None))?;
     }
 
-    let mut remaining_budget = output_budget;
-    let mut current = packed;
-    for step in &folder.steps {
-        let expected = step.unpack_size;
-        if expected > remaining_budget {
-            return Err(limit_error("output", output_budget, None));
-        }
-        let lzma_limits = LzmaLimits {
-            max_dictionary_size: limits.max_dictionary_size,
-            max_output_size: remaining_budget,
-        };
-        let output = match step.method {
-            SevenZMethod::Copy => {
-                if current.len() as u64 != expected {
-                    return Err(invalid_data(
-                        "Copy stream length does not match its declared unpacked size",
-                        None,
-                    ));
-                }
-                current
-            }
-            SevenZMethod::Lzma => {
-                lzma::decompress_lzma(&current, &step.props, expected, lzma_limits)
-                    .map_err(|error| map_codec_error(error, None))?
-            }
-            SevenZMethod::BcjX86
-            | SevenZMethod::BcjArm
-            | SevenZMethod::BcjArmThumb
-            | SevenZMethod::BcjPowerPc
-            | SevenZMethod::BcjSparc
-            | SevenZMethod::BcjIa64 => {
-                let now_pos = if step.props.len() == 4 {
-                    u32::from_le_bytes(step.props.as_slice().try_into().unwrap())
-                } else {
-                    0
-                };
-                let mut data = current;
-                match step.method {
-                    SevenZMethod::BcjX86 => arcty_codecs::xz::x86_bcj_decode(&mut data, now_pos),
-                    SevenZMethod::BcjArm => arcty_codecs::xz::arm_bcj_decode(&mut data, now_pos),
-                    SevenZMethod::BcjArmThumb => {
-                        arcty_codecs::xz::armthumb_bcj_decode(&mut data, now_pos)
-                    }
-                    SevenZMethod::BcjPowerPc => {
-                        arcty_codecs::xz::powerpc_bcj_decode(&mut data, now_pos)
-                    }
-                    SevenZMethod::BcjSparc => {
-                        arcty_codecs::xz::sparc_bcj_decode(&mut data, now_pos)
-                    }
-                    SevenZMethod::BcjIa64 => arcty_codecs::xz::ia64_bcj_decode(&mut data, now_pos),
-                    _ => unreachable!(),
-                }
-                data
-            }
-            SevenZMethod::Bzip2 => arcty_codecs::bzip2::decompress_bzip2(&current, expected)
-                .map_err(|error| {
-                    FormatError::new(
-                        FormatErrorKind::InvalidData(format!("invalid 7z bzip2 stream: {error}")),
-                        None,
-                        None,
-                    )
-                })?,
-            SevenZMethod::Deflate => {
-                #[cfg(feature = "deflate")]
-                {
-                    let limit = usize::try_from(expected).unwrap_or(usize::MAX);
-                    arcty_codecs::deflate::decompress(&current, limit)
-                        .map_err(|error| map_codec_error(error, None))?
-                }
-                #[cfg(not(feature = "deflate"))]
-                {
-                    return Err(FormatError::new(
-                        FormatErrorKind::UnsupportedFeature(
-                            "7z Deflate coder requires the deflate feature",
-                        ),
-                        None,
-                        None,
-                    ));
-                }
-            }
-            SevenZMethod::Zstd => {
-                let result = match &limits.zstd_dictionary {
-                    Some(dict) => arcty_codecs::zstd::decompress_zstd_with_dictionary(
-                        &current, expected, dict,
-                    ),
-                    None => arcty_codecs::zstd::decompress_zstd(&current, expected),
-                };
-                result.map_err(|error| {
-                    FormatError::new(
-                        FormatErrorKind::InvalidData(format!("invalid 7z zstd stream: {error}")),
-                        None,
-                        None,
-                    )
-                })?
-            }
-            SevenZMethod::Delta => {
-                let distance = usize::from(step.props[0]) + 1;
-                let mut data = current;
-                for index in distance..data.len() {
-                    data[index] = data[index].wrapping_add(data[index - distance]);
-                }
-                data
-            }
-            SevenZMethod::Lzma2 => {
-                let property = *step
-                    .props
-                    .first()
-                    .ok_or_else(|| invalid("missing 7z LZMA2 coder property", None))?;
-                lzma::decompress_lzma2(&current, property, expected, lzma_limits)
-                    .map_err(|error| map_codec_error(error, None))?
-            }
-        };
-        if output.len() as u64 != expected {
-            return Err(invalid_data(
-                "decoded size does not match the declared unpacked size",
-                None,
+    let mut packs = Vec::with_capacity(folder.packs.len());
+    for pack in &folder.packs {
+        if pack.size > limits.max_packed_stream_size {
+            return Err(limit_error(
+                "7z packed stream size",
+                limits.max_packed_stream_size,
+                Some(pack.offset),
             ));
         }
-        remaining_budget -= expected;
-        current = output;
+        let pack_length = usize::try_from(pack.size).map_err(|_| {
+            invalid(
+                "7z packed stream size does not fit the address space",
+                Some(pack.offset),
+            )
+        })?;
+        let mut packed = vec![0u8; pack_length];
+        input
+            .read_exact_at(pack.offset, &mut packed)
+            .map_err(io_error)?;
+        if let Some(expected) = pack.crc32 {
+            let actual = crc32(&packed);
+            if actual != expected {
+                return Err(FormatError::new(
+                    FormatErrorKind::ChecksumMismatch { expected, actual },
+                    Some(pack.offset),
+                    None,
+                ));
+            }
+        }
+        packs.push(packed);
     }
 
-    if current.len() as u64 != final_size {
+    let total_inputs = folder.input_sources.len();
+    let mut packed_index_for_input = vec![None; total_inputs];
+    for (pack_index, &global_input) in folder.packed_inputs.iter().enumerate() {
+        let slot = packed_index_for_input
+            .get_mut(global_input)
+            .ok_or_else(|| invalid("7z packed stream index is out of range", None))?;
+        *slot = Some(pack_index);
+    }
+
+    let output = decode_coder(
+        folder.final_coder,
+        folder,
+        &packs,
+        &packed_index_for_input,
+        limits,
+        output_budget,
+    )?;
+    if output.len() as u64 != final_size {
         return Err(invalid_data(
             "folder output size does not match its declared unpacked size",
             None,
         ));
     }
     if let Some(expected) = folder.crc32 {
-        let actual = crc32(&current);
+        let actual = crc32(&output);
         if actual != expected {
             return Err(FormatError::new(
                 FormatErrorKind::ChecksumMismatch { expected, actual },
@@ -179,5 +88,199 @@ pub(super) fn decode_folder(
             ));
         }
     }
-    Ok(current)
+    Ok(output)
+}
+
+fn input_data(
+    input_index: usize,
+    folder: &Folder,
+    packs: &[Vec<u8>],
+    packed_index_for_input: &[Option<usize>],
+    limits: &SevenZLimits,
+    output_budget: u64,
+) -> Result<Vec<u8>, FormatError> {
+    if let Some(source_output) = folder.input_sources.get(input_index).copied().flatten() {
+        return decode_coder(
+            source_output,
+            folder,
+            packs,
+            packed_index_for_input,
+            limits,
+            output_budget,
+        );
+    }
+    let pack_index = packed_index_for_input
+        .get(input_index)
+        .copied()
+        .flatten()
+        .ok_or_else(|| invalid("7z folder input has no producer", None))?;
+    packs
+        .get(pack_index)
+        .cloned()
+        .ok_or_else(|| invalid("7z packed stream index is out of range", None))
+}
+
+fn decode_coder(
+    coder_index: usize,
+    folder: &Folder,
+    packs: &[Vec<u8>],
+    packed_index_for_input: &[Option<usize>],
+    limits: &SevenZLimits,
+    output_budget: u64,
+) -> Result<Vec<u8>, FormatError> {
+    let coder = folder
+        .coders
+        .get(coder_index)
+        .ok_or_else(|| invalid("7z coder output index is out of range", None))?;
+    let expected = coder.unpack_size;
+    if coder.method == SevenZMethod::Bcj2 {
+        if coder.input_count != 4 {
+            return Err(invalid("7z BCJ2 coder does not have four inputs", None));
+        }
+        let mut streams = Vec::with_capacity(4);
+        for input_index in coder.input_base..coder.input_base + coder.input_count {
+            streams.push(input_data(
+                input_index,
+                folder,
+                packs,
+                packed_index_for_input,
+                limits,
+                output_budget,
+            )?);
+        }
+        let output =
+            arcty_codecs::bcj2_decode(&streams[0], &streams[1], &streams[2], &streams[3], expected)
+                .map_err(|error| {
+                    FormatError::new(
+                        FormatErrorKind::InvalidData(format!("invalid 7z BCJ2 stream: {error}")),
+                        None,
+                        None,
+                    )
+                })?;
+        return Ok(output);
+    }
+    if coder.input_count != 1 {
+        return Err(invalid(
+            "7z simple coder does not have exactly one input",
+            None,
+        ));
+    }
+    let current = input_data(
+        coder.input_base,
+        folder,
+        packs,
+        packed_index_for_input,
+        limits,
+        output_budget,
+    )?;
+    let lzma_limits = LzmaLimits {
+        max_dictionary_size: limits.max_dictionary_size,
+        max_output_size: output_budget,
+    };
+    let output = match coder.method {
+        SevenZMethod::Copy => {
+            if current.len() as u64 != expected {
+                return Err(invalid_data(
+                    "Copy stream length does not match its declared unpacked size",
+                    None,
+                ));
+            }
+            current
+        }
+        SevenZMethod::Lzma => lzma::decompress_lzma(&current, &coder.props, expected, lzma_limits)
+            .map_err(|error| map_codec_error(error, None))?,
+        SevenZMethod::BcjX86
+        | SevenZMethod::BcjArm
+        | SevenZMethod::BcjArmThumb
+        | SevenZMethod::BcjPowerPc
+        | SevenZMethod::BcjSparc
+        | SevenZMethod::BcjIa64 => {
+            let now_pos = if coder.props.len() == 4 {
+                u32::from_le_bytes(coder.props.as_slice().try_into().unwrap())
+            } else {
+                0
+            };
+            let mut data = current;
+            match coder.method {
+                SevenZMethod::BcjX86 => arcty_codecs::xz::x86_bcj_decode(&mut data, now_pos),
+                SevenZMethod::BcjArm => arcty_codecs::xz::arm_bcj_decode(&mut data, now_pos),
+                SevenZMethod::BcjArmThumb => {
+                    arcty_codecs::xz::armthumb_bcj_decode(&mut data, now_pos)
+                }
+                SevenZMethod::BcjPowerPc => {
+                    arcty_codecs::xz::powerpc_bcj_decode(&mut data, now_pos)
+                }
+                SevenZMethod::BcjSparc => arcty_codecs::xz::sparc_bcj_decode(&mut data, now_pos),
+                SevenZMethod::BcjIa64 => arcty_codecs::xz::ia64_bcj_decode(&mut data, now_pos),
+                _ => unreachable!(),
+            }
+            data
+        }
+        SevenZMethod::Bzip2 => {
+            arcty_codecs::bzip2::decompress_bzip2(&current, expected).map_err(|error| {
+                FormatError::new(
+                    FormatErrorKind::InvalidData(format!("invalid 7z bzip2 stream: {error}")),
+                    None,
+                    None,
+                )
+            })?
+        }
+        SevenZMethod::Deflate => {
+            #[cfg(feature = "deflate")]
+            {
+                let limit = usize::try_from(expected).unwrap_or(usize::MAX);
+                arcty_codecs::deflate::decompress(&current, limit)
+                    .map_err(|error| map_codec_error(error, None))?
+            }
+            #[cfg(not(feature = "deflate"))]
+            {
+                return Err(FormatError::new(
+                    FormatErrorKind::UnsupportedFeature(
+                        "7z Deflate coder requires the deflate feature",
+                    ),
+                    None,
+                    None,
+                ));
+            }
+        }
+        SevenZMethod::Zstd => {
+            let result = match &limits.zstd_dictionary {
+                Some(dict) => {
+                    arcty_codecs::zstd::decompress_zstd_with_dictionary(&current, expected, dict)
+                }
+                None => arcty_codecs::zstd::decompress_zstd(&current, expected),
+            };
+            result.map_err(|error| {
+                FormatError::new(
+                    FormatErrorKind::InvalidData(format!("invalid 7z zstd stream: {error}")),
+                    None,
+                    None,
+                )
+            })?
+        }
+        SevenZMethod::Delta => {
+            let distance = usize::from(coder.props[0]) + 1;
+            let mut data = current;
+            for index in distance..data.len() {
+                data[index] = data[index].wrapping_add(data[index - distance]);
+            }
+            data
+        }
+        SevenZMethod::Lzma2 => {
+            let property = *coder
+                .props
+                .first()
+                .ok_or_else(|| invalid("missing 7z LZMA2 coder property", None))?;
+            lzma::decompress_lzma2(&current, property, expected, lzma_limits)
+                .map_err(|error| map_codec_error(error, None))?
+        }
+        SevenZMethod::Bcj2 => unreachable!("BCJ2 is handled before simple coders"),
+    };
+    if output.len() as u64 != expected {
+        return Err(invalid_data(
+            "decoded size does not match the declared unpacked size",
+            None,
+        ));
+    }
+    Ok(output)
 }

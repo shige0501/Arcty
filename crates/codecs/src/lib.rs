@@ -4,6 +4,7 @@
 //! DEFLATE failures are returned as [`CodecError`]; LHA failures are returned
 //! as [`LhaDecodeError`]. Callers own all output destinations.
 
+pub mod bcj2;
 pub mod bzip2;
 pub mod compress;
 pub mod crc16;
@@ -22,6 +23,7 @@ pub mod lzma;
 pub mod xz;
 pub mod zstd;
 
+pub use bcj2::{bcj2_decode, Bcj2Error};
 pub use bzip2::{
     decompress_bzip2, decompress_bzip2_reader_to_sink, decompress_bzip2_to_sink, Bz2Error,
 };

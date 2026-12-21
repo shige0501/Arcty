@@ -245,6 +245,13 @@ pub(super) fn validate_coder_props(
                 ))
             }
         }
+        SevenZMethod::Bcj2 => {
+            if props.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid("7z BCJ2 coder has unexpected properties", offset))
+            }
+        }
         SevenZMethod::Zstd => Ok(()),
         SevenZMethod::Delta => {
             if props.len() == 1 {

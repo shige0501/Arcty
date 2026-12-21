@@ -1606,3 +1606,43 @@ fn extract_lha_lh1_fixture_through_cli() {
     );
     assert!(fs::read(out.join("empty.txt")).unwrap().is_empty());
 }
+
+#[test]
+fn extracts_7z_bcj2_fixture_through_cli() {
+    let temp = TestDir::new("7z-bcj2");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/sevenz/bcj2.7z");
+    let verify = Command::new(binary())
+        .arg("verify")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(stdout(&verify).contains("verified 1/1 entries"));
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&out)
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    let mut expected = Vec::new();
+    let mut target = 0u32;
+    for i in 0..300u32 {
+        expected.push(0x90);
+        let rel = i.wrapping_mul(37).wrapping_sub(target);
+        expected.push(0xe8);
+        expected.extend_from_slice(&rel.to_le_bytes());
+        for j in 0..17u32 {
+            expected.push(((i * 13 + j * 7) % 251) as u8);
+        }
+        expected.push(0xe9);
+        let rel2 = (i.wrapping_mul(53) + 7).wrapping_sub(target);
+        expected.extend_from_slice(&rel2.to_le_bytes());
+        for _ in 0..3 {
+            expected.extend_from_slice(b"The quick brown fox jumps over the lazy dog.\n");
+        }
+        target = expected.len() as u32;
+    }
+    assert_eq!(fs::read(out.join("code.bin")).unwrap(), expected);
+}

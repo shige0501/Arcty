@@ -1,9 +1,10 @@
 //! Single-volume, unencrypted 7z archive reader.
 //!
 //! Supported coder subset: Copy (store), LZMA1 and LZMA2, including solid
-//! folders, multi-substream folders and encoded (compressed) headers. Other
-//! coders (BCJ/Delta/BCJ2 filters, 7zAES, PPMd, Deflate, ...) and encrypted
-//! headers are rejected explicitly. Multi-volume archives are not supported;
+//! folders, multi-substream folders and encoded (compressed) headers, plus the
+//! BCJ/ARM/ARMThumb/PowerPC/SPARC/IA64/Delta filters, bzip2, Deflate, Zstd and
+//! the multi-input BCJ2 x86 converter. Other coders (7zAES, PPMd, ...) and
+//! encrypted headers are rejected explicitly. Multi-volume archives are not supported;
 //! a split first volume or a truncated input fails with
 //! [`FormatErrorKind::MissingVolume`].
 //!
@@ -124,6 +125,8 @@ pub enum SevenZMethod {
     Lzma2,
     /// Method ID `03 03 01 03`: x86 BCJ branch filter.
     BcjX86,
+    /// Method ID `03 03 01 1b`: x86 BCJ2 converter with four input streams.
+    Bcj2,
     BcjArm,
     BcjArmThumb,
     BcjPowerPc,
@@ -146,6 +149,7 @@ impl SevenZMethod {
             Self::Lzma => "lzma",
             Self::Lzma2 => "lzma2",
             Self::BcjX86 => "bcj-x86",
+            Self::Bcj2 => "bcj2",
             Self::BcjArm => "bcj-arm",
             Self::BcjArmThumb => "bcj-armthumb",
             Self::BcjPowerPc => "bcj-powerpc",
@@ -214,20 +218,39 @@ pub struct SevenZEntry {
 }
 
 #[derive(Debug, Clone)]
-struct ChainStep {
+struct PackedStream {
+    offset: u64,
+    size: u64,
+    crc32: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+struct FolderCoder {
     method: SevenZMethod,
     props: Vec<u8>,
+    /// Global input-stream index of this coder's first input.
+    input_base: usize,
+    /// Number of input streams (1 for simple coders, 4 for BCJ2).
+    input_count: usize,
+    /// Declared size of this coder's single output stream.
     unpack_size: u64,
 }
 
 #[derive(Debug, Clone)]
 struct Folder {
-    steps: Vec<ChainStep>,
+    coders: Vec<FolderCoder>,
+    /// For each global input stream, the coder output index bound to it, or
+    /// `None` when the input is a packed stream.
+    input_sources: Vec<Option<usize>>,
+    /// Global input indices of the folder's packed streams, in pack order.
+    packed_inputs: Vec<usize>,
+    /// Packed streams in the same order as `packed_inputs`.
+    packs: Vec<PackedStream>,
+    /// Coder index whose output is the folder output (outputs are 1:1 with
+    /// coders because every supported coder has exactly one output stream).
+    final_coder: usize,
     final_unpack_size: u64,
     crc32: Option<u32>,
-    pack_offset: u64,
-    pack_size: u64,
-    pack_crc32: Option<u32>,
     method: SevenZMethod,
 }
 
@@ -249,15 +272,17 @@ struct StreamsInfo {
 struct CoderDef {
     method: SevenZMethod,
     props: Vec<u8>,
+    input_base: usize,
+    input_count: usize,
 }
 
 #[derive(Debug, Clone)]
 struct FolderDef {
     coders: Vec<CoderDef>,
-    order: Vec<usize>,
     unpack_sizes: Vec<u64>,
     final_out_index: usize,
     packed_inputs: Vec<usize>,
+    input_sources: Vec<Option<usize>>,
     final_unpack_size: u64,
 }
 

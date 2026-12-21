@@ -996,3 +996,51 @@ fn decodes_7z_zstd_coder() {
     let archive = open(bytes);
     assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), payload);
 }
+
+fn bcj2_payload() -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut target = 0u32;
+    for i in 0..300u32 {
+        output.push(0x90);
+        let rel = i.wrapping_mul(37).wrapping_sub(target);
+        output.push(0xe8);
+        output.extend_from_slice(&rel.to_le_bytes());
+        for j in 0..17u32 {
+            output.push(((i * 13 + j * 7) % 251) as u8);
+        }
+        output.push(0xe9);
+        let rel2 = (i.wrapping_mul(53) + 7).wrapping_sub(target);
+        output.extend_from_slice(&rel2.to_le_bytes());
+        for _ in 0..3 {
+            output.extend_from_slice(b"The quick brown fox jumps over the lazy dog.\n");
+        }
+        target = output.len() as u32;
+    }
+    output
+}
+
+#[test]
+fn decodes_7z_bcj2_folder_with_four_input_streams() {
+    let expected = bcj2_payload();
+    assert_eq!(expected.len(), 48_900);
+    let bytes = fixture("bcj2.7z");
+    let input = BytesInput::new(bytes.clone());
+    let archive = open(bytes);
+    assert_eq!(archive.len(), 1);
+    assert_eq!(archive.entries()[0].method, Some(SevenZMethod::Bcj2));
+    assert_eq!(archive.entries()[0].size, expected.len() as u64);
+    assert_eq!(archive.read_entry(&input, EntryId(0)).unwrap(), expected);
+    assert_eq!(archive.decode_folder(&input, 0).unwrap(), expected);
+    // The budget covers every coder output, including BCJ2's intermediate
+    // LZMA2 stream, not just the final folder size.
+    assert!(matches!(
+        archive.decode_folder_with_budget(&input, 0, expected.len() as u64),
+        Err(FormatError {
+            kind: FormatErrorKind::LimitExceeded {
+                resource: "output",
+                ..
+            },
+            ..
+        })
+    ));
+}

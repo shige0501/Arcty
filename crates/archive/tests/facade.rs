@@ -2395,3 +2395,51 @@ fn legacy_lha_lzs_and_lz5_members_extract_through_the_facade() {
     assert_eq!(completed.workspace.files["legacy.lzs"], lzs_payload);
     assert_eq!(completed.workspace.files["legacy.lz5"], lz5_payload);
 }
+
+fn bcj2_fixture_payload() -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut target = 0u32;
+    for i in 0..300u32 {
+        output.push(0x90);
+        let rel = i.wrapping_mul(37).wrapping_sub(target);
+        output.push(0xe8);
+        output.extend_from_slice(&rel.to_le_bytes());
+        for j in 0..17u32 {
+            output.push(((i * 13 + j * 7) % 251) as u8);
+        }
+        output.push(0xe9);
+        let rel2 = (i.wrapping_mul(53) + 7).wrapping_sub(target);
+        output.extend_from_slice(&rel2.to_le_bytes());
+        for _ in 0..3 {
+            output.extend_from_slice(b"The quick brown fox jumps over the lazy dog.\n");
+        }
+        target = output.len() as u32;
+    }
+    output
+}
+
+#[test]
+fn supports_7z_bcj2_four_input_folder() {
+    let expected = bcj2_fixture_payload();
+    let bytes = sevenz_fixture("bcj2.7z");
+    let probe = Archive::probe_bytes(&bytes).unwrap();
+    assert_eq!(probe.format, ArchiveFormat::SevenZ);
+    assert_eq!(probe.entry_count, 1);
+    let archive = Archive::open_bytes(bytes).unwrap();
+    let page = archive.list(0, 10);
+    assert_eq!(page.entries[0].name, "code.bin");
+    assert_eq!(
+        page.entries[0].uncompressed_size,
+        Some(expected.len() as u64)
+    );
+    let plan = archive
+        .plan(Selection::All, &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["code.bin"], expected);
+}

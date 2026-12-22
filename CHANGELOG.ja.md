@@ -34,7 +34,7 @@
 - LHA / 7z / 圧縮 RAR は開く段階でスプールへ復号するため、選択項目だけの遅延復号ではありません。増分ストリーミング対象外の非 ZIP 形式は上限付きメモリ正規化経路が残ります。開く段階の Ctrl-C・進捗表示・巨大書庫の完全な低メモリ処理は未保証です。
 - 未実装: TAR リンク復元、TAR 複合フィルター、CPIO 特殊ノード／ネスト、bzip2 ランダム化ブロック、LZ4 プリセット辞書 ID、`.deb` 自動ネスト展開、`.deb` 署名検証。
 - モバイル FFI（UniFFI/Swift/Kotlin/Flutter）、実機検証、Miri、長時間ファジング、体系的外部差分テスト、複数ホスト／実ストレージのベンチマークは未実施です。形式証明は参照モデルに対するもので、製品 Rust の Charon/Aeneas 対応証明はありません。
-- private リポジトリでは GitHub Actions を無効化中です。検証は主にローカルの `./scripts/verify.sh` で行い、workflow ファイルは含まれますが GitHub 上では未実行です。
+- リポジトリでは GitHub Actions を無効化中です。検証は主にローカルの `./scripts/verify.sh` で行い、workflow ファイルは含まれますが GitHub 上では未実行です。
 - 依存ライセンスとフィクスチャ由来は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) と各コーパス README に記録済みですが、public 化前に人間による最終確認を推奨します。
 
 [0.1.0]: https://github.com/shige0501/Arcty/releases/tag/v0.1.0

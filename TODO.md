@@ -32,7 +32,8 @@ Store-only archive テスト 66 件、MSRV 1.88.0、Linux / Windows / WASM コ�
   - [x] 公開前の最終 `./scripts/verify.sh` と clean な working tree を確認する（検証基準コミット `c5a9233`）
   - [x] private GitHub リポジトリ `shige0501/Arcty` へ `main` を push する（Actions は無効化済み）
   - [x] fresh clone で `cargo test --workspace` と CLI の probe/verify/extract を確認する
-  - [ ] public への切り替え、0.1.0 のタグ・GitHub Release・必要なら crates.io 公開手順を決める
+  - [x] public への切り替え、0.1.0 のタグ・GitHub prerelease（早期公開プレビュー）を作成する
+- [ ] 必要なら crates.io 公開手順を決める
   - [ ] GitHub 上の CI 実走を確認する（現在 Actions 無効・ローカル CI 中心）
 - [x] **公開時の注意書き**
   - [x] 長時間ファジング・第三者セキュリティ監査は未実施であることをリリースノートに明記する

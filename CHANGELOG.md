@@ -80,8 +80,8 @@ and CLI probe/verify/extract on the bundled design example.
   multi-host/storage benchmarks are not implemented. Formal proofs cover the
   reference models, not the product Rust code (no Charon/Aeneas refinement
   proof).
-- GitHub Actions is currently disabled on the private repository; verification
-  is primarily local (`./scripts/verify.sh`). The workflow file is included but
+- GitHub Actions is currently disabled on the repository; verification is
+  primarily local (`./scripts/verify.sh`). The workflow file is included but
   has not been run on GitHub.
 - License notices and fixture provenance have been documented in
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and corpus READMEs, but a

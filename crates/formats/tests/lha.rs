@@ -1866,3 +1866,32 @@ fn level2_lh2_fixture_decodes_with_compcol() {
     let compressed = slice(bytes, entry.data_range);
     assert_eq!(entry.decode(compressed).unwrap(), REPEAT);
 }
+
+#[test]
+fn malformed_lh2_fixture_never_panics() {
+    let good = include_bytes!("fixtures/lha/level2_lh2.lzh");
+    let limits = LhaLimits::default();
+    for cut in 0..good.len() {
+        if let Ok(archive) = LhaArchive::parse(&BytesInput::new(good[..cut].to_vec()), &limits) {
+            for entry in archive.entries() {
+                let input = &good[..cut];
+                let start = (entry.data_range.offset() as usize).min(input.len());
+                let end = (entry.data_range.end() as usize).min(input.len());
+                let _ = entry.decode(&input[start..end]);
+            }
+        }
+    }
+    for index in 0..good.len() {
+        for bit in 0..8u8 {
+            let mut mutated = good.to_vec();
+            mutated[index] ^= 1 << bit;
+            if let Ok(archive) = LhaArchive::parse(&BytesInput::new(mutated.clone()), &limits) {
+                for entry in archive.entries() {
+                    let start = (entry.data_range.offset() as usize).min(mutated.len());
+                    let end = (entry.data_range.end() as usize).min(mutated.len());
+                    let _ = entry.decode(&mutated[start..end]);
+                }
+            }
+        }
+    }
+}

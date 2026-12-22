@@ -2305,6 +2305,7 @@ fn malformed_and_truncated_cab_inputs_never_panic() {
         "multi_folder_mszip.cab",
         "lzx.cab",
         "lzx_e8.cab",
+        "quantum_mixed.cab",
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/cab")

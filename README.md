@@ -167,7 +167,7 @@ crates/extract   計画・安全パス・名前解決・Job・Workspace 契約�
     ├──────────────┤
 crates/formats   ZIP32/JAR/APK、TAR、LHA、7z、RAR5 の索引・ヘッダー・検査付き範囲
     │
-crates/codecs    CRC-32/CRC-16、DEFLATE / Deflate64、GZIP、LZMA/LZMA2、LHA LH1/4/5/6/7・LZ5/LZS（OS 非依存）
+crates/codecs    CRC-32（crc32fast のSIMDバックエンド）/CRC-16、DEFLATE / Deflate64、GZIP、LZMA/LZMA2、LHA LH1/2/4/5/6/7・LZ5/LZS（OS 非依存）
 
 spec/quint       ジョブと範囲の有限モデル（実行時依存なし）
 proofs/lean      LZ77 参照モデルの定理（実行時依存なし）

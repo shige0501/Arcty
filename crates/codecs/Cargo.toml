@@ -15,5 +15,6 @@ deflate = []
 workspace = true
 
 [dependencies]
+crc32fast = "1.5.6"
 compcol = { version = "=0.7.0", default-features = false, features = ["alloc", "lha"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }

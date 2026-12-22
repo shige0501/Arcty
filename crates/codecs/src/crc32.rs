@@ -1,55 +1,20 @@
 //! IEEE 802.3 CRC-32 (the reflected polynomial used by ZIP and GZIP).
-
-const POLYNOMIAL: u32 = 0xEDB8_8320;
-
-const fn make_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut index = 0usize;
-    while index < 256 {
-        let mut value = index as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            value = if value & 1 != 0 {
-                (value >> 1) ^ POLYNOMIAL
-            } else {
-                value >> 1
-            };
-            bit += 1;
-        }
-        table[index] = value;
-        index += 1;
-    }
-    table
-}
-
-const fn make_tables() -> [[u32; 256]; 8] {
-    let mut tables = [[0u32; 256]; 8];
-    let base = make_table();
-    let mut index = 0usize;
-    while index < 256 {
-        tables[0][index] = base[index];
-        index += 1;
-    }
-    let mut level = 1usize;
-    while level < 8 {
-        let mut index = 0usize;
-        while index < 256 {
-            let previous = tables[level - 1][index];
-            tables[level][index] = (previous >> 8) ^ tables[0][(previous & 0xFF) as usize];
-            index += 1;
-        }
-        level += 1;
-    }
-    tables
-}
-
-static TABLES: [[u32; 256]; 8] = make_tables();
+//!
+//! Backed by the safe `crc32fast` API, which selects SIMD / carry-less
+//! multiplication implementations at runtime on supported CPUs and falls back
+//! to a portable table implementation elsewhere.
 
 /// Incremental CRC-32 state. Updating with arbitrary chunks is equivalent to
 /// updating with their concatenation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Crc32 {
-    state: u32,
+    hasher: crc32fast::Hasher,
+}
+
+impl std::fmt::Debug for Crc32 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Crc32").finish_non_exhaustive()
+    }
 }
 
 impl Default for Crc32 {
@@ -59,35 +24,18 @@ impl Default for Crc32 {
 }
 
 impl Crc32 {
-    pub const fn new() -> Self {
-        Self { state: 0xFFFF_FFFF }
+    pub fn new() -> Self {
+        Self {
+            hasher: crc32fast::Hasher::new(),
+        }
     }
 
-    #[allow(clippy::chunks_exact_to_as_chunks)]
     pub fn update(&mut self, bytes: &[u8]) {
-        let mut state = self.state;
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            let first = u32::from_le_bytes(chunk[0..4].try_into().unwrap()) ^ state;
-            let second = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
-            state = TABLES[7][(first & 0xFF) as usize]
-                ^ TABLES[6][((first >> 8) & 0xFF) as usize]
-                ^ TABLES[5][((first >> 16) & 0xFF) as usize]
-                ^ TABLES[4][(first >> 24) as usize]
-                ^ TABLES[3][(second & 0xFF) as usize]
-                ^ TABLES[2][((second >> 8) & 0xFF) as usize]
-                ^ TABLES[1][((second >> 16) & 0xFF) as usize]
-                ^ TABLES[0][(second >> 24) as usize];
-        }
-        for &byte in chunks.remainder() {
-            let index = ((state ^ u32::from(byte)) & 0xFF) as usize;
-            state = TABLES[0][index] ^ (state >> 8);
-        }
-        self.state = state;
+        self.hasher.update(bytes);
     }
 
-    pub const fn finalize(self) -> u32 {
-        !self.state
+    pub fn finalize(self) -> u32 {
+        self.hasher.finalize()
     }
 }
 
@@ -114,7 +62,8 @@ mod tests {
     }
 
     #[test]
-    fn slicing_by_eight_matches_bitwise_reference_across_boundaries() {
+    fn simd_backend_matches_bitwise_reference_across_boundaries() {
+        const POLYNOMIAL: u32 = 0xEDB8_8320;
         fn bitwise(bytes: &[u8]) -> u32 {
             let mut crc = 0xFFFF_FFFFu32;
             for &byte in bytes {

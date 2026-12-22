@@ -18,6 +18,7 @@ license text.
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
 | compcol | 0.7.0 | MIT |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
+| crc32fast | 1.5.6 | MIT OR Apache-2.0 |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
@@ -138,3 +139,10 @@ Arcty). The split multi-volume fixtures `tests/corpus/cab/split_mszip.part1.cab`
 through `split_mszip.part5.cab` are the unmodified
 `cabextract/test/cabs/split-1.cab` through `split-5.cab` files from the same
 repository (LGPL-2.1; test fixtures only).
+
+
+## crc32fast
+
+CRC-32 checksums are computed through `crc32fast` 1.5.6 (MIT OR Apache-2.0,
+MSRV 1.63), which selects SIMD / PCLMULQDQ accelerated implementations at
+runtime where available and otherwise uses a portable table backend.

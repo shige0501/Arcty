@@ -588,16 +588,21 @@ fn tar_gnu_sparse_members_are_listed_expanded_verified_and_extracted() {
         .unwrap();
     assert_eq!(completed.workspace.files["sparse.bin"], expected);
 
-    // Expanded sparse content is bounded by the normalized-bytes limit.
+    // Sparse content is exposed through a zero-copy virtual overlay, so even
+    // a logical size far above the normalized-bytes budget opens and extracts.
     let limits = arcty_formats::IndexLimits {
         max_normalized_bytes: 100,
         ..arcty_formats::IndexLimits::default()
     };
-    let error = Archive::open_bytes_with_index_limits(tar, &limits).unwrap_err();
-    assert!(
-        error.to_string().contains("normalized_bytes"),
-        "unexpected error: {error}"
-    );
+    let archive = Archive::open_bytes_with_index_limits(tar, &limits).unwrap();
+    let plan = archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap();
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["sparse.bin"], expected);
 }
 
 #[cfg(feature = "deflate")]
@@ -2760,4 +2765,33 @@ fn supports_compressed_multi_volume_rar_sets() {
         });
     }
     assert_eq!(completed.workspace.files["payload.bin"], expected);
+}
+
+#[test]
+fn tar_sparse_overlay_crosses_read_chunks_without_memory_budget() {
+    let real_size = 200_000u64;
+    let extents = [(0u64, 4u64), (70_000, 3), (199_990, 5)];
+    let chunks: [&[u8]; 3] = [b"head", b"mid", b"tail!"];
+    let stored = chunks.concat();
+    let tar = build_old_gnu_sparse_tar(real_size, &extents, &stored);
+    let mut expected = vec![0u8; real_size as usize];
+    for (&(offset, _), chunk) in extents.iter().zip(chunks.iter()) {
+        let start = offset as usize;
+        expected[start..start + chunk.len()].copy_from_slice(chunk);
+    }
+    let limits = arcty_formats::IndexLimits {
+        max_normalized_bytes: 100,
+        ..arcty_formats::IndexLimits::default()
+    };
+    let archive = Archive::open_bytes_with_index_limits(tar, &limits).unwrap();
+    let plan = archive
+        .plan(Selection::single(EntryId(0)), &PlanOptions::default())
+        .unwrap();
+    let report = archive.verify(&plan).unwrap();
+    assert!(!report.is_all_verified());
+    let control = ExtractionControl::for_plan(&plan);
+    let completed = archive
+        .extract_into(&plan, MemoryWorkspace::new(), &control)
+        .unwrap();
+    assert_eq!(completed.workspace.files["sparse.bin"], expected);
 }

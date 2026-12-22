@@ -46,54 +46,105 @@ fn normalized_tar_entries(
         .collect()
 }
 
-/// Input adapter that appends expanded sparse payloads after the original
-/// archive. Non-sparse entries keep their original lazy ranges; sparse entries
-/// point into `extra`.
-struct AppendedInput {
-    base: Arc<dyn ArchiveInput>,
-    base_len: u64,
-    extra: Vec<u8>,
+#[derive(Debug, Clone, Copy)]
+struct SparseOverlayExtent {
+    logical_offset: u64,
+    stored_offset: u64,
+    length: u64,
 }
 
-impl std::fmt::Debug for AppendedInput {
+#[derive(Debug)]
+struct SparseOverlayRegion {
+    virtual_start: u64,
+    length: u64,
+    extents: Vec<SparseOverlayExtent>,
+}
+
+/// Input adapter that exposes logical GNU sparse files as virtual ranges
+/// after the original archive input. Holes are synthesized as zeros and stored
+/// extents are read directly from the original input; neither the stored data
+/// nor the expanded sparse content is copied into memory or a spool file.
+struct SparseOverlayInput {
+    base: Arc<dyn ArchiveInput>,
+    base_len: u64,
+    regions: Vec<SparseOverlayRegion>,
+}
+
+impl std::fmt::Debug for SparseOverlayInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AppendedInput")
+        f.debug_struct("SparseOverlayInput")
             .field("base_len", &self.base_len)
-            .field("extra_len", &self.extra.len())
+            .field("regions", &self.regions.len())
             .finish()
     }
 }
 
-impl ArchiveInput for AppendedInput {
+impl ArchiveInput for SparseOverlayInput {
     fn len(&self) -> u64 {
-        self.base_len.saturating_add(self.extra.len() as u64)
+        self.regions
+            .last()
+            .map(|region| region.virtual_start.saturating_add(region.length))
+            .unwrap_or(self.base_len)
     }
 
     fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), InputError> {
         let mut done = 0usize;
         let mut current = offset;
         while done < buf.len() {
-            let remaining = &mut buf[done..];
-            if current >= self.base_len {
-                let start = usize::try_from(current - self.base_len).map_err(|_| InputError {
-                    offset: current,
-                    message: "offset does not fit the platform address space".to_owned(),
-                })?;
-                let end = start.checked_add(remaining.len()).ok_or(InputError {
-                    offset: current,
-                    message: "read range overflows".to_owned(),
-                })?;
-                let source = self.extra.get(start..end).ok_or(InputError {
-                    offset: current,
-                    message: "short read from expanded TAR sparse data".to_owned(),
-                })?;
-                remaining.copy_from_slice(source);
-                done = buf.len();
-            } else {
+            if current < self.base_len {
                 let available = self.base_len - current;
-                let take = usize::try_from(available.min(remaining.len() as u64))
-                    .unwrap_or(remaining.len());
-                self.base.read_exact_at(current, &mut remaining[..take])?;
+                let take = usize::try_from(available.min((buf.len() - done) as u64))
+                    .unwrap_or(buf.len() - done);
+                self.base
+                    .read_exact_at(current, &mut buf[done..done + take])?;
+                done += take;
+                current += take as u64;
+                continue;
+            }
+            let virtual_pos = current - self.base_len;
+            let Some(region) = self.regions.iter().find(|region| {
+                virtual_pos >= region.virtual_start
+                    && virtual_pos < region.virtual_start.saturating_add(region.length)
+            }) else {
+                return Err(InputError {
+                    offset: current,
+                    message: "short read from TAR sparse overlay".to_owned(),
+                });
+            };
+            let region_pos = virtual_pos - region.virtual_start;
+            let region_remaining = region.length - region_pos;
+            let extent = region.extents.iter().find(|extent| {
+                region_pos >= extent.logical_offset
+                    && region_pos < extent.logical_offset.saturating_add(extent.length)
+            });
+            if let Some(extent) = extent {
+                let inside = region_pos - extent.logical_offset;
+                let available = extent.length - inside;
+                let take = usize::try_from(
+                    available
+                        .min(region_remaining)
+                        .min((buf.len() - done) as u64),
+                )
+                .unwrap_or(buf.len() - done);
+                self.base
+                    .read_exact_at(extent.stored_offset + inside, &mut buf[done..done + take])?;
+                done += take;
+                current += take as u64;
+            } else {
+                let next_extent_start = region
+                    .extents
+                    .iter()
+                    .map(|extent| extent.logical_offset)
+                    .filter(|&start| start > region_pos)
+                    .min()
+                    .unwrap_or(region.length)
+                    .min(region.virtual_start.saturating_add(region.length) - region.virtual_start);
+                let hole_remaining = next_extent_start.saturating_sub(region_pos).max(1);
+                let take = usize::try_from(hole_remaining.min((buf.len() - done) as u64))
+                    .unwrap_or(buf.len() - done);
+                for byte in &mut buf[done..done + take] {
+                    *byte = 0;
+                }
                 done += take;
                 current += take as u64;
             }
@@ -144,43 +195,43 @@ fn build_lazy_parts(
     stage: ErrorStage,
 ) -> Result<NormalizedParts, ArchiveError> {
     let base_len = original_input.len();
-    let mut extra: Vec<u8> = Vec::new();
+    let mut regions: Vec<SparseOverlayRegion> = Vec::new();
+    let mut virtual_used = 0u64;
     let mut entries = Vec::with_capacity(tar.entries().len());
     for (index, entry) in tar.entries().iter().enumerate() {
         let (data_range, compressed_size, uncompressed_size, decoded) = if entry.is_sparse()
             && entry.kind == EntryKind::File
         {
-            let stored_len = usize::try_from(entry.stored_size()).map_err(|_| {
-                super::format_data(stage, "TAR sparse data is too large".to_owned())
+            let sparse = entry.sparse.as_ref().ok_or_else(|| {
+                super::format_data(stage, "TAR sparse entry has no extent map".to_owned())
             })?;
-            let mut stored = vec![0u8; stored_len];
-            original_input
-                .read_exact_at(entry.data_range.start as u64, &mut stored)
-                .map_err(|error| super::format_io(stage, error.offset, error.message))?;
-            let expanded = entry
-                .expand_sparse(&stored)
-                .map_err(|error| format_tar(stage, error))?;
-            let projected = (extra.len() as u64)
-                .checked_add(expanded.len() as u64)
-                .filter(|&total| total <= limits.max_normalized_bytes)
-                .ok_or_else(|| {
-                    super::format_limit(stage, "normalized_bytes", limits.max_normalized_bytes)
+            let virtual_start = base_len.checked_add(virtual_used).ok_or_else(|| {
+                super::format_data(stage, "TAR sparse range overflows".to_owned())
+            })?;
+            let mut stored_offset = entry.data_range.start as u64;
+            let mut extents = Vec::with_capacity(sparse.extents.len());
+            for extent in &sparse.extents {
+                extents.push(SparseOverlayExtent {
+                    logical_offset: extent.offset,
+                    stored_offset,
+                    length: extent.length,
+                });
+                stored_offset = stored_offset.checked_add(extent.length).ok_or_else(|| {
+                    super::format_data(stage, "TAR sparse range overflows".to_owned())
                 })?;
-            debug_assert!(projected <= limits.max_normalized_bytes);
-            extra.try_reserve(expanded.len()).map_err(|_| {
-                super::format_data(
-                    stage,
-                    "could not reserve expanded TAR sparse data".to_owned(),
-                )
-            })?;
-            let start = base_len.checked_add(extra.len() as u64).ok_or_else(|| {
+            }
+            let length = entry.size;
+            virtual_used = virtual_used.checked_add(length).ok_or_else(|| {
                 super::format_data(stage, "TAR sparse range overflows".to_owned())
             })?;
-            let length = expanded.len() as u64;
-            extra.extend_from_slice(&expanded);
-            let range = ByteRange::new(start, length).ok_or_else(|| {
+            let range = ByteRange::new(virtual_start, length).ok_or_else(|| {
                 super::format_data(stage, "TAR sparse range overflows".to_owned())
             })?;
+            regions.push(SparseOverlayRegion {
+                virtual_start: virtual_used - length,
+                length,
+                extents,
+            });
             (range, entry.stored_size(), entry.size, true)
         } else {
             let len = entry.data_range.end.saturating_sub(entry.data_range.start) as u64;
@@ -209,13 +260,14 @@ fn build_lazy_parts(
             zip64: false,
         });
     }
-    let input: Arc<dyn ArchiveInput> = if extra.is_empty() {
+    let _ = limits;
+    let input: Arc<dyn ArchiveInput> = if regions.is_empty() {
         original_input
     } else {
-        Arc::new(AppendedInput {
+        Arc::new(SparseOverlayInput {
             base: original_input,
             base_len,
-            extra,
+            regions,
         })
     };
     Ok(NormalizedParts {

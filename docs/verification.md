@@ -314,6 +314,8 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 
 ## 8. ラウンド164時点の残課題（完了扱いにしない項目）
 
+最新の残課題・優先度付きバックログは [TODO.md](../TODO.md) に集約しています。以下はラウンド164時点の検証台帳スナップショットです。
+
 2026-12-22 のラウンド164時点で、`./scripts/verify.sh` は成功し、Rust テスト **440 件**（codecs 148、formats 129、extract 41、archive 78、CLI 44）、Store のみビルドの archive テスト 66 件、MSRV 1.88.0 の 440 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
 
 - **タスク1**: RAR5 圧縮方式 1〜5、RAR4 LZSS/PPMd 圧縮（0x31〜0x35）は `rar-reader` により復号可能になった（RAR 1.5/2.x 旧圧縮・RAR4 ソリッド・RAR7 圧縮版1は未対応。複数ボリュームは順次指定で結合可能）。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ の圧縮入力は Read／レンジ読みへ移行し、legacy LZMA1 は既知・未知サイズとも sink への逐次出力、`.lzma` アダプターと `.deb` の全メンバーは圧縮入力の範囲読みとスプールへの直接書き込みへ移行した。XZ は単一ブロックで LZMA2 のみ、または対応する Delta/BCJ（x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64）の任意の連鎖+LZMA2 のストリーム（None/CRC32/CRC64/SHA-256）の出力を履歴リングから sink へ直接転送する（複数ブロックも対応フィルターなら並列に一時スプールへ直接ストリーミングし、順に sink へ転送）。LHA / 7z は開く段階でフォルダーを復号する。

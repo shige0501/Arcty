@@ -38,7 +38,7 @@
 | F10（Zstandard raw content dictionary） | `crates/codecs/tests/zstd.rs` の 9 テストのうち `decodes_raw_content_dictionary_frames_slice_reader_and_concatenated`（zstd 1.6.0 `-D raw_dict` 生成の 7,022 バイト出力をスライス・Read ストリーミング・連結フレーム並列経路で一致、辞書なし・出力上限超過の拒否） |
 | F11（LZMA1 sink streaming） | `crates/codecs/tests/lzma_alone.rs` の `sink_streaming_matches_buffered_decoding_and_propagates_failures`（既知サイズ・未知サイズの `Read`→sink 復号が一括結果と一致、出力上限超過と sink 失敗の伝播を確認） |
 
-### formats（128 件）
+### formats（129 件）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -51,7 +51,7 @@
 | Z07 | `parses_utf8_names_and_classifies_unknown_legacy_names_without_decoding`, `parses_and_marks_unicode_path_extra_fields`, `rejects_malformed_extra_structure_and_enforces_index_limits` |
 | Z08 | `rejects_malformed_extra_structure_and_enforces_index_limits`（中央メタデータに加え、ローカルヘッダーの extra も累積メタデータ予算へ計上）、`input_failures_are_reported_as_io_errors` |
 | F02（TAR） | `crates/formats/tests/tar.rs` の 17 テスト（ustar/prefix、チェックサム、GNU longname/longlink、pax path/size、空アーカイブ、リンク分類、切り詰め、上限） |
-| F04（LHA） | `crates/formats/tests/lha.rs` の 18 テスト（レベル 0/1/2、lh0/lh1/lh4/lh5/lh6/lh7/lz5/lzs、拡張ヘッダー、CRC-16、64-bit サイズ、未対応 lh3、ヘッダー破損、上限、デコードエラー。lh1 は実フィクスチャの repeat.txt を CRC-16 付きで復号し、出力超過と全切り詰めを拒否。lzs/lz5/lh4 は合成 level-0 アーカイブから復号） |
+| F04（LHA） | `crates/formats/tests/lha.rs` の 24 テスト（レベル 0/1/2/3、lh0/lh1/lh2/lh3/lh4/lh5/lh6/lh7/lz5/lzs、拡張ヘッダー、CRC-16、64-bit サイズ、未対応 lh8、ヘッダー破損、上限、デコードエラー。lh1 は実フィクスチャの repeat.txt を CRC-16 付きで復号し、出力超過と全切り詰めを拒否。lzs/lz5/lh4 は合成 level-0 アーカイブから復号） |
 | F05（7z） | `crates/formats/tests/sevenz.rs` の 22 テスト（Copy/LZMA/LZMA2、平文/圧縮ヘッダー、ソリッド、ランダム LZMA2、4.5 MiB、BCJ/ARM/ARMThumb/PowerPC/SPARC/IA64/Delta/BCJ2、bzip2/Deflate/Zstd、暗号化、分割、CRC、上限） |
 | F06（RAR5） | `crates/formats/tests/rar.rs` の 23 テスト（RAR5 Store、混在、方法 1〜5 の列挙と拒否、暗号化、ソリッド、複数ボリューム、リンク、サービス、vint/CRC/extra 破損、上限、RAR4） |
 
@@ -68,7 +68,7 @@
 | J04 | `plans_the_corpus_all_or_selected_and_rejects_unknown_ids`, `plans_skip_structural_directories_for_all_but_reject_explicit_or_unsupported_entries`, `plan_rejects_encrypted_unknown_method_and_unrecognized_flags`, `plan_enforces_file_and_total_budgets_before_extraction`, `plan_budget_is_recomputed_for_the_actual_selection` |
 | I01 | `extract_corpus_all_into_memory_workspace_commits_only_after_verification`, `extract_selected_overlap_entry_writes_only_that_entry`, `extract_store_and_deflate_entries_with_multiple_output_files`, `cancel_after_commit_is_toolate_and_committed_workspace_remains_readable` |
 
-### archive / CLI（121 件。archive 78、CLI 43）
+### archive / CLI（122 件。archive 78、CLI 44）
 
 | 仕様 ID | テスト |
 | --- | --- |
@@ -88,7 +88,7 @@
 | F12（CAB LZX） | `facade::supports_cab_lzx_folders_with_e8_and_multiple_blocks`（libarchive 由来の `lzx.cab` 4項目・33,000バイト零データ・複数 CFDATA ブロック、`lzx_e8.cab` の E8 翻訳を検証）、`facade::supports_multi_cabinet_sets_across_parts`（`multi_volume.p1/p2.cab` を順に開き、512バイトの `ones` を結合抽出、逆順を拒否）、`cli::extract_multi_cabinet_set_with_cab_part_option`（`--cab-part` で verify/extract し、逆順の拒否を確認） |
 | 構造リファクタ後の単体テスト | `model::tests::*`、`error::tests::*`、`adapters::tests::*`、`adapters::{gzip,tar,lha,sevenz}::tests::*`、`archive::tests::normalized_builder_*`、`cli::args::tests::*`、`cli::manifest::tests::*` |
 
-既定機能での Rust テスト合計は **438 件**（codecs 148、formats 128、extract 41、archive 78、CLI 43）。`--no-default-features` の Store のみビルドでも archive の 66 件が通過し、Deflate/Deflate64/GZIP 項目が明示的に失敗することを確認する。
+既定機能での Rust テスト合計は **440 件**（codecs 148、formats 129、extract 41、archive 78、CLI 44）。`--no-default-features` の Store のみビルドでも archive の 66 件が通過し、Deflate/Deflate64/GZIP 項目が明示的に失敗することを確認する。
 
 ## 3. 実データ・相互運用の確認
 
@@ -168,8 +168,8 @@ Lean 4.37.1、外部依存なし（core Lean + bundled Std）。`Arcty.Backref` 
 
 | 対象 | コマンド | 結果 |
 | --- | --- | --- |
-| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 438 件成功 |
-| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 438 件成功（2026-12-22、CAB Quantum・LHA lh2 破損入力耐性テスト追加後。ruzstd 0.9.1 は MSRV 1.87、lzxd 0.2.7 はローカルパッチ版）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
+| ネイティブ（aarch64-apple-darwin） | `cargo test --workspace`（Rust 1.98.0） | 440 件成功 |
+| 宣言 MSRV（Rust 1.88.0） | `cargo +1.88.0 test --workspace` | 440 件成功（2026-12-22、LHA lh3 対応後。ruzstd 0.9.1 は MSRV 1.87、lzxd 0.2.7 はローカルパッチ版）。`encoding_rs` 0.8.44 の MSRV に合わせて 1.88 以上を宣言 |
 | Linux（x86_64-unknown-linux-gnu） | `cargo check --workspace --target x86_64-unknown-linux-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | Windows（x86_64-pc-windows-gnu） | `cargo check --workspace --target x86_64-pc-windows-gnu` | 成功（コンパイル確認、2026-12-21 `.deb` メンバー対応後再確認） |
 | WebAssembly（wasm32-unknown-unknown） | `cargo check -p arcty-codecs -p arcty-formats -p arcty-extract --target wasm32-unknown-unknown` | 成功（コアのコンパイル確認、2026-12-21 再確認） |
@@ -179,7 +179,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 ## 7. 既知の制約・未実施
 
 - ZIP は ZIP32/ZIP64 単一ディスク・非暗号の Store/Deflate に加え、方法 9 (Deflate64) / 12 (bzip2) / 14 (LZMA) / 93 (Zstd) / 95 (XZ) を復号する。ZIP64 EOCD・locator・extra・32/64bitデータ記述子に対応し、中央ディレクトリ索引化後に選択項目の格納範囲だけを復号する。分割・複数ディスク、暗号化、その他の方式は明示エラー。JAR/APK はこの範囲を共有し、署名検証・バイナリ XML/`resources.arsc` の解釈はしない。4GiB を超える実ファイルのフル展開テストは未実施（64bit extra の単体テスト、小データの ZIP64 構造・選択展開テスト、外部 `zip -fz` 生成物のスモークテストまで）。
-- RAR は RAR5/RAR4 の平文ヘッダー一覧と Store を自前アダプターで遅延展開し、圧縮項目を含む場合は pure Rust `rar-reader` 0.1.0（BSD-2-Clause、std のみ）でアーカイブ順にスプールへ復号する。RAR5 圧縮方式 1〜5・RAR4 LZSS/PPMd・ソリッド・Delta/x86/ARM フィルター・CRC32/BLAKE2sp 検証に対応。暗号化エントリーは一覧後に `Encrypted` で拒否、暗号化ヘッダーは open で明示エラー、RAR 1.5/2.x 旧圧縮・RAR4 ソリッド・RAR7 圧縮版1は未対応。複数ボリュームは `Archive::open_rar_files` / `open_rar_parts` と CLI `--rar-part` で順次指定して結合する。7z は Copy/LZMA/LZMA2/PPMd（`ppmd-rust` 1.6.0、CC0-1.0 OR MIT-0）・bzip2/Deflate/Zstd・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・BCJ2 x86（4入力フォルダ、複数パックストリーム）・単一ボリューム・一般の有向非巡回コーダーグラフまで対応。BCJ2 以外の複雑な多入出力コーダー、複数ボリュームは未実装。7zAES（データ・ヘッダー暗号化）は `IndexLimits.password` / CLI `--password` で対応。LHA はヘッダーレベル 0〜3 の `-lh0-`/`-lh1-`/`-lh2-`/`-lh4-`/`-lh5-`/`-lh6-`/`-lh7-`/`-lz5-`/`-lzs-` までで、lh3・分割は未実装。lh2 は `compcol` 0.7.0 を利用。
+- RAR は RAR5/RAR4 の平文ヘッダー一覧と Store を自前アダプターで遅延展開し、圧縮項目を含む場合は pure Rust `rar-reader` 0.1.0（BSD-2-Clause、std のみ）でアーカイブ順にスプールへ復号する。RAR5 圧縮方式 1〜5・RAR4 LZSS/PPMd・ソリッド・Delta/x86/ARM フィルター・CRC32/BLAKE2sp 検証に対応。暗号化エントリーは一覧後に `Encrypted` で拒否、暗号化ヘッダーは open で明示エラー、RAR 1.5/2.x 旧圧縮・RAR4 ソリッド・RAR7 圧縮版1は未対応。複数ボリュームは `Archive::open_rar_files` / `open_rar_parts` と CLI `--rar-part` で順次指定して結合する。7z は Copy/LZMA/LZMA2/PPMd（`ppmd-rust` 1.6.0、CC0-1.0 OR MIT-0）・bzip2/Deflate/Zstd・BCJ x86/ARM/ARMThumb/PowerPC/SPARC/IA64・Delta・BCJ2 x86（4入力フォルダ、複数パックストリーム）・単一ボリューム・一般の有向非巡回コーダーグラフまで対応。BCJ2 以外の複雑な多入出力コーダー、複数ボリュームは未実装。7zAES（データ・ヘッダー暗号化）は `IndexLimits.password` / CLI `--password` で対応。LHA はヘッダーレベル 0〜3 の `-lh0-`/`-lh1-`/`-lh2-`/`-lh3-`/`-lh4-`/`-lh5-`/`-lh6-`/`-lh7-`/`-lz5-`/`-lzs-` まで対応し、分割は未実装。lh2 は `compcol` 0.7.0 を利用。
 - 非 ZIP 形式は GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1（圧縮入力も逐次読み）/ XZ（単一・連結ともレンジ読み）をディスクスプールへ復号し、TAR/CPIO を遅延索引化する。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ 以外では圧縮入力自体を `read_all_bounded` によりメモリへ読み込む経路が残り、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は保証しない。7z の遅延スプールはフォルダー単位で復号する。
 - `.cab`（非圧縮・MSZIP・LZX・単一キャビネット）、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.xz` / `.bz2` / `.zst` 単体、`.Z` は実装済み。Zstandard の履歴共有圧縮ブロック（type 2）の単一フレーム内並列復号、`.iso` / `.wim` / `.dmg` は未実装（Raw/RLE ブロックの単一フレーム内並列は対応）。Zstandard 辞書は `--zstd-dict <FILE>` で標準辞書形式と raw content dictionary の両方に対応。
 - `.deb` は既定で ar メンバーを一覧・選択展開し、`--deb-data` / `--deb-control` 指定時のみ `data.tar` / `control.tar` の `.gz` / `.xz` / `.bz2` / `.lzma` / `.zst` / `.lz4` / `.Z` を復号チャンクごとにスプールへ直接書き込んで遅延 TAR 索引化する（展開結果全体の `Vec` は保持しない）。`.cpio` は newc/crc/odc/binary と `.cpio.gz` / `.cpio.xz` / `.cpio.bz2` / `.cpio.lz4` / `.cpio.lzma` / `.cpio.Z` / `.cpio.zst` の複合展開に対応。LZ4 は通常フレームの独立ブロック並列と legacy の linked 複数ブロックに対応し、プリセット辞書 ID は拒否する。
@@ -283,6 +283,7 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 
 - **CAB 複数キャビネット（タスク9）**: `Archive::open_cab_files(&paths, &limits)` を追加し、同一セットのキャビネットを順に読み込んで検証・抽出できるようにした。各パートのヘッダー、前後キャビネット名／ディスク名の NUL 終端、setID、iCabinet の連番、フォルダー数・圧縮設定の一致を検証し、パートをまたぐ CFDATA ブロックをフォルダー単位で連結して非圧縮・MSZIP・LZX を復号する。ファイル表中の folder index 0xFFFE（次キャビネットへ継続）と 0xFFFD（前キャビネットから継続）を扱い、継続ファイルを1項目としてスプールする。libarchive の `test_read_format_cab_multi.p1/p2.cab` 由来の `multi_volume.p1.cab`（512バイト）・`multi_volume.p2.cab`（216バイト）を追加し、facade テストで512バイトの `ones` が全バイト `0x01` として抽出されることと逆順指定の拒否を確認した。CLI では `--cab-part <FILE>` を繰り返し指定して主パートの後に順次渡せるようにし、`probe` / `list` / `verify` / `extract` で利用可能（`--deb-data` / `--deb-control` / `--zstd-dict` / バッチモードとの併用は拒否）。CLI テスト `extract_multi_cabinet_set_with_cab_part_option` で verify・extract と逆順拒否を確認した。インメモリ版 `Archive::open_cab_parts(&parts, &limits)` も追加し、`malformed_multi_cabinet_parts_never_panic` で両パートの全先頭切り詰め・全ビット反転を実行して、発見したキャビネット名オフセットと CFDATA／ファイルエントリーの範囲チェック漏れを修正した。CLI テスト `cab_part_option_lists_set_and_rejects_invalid_combinations` で `list --cab-part` の一覧表示と、`--deb-data`・複数主入力・`export` との不正な組み合わせが終了コード2で拒否されることを確認した。
 - **CAB LZX フォルダー対応（タスク9）**: `crates/archive/src/adapters/cab.rs` で CAB フォルダー圧縮方式3（LZX）を受理し、ウィンドウ bits 15〜25 を `lzxd::WindowSize` へ対応付けて、CFDATA ブロックごとに `Lzxd::decompress_next` で展開する。LZX の E8 翻訳は `vendor/lzxd` のローカルパッチで絶対オフセット0を正しく非負として扱うよう修正した。Quantum（方式2）と複数キャビネット、範囲外のウィンドウ bits は明示エラー。libarchive のテストフィクスチャ由来 `tests/corpus/cab/lzx.cab`（LZX:18、2 CFDATA ブロック、empty/dir1/file1/dir2/file2/zero の4項目・33,000バイト零データ）と `lzx_e8.cab`（LZX:15、E8 翻訳の6パターン30バイト）を追加し、facade テストで probe・verify・extract を確認した。期待内容は 7-Zip 25.01 の抽出結果と照合した。出典・ライセンス・SHA-256 は `tests/corpus/cab/README.md` と `THIRD_PARTY_NOTICES.md` に記録。
+- **LHA `-lh3-` 方式対応（タスク9/10）**: `crates/codecs/src/lha.rs` に `decode_lh3` を実装した。8KiB の空白初期化リング、16bit ブロックコマンド数、286シンボルの静的 literal/length 表（先頭3長が1の単一シンボル特殊表、長さコード285の8bit拡張を含む）、128シンボルの上位位置表（動的4bit長表または固定 `ready_made(1)` 長）＋6bit 下位位置で距離を復元し、LZSS コピーと出力上限/CRC検証へ接続した。`LhaCodec::Lh3` / `LhaMethod::Lh3` を追加し、未対応方式テストを `-lh8-` に更新。合成 `level2_lh3.lzh`（404バイトの `-lh3-` ペイロード、2ブロック、固定位置表と動的7bit位置表、literal+長さ3距離1コピー、出力 `AAAABBBB` 8バイト、CRC-16 0x1ba3）を追加し、formats テスト `level2_lh3_fixture_decodes_static_huffman` と CLI テスト `extract_lha_lh3_member` で一致を確認した。
 - **CAB Quantum・LHA lh2 の破損入力耐性テスト（タスク12）**: `malformed_and_truncated_cab_inputs_never_panic` の対象に MSZIP/LZX/Quantum 混在の `quantum_mixed.cab` を追加し、全先頭切り詰め・全バイト単一ビット反転で panic しないことを確認した。LHA では `malformed_lh2_fixture_never_panics` を追加し、`level2_lh2.lzh` の全先頭切り詰めと全バイトの単一ビット反転について、解析成功時はエントリー復号まで実行して panic しないことを確認した。
 - **分割 CAB 複数ボリュームの破損入力耐性テスト（タスク12）**: `malformed_split_mszip_cabinet_parts_never_panic` を追加した。5ボリューム MSZip フィクスチャについて、先頭ボリュームの代表的な切り詰め位置と各ボリューム先頭64バイトの全ビット反転で `Archive::open_cab_parts` が panic しないことを確認し、逆順・4ボリューム欠落指定がエラーになることを検証した。
 - **DEFLATE 複数 stored ブロック並列（タスク3）**: `crates/codecs/src/deflate/mod.rs` の `decompress` と `decompress_with_dictionary` に `try_decompress_stored_blocks` の高速経路を追加した。raw DEFLATE ストリームが複数の stored（type 0）ブロックだけで構成される場合、ブロック境界と LEN/NLEN を検証し、各ブロックの独立な生バイト列を並列にコピーして順に連結する。非 stored ブロック・不正ヘッダー・切り詰め・余剰データ・出力上限超過は従来のストリーミングデコーダーへフォールバックする。合成3 stored ブロック（うち空ブロック1個、合計60,014バイト）のテスト `decompresses_multiple_stored_blocks_in_parallel` で通常経路・辞書付き経路・出力上限を確認した。
@@ -311,14 +312,14 @@ Linux/Windows/WASM は交差コンパイル確認であり、実機でのファ�
 - **ZIP 方法 9 / Deflate64（タスク10）**: `crates/codecs/src/deflate64.rs` で raw Deflate64 のストリーミングデコーダーを自前実装。64 KiB 履歴リング、距離コード 30/31（各 14 拡張ビット、最大距離 65,536）、長さコード 285 の 16 拡張ビット（基準長 3、最大長 65,538）、動的 Huffman ヘッダーの距離コード 32 個に対応する。`CompressionMethod::Deflate64` を追加し、計画で deflate feature 有効時に許可（無効時は `UnsupportedMethod(9)`）、展開エンジンの `stream_deflate64` が圧縮範囲を 16 KiB ずつ読み、展開チャンクを直接出力・進捗へ渡す。ZIP 方法 9 の参照 ZIP はテスト内のビットライターで生成し、codecs 7 テスト（固定／動的 Huffman、最大長、64 KiB 距離、出力上限、切り詰め、不正シンボル、再利用）、facade 1 テスト（一覧・verify・extract・破損ペイロード）、CLI 1 テスト（list/verify/extract）、Store のみビルドの明示拒否テストを追加。テスト生成ストリームは独立実装の `deflate64` 0.1.12 クレート（MIT、一時ハーネスのみで実行時依存には追加しない）でも復号一致を確認した。
 - **TAR GNU sparse（タスク10）**: `crates/formats/src/tar.rs` で旧 GNU `S`（ヘッダー内4件＋拡張ヘッダー）、pax 0.0（`GNU.sparse.offset` / `numbytes` の反復）、pax 0.1（`GNU.sparse.map`）、pax 1.0（データ先頭のブロック境界パディング付きマップ）を解析し、`TarSparseInfo` として正規化する。範囲の重複・逆順・実サイズ超過・格納長不一致・ブロック数不一致・非対応バージョン・切り詰め・非ゼロパディング・メタデータ上限超過は `InvalidSparse` / `LimitExceeded` で拒否する。`TarEntry::expand_sparse` は穴をゼロ埋めして論理内容を返し、アーカイブアダプターは sparse 項目だけを `max_normalized_bytes` 上限付きで追加バッファへ展開して通常の Store エンジンへ渡す（非 sparse 項目は元入力の遅延範囲を維持）。formats の単体テスト5件と facade の抽出・tar.gz 経由テスト2件を追加し、テスト内生成の4形式を独立実装の Python `tarfile` でも照合した。論理サイズが大きく展開結果がメモリに載らない sparse のストリーミングは未実装。
 
-## 8. ラウンド163時点の残課題（完了扱いにしない項目）
+## 8. ラウンド164時点の残課題（完了扱いにしない項目）
 
-2026-12-22 のラウンド163時点で、`./scripts/verify.sh` は成功し、Rust テスト **438 件**（codecs 148、formats 128、extract 41、archive 78、CLI 43）、Store のみビルドの archive テスト 66 件、MSRV 1.88.0 の 438 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
+2026-12-22 のラウンド164時点で、`./scripts/verify.sh` は成功し、Rust テスト **440 件**（codecs 148、formats 129、extract 41、archive 78、CLI 44）、Store のみビルドの archive テスト 66 件、MSRV 1.88.0 の 440 件、Linux / Windows / WASM のコンパイル確認、Quint の Apalache 網羅検査、Lean 49 定理の監査が通過している。一方で、元のタスク1〜12には次の未達・未検証項目が残るため、全体を完了とはしていない。
 
 - **タスク1**: RAR5 圧縮方式 1〜5、RAR4 LZSS/PPMd 圧縮（0x31〜0x35）は `rar-reader` により復号可能になった（RAR 1.5/2.x 旧圧縮・RAR4 ソリッド・RAR7 圧縮版1は未対応。複数ボリュームは順次指定で結合可能）。GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ の圧縮入力は Read／レンジ読みへ移行し、legacy LZMA1 は既知・未知サイズとも sink への逐次出力、`.lzma` アダプターと `.deb` の全メンバーは圧縮入力の範囲読みとスプールへの直接書き込みへ移行した。XZ は単一ブロックで LZMA2 のみ、または対応する Delta/BCJ（x86/ARM/ARMThumb/ARM64/RISC-V/PowerPC/SPARC/IA64）の任意の連鎖+LZMA2 のストリーム（None/CRC32/CRC64/SHA-256）の出力を履歴リングから sink へ直接転送する（複数ブロックも対応フィルターなら並列に一時スプールへ直接ストリーミングし、順に sink へ転送）。LHA / 7z は開く段階でフォルダーを復号する。
 - **タスク3**: 履歴を共有する通常の DEFLATE 圧縮ブロックや Zstandard 圧縮 type2 ブロックの単一フレーム内並列化は行っていない。並列化は独立 ZIP 項目、XZ ブロック、LZ4 独立ブロック、Zstandard 連結フレーム・単一フレーム内 Raw/RLE ブロック、CAB 複数フォルダー、DEFLATE の複数 stored ブロックに限られる。
 - **タスク4**: 明示的な SIMD 実装は未着手（DEFLATE / LZ4 はチャンクコピー最適化のみ）。
 - **タスク6**: ベンチマークは単一ホスト（Darwin arm64）の合成データによる複数回スモークまで。複数ホスト・実ストレージ別・長時間統計は未整備。
 - **タスク9**: Zstandard は単一フレーム内の複数 Raw/RLE ブロックを並列展開・XXH64検証する（履歴を共有する圧縮 type2 ブロックは順次復号のまま）。CAB の分割 CFDATA ブロック・フォルダー継続マージは対応済み。CAB 複数キャビネットは `Archive::open_cab_files` で対応。CAB LZX は15〜25 bit ウィンドウ・E8 翻訳・複数 CFDATA ブロックに対応（`vendor/lzxd` のローカルパッチ版、MIT OR Apache-2.0）。CAB Quantum は `compcol` 0.7.0（MIT、MSRV 1.88）でウィンドウ bits 10〜21・複数 CFDATA ブロック・複数キャビネット連結に対応。Zstandard 辞書は標準辞書形式と raw content dictionary に対応し、raw content dictionary 用に `vendor/ruzstd` のローカルパッチ（MIT）を利用する。
-- **タスク10**: 7z の BCJ2 以外の複雑な多入出力コーダー、LHA lh3 は未実装。LHA ヘッダーレベル3・lh2 は対応。7z PPMd は `ppmd-rust` 1.6.0 で対応。7z BCJ2 x86 は4入力フォルダ・複数パックストリーム・LZMA2 圧縮 main ストリームと生の CALL/JUMP/range coder ストリームの復号、CRC 検証、予算計上まで対応し、7-Zip 25.01 生成の実フィクスチャと codecs/formats/facade/CLI テストを追加した。LHA `-lh1-`（4 KiB 辞書・適応 Huffman）、`-lh4-`（`-lh5-` と同じ静的 Huffman）、`-lz5-` / `-lzs-`（旧 LArc）は実フィクスチャ・合成アーカイブ・Lhasa のテストアーカイブ照合まで対応した。ZIP の Deflate64（方法 9）は 64 KiB 履歴・距離コード 30/31・長さコード 285 の 16 拡張ビット・動的 Huffman の距離コード 32 個に対応し、単体・facade・CLI テストと独立実装での照合を追加した。TAR sparse は旧 GNU `S`（拡張ヘッダー含む）と pax 0.0 / 0.1 / 1.0 を実装し、`TarEntry::expand_sparse` は一括展開APIとして残しつつ、アーカイブアダプターは `SparseOverlayInput` でゼロコピーの仮想オーバーレイとして公開する（論理サイズ全体のメモリ展開不要）。
+- **タスク10**: 7z の BCJ2 以外の複雑な多入出力コーダーは未実装。LHA ヘッダーレベル3・lh2・lh3 は対応。7z PPMd は `ppmd-rust` 1.6.0 で対応。7z BCJ2 x86 は4入力フォルダ・複数パックストリーム・LZMA2 圧縮 main ストリームと生の CALL/JUMP/range coder ストリームの復号、CRC 検証、予算計上まで対応し、7-Zip 25.01 生成の実フィクスチャと codecs/formats/facade/CLI テストを追加した。LHA `-lh1-`（4 KiB 辞書・適応 Huffman）、`-lh4-`（`-lh5-` と同じ静的 Huffman）、`-lz5-` / `-lzs-`（旧 LArc）は実フィクスチャ・合成アーカイブ・Lhasa のテストアーカイブ照合まで対応した。ZIP の Deflate64（方法 9）は 64 KiB 履歴・距離コード 30/31・長さコード 285 の 16 拡張ビット・動的 Huffman の距離コード 32 個に対応し、単体・facade・CLI テストと独立実装での照合を追加した。TAR sparse は旧 GNU `S`（拡張ヘッダー含む）と pax 0.0 / 0.1 / 1.0 を実装し、`TarEntry::expand_sparse` は一括展開APIとして残しつつ、アーカイブアダプターは `SparseOverlayInput` でゼロコピーの仮想オーバーレイとして公開する（論理サイズ全体のメモリ展開不要）。
 - **タスク11・12**: 製品 Rust の Charon/Aeneas 対応証明、D05/Z01/P01 の形式証明、Quint Connect、モバイル FFI、実機検証、長時間ファジング、Miri、体系的な外部差分テスト、複数ホストでの性能検証、依存ライセンス条件の最終確認は未達。Lean の 49 定理と Quint/Apalache の結果は参照モデル／有限モデルに対するものであり、製品 Rust の実装との対応証明ではない。

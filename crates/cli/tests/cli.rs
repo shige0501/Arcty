@@ -2120,3 +2120,20 @@ fn extract_compressed_multi_volume_rar_with_rar_part() {
     }
     assert_eq!(fs::read(out.join("payload.bin")).unwrap(), expected);
 }
+
+#[test]
+fn extract_lha_lh3_member() {
+    let temp = TestDir::new("lha-lh3");
+    let base =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/formats/tests/fixtures/lha");
+    let archive = base.join("level2_lh3.lzh");
+    let out = temp.path().join("out");
+    let extract = Command::new(binary())
+        .args(["extract", "-o"])
+        .arg(&out)
+        .arg(&archive)
+        .output()
+        .unwrap();
+    assert!(extract.status.success(), "{}", stderr(&extract));
+    assert_eq!(fs::read(out.join("match.txt")).unwrap(), b"AAAABBBB");
+}

@@ -40,6 +40,8 @@ pub enum LhaCodec {
     Lh1,
     /// `-lh2-`: 8 KiB dictionary with adaptive literal/length and position trees.
     Lh2,
+    /// `-lh3-`: 8 KiB dictionary with static literal/length and position trees.
+    Lh3,
     /// `-lh4-`: static Huffman using the `-lh5-` layout.
     Lh4,
     /// `-lh5-`: 8 KiB dictionary.
@@ -65,6 +67,7 @@ impl LhaCodec {
             b"-lh0-" => Some(Self::Stored),
             b"-lh1-" => Some(Self::Lh1),
             b"-lh2-" => Some(Self::Lh2),
+            b"-lh3-" => Some(Self::Lh3),
             b"-lh4-" => Some(Self::Lh4),
             b"-lh5-" => Some(Self::Lh5),
             b"-lh6-" => Some(Self::Lh6),
@@ -81,6 +84,7 @@ impl LhaCodec {
             Self::Stored => b"-lh0-",
             Self::Lh1 => b"-lh1-",
             Self::Lh2 => b"-lh2-",
+            Self::Lh3 => b"-lh3-",
             Self::Lh4 => b"-lh4-",
             Self::Lh5 => b"-lh5-",
             Self::Lh6 => b"-lh6-",
@@ -96,6 +100,7 @@ impl LhaCodec {
             Self::Stored => 0,
             Self::Lh1 => 1 << 12,
             Self::Lh2 => 1 << 13,
+            Self::Lh3 => 1 << 13,
             Self::Lh4 => 1 << 13,
             Self::Lh5 => 1 << 13,
             Self::Lh6 => 1 << 15,
@@ -349,6 +354,163 @@ pub fn decode_lh2(
     Ok(output)
 }
 
+fn read_lh3_code_table(bits: &mut BitReader<'_>) -> Result<CodeTable, LhaDecodeError> {
+    let mut lengths = [0u8; 286];
+    for index in 0..lengths.len() {
+        if bits.read_bits(1)? != 0 {
+            lengths[index] = bits.read_bits(4)? as u8 + 1;
+        }
+        if index == 2 && lengths[0] == 1 && lengths[1] == 1 && lengths[2] == 1 {
+            let symbol = bits.read_bits(9)? as u16;
+            if symbol >= 286 {
+                return Err(LhaDecodeError::InvalidSymbol {
+                    table: "literal/length",
+                    symbol,
+                });
+            }
+            return Ok(CodeTable::single(symbol));
+        }
+    }
+    CodeTable::from_lengths(&lengths, "literal/length")
+}
+
+fn read_lh3_offset_table(bits: &mut BitReader<'_>) -> Result<CodeTable, LhaDecodeError> {
+    if bits.read_bits(1)? != 0 {
+        let mut lengths = [0u8; 128];
+        for index in 0..lengths.len() {
+            lengths[index] = bits.read_bits(4)? as u8;
+            if index == 2 && lengths[0] == 1 && lengths[1] == 1 && lengths[2] == 1 {
+                let symbol = bits.read_bits(7)? as u16;
+                if symbol >= 128 {
+                    return Err(LhaDecodeError::InvalidSymbol {
+                        table: "offset",
+                        symbol,
+                    });
+                }
+                return Ok(CodeTable::single(symbol));
+            }
+        }
+        return CodeTable::from_lengths(&lengths, "offset");
+    }
+    // ready_made(1) from the original LHa static-Huffman decoder.
+    let fixed: [u8; 7] = [1, 1, 3, 6, 13, 31, 78];
+    let mut lengths = [0u8; 128];
+    let mut length = 2u8;
+    let mut table_index = 0usize;
+    for (index, slot) in lengths.iter_mut().enumerate() {
+        while table_index < fixed.len() && usize::from(fixed[table_index]) == index {
+            length += 1;
+            table_index += 1;
+        }
+        *slot = length;
+    }
+    CodeTable::from_lengths(&lengths, "offset")
+}
+
+/// Decode `-lh3-` compressed bytes: an 8 KiB sliding dictionary with static
+/// literal/length and high-offset Huffman trees plus six raw low-offset bits.
+pub fn decode_lh3(
+    compressed: &[u8],
+    original_size: u64,
+    max_output: u64,
+) -> Result<Vec<u8>, LhaDecodeError> {
+    if original_size > max_output {
+        return Err(LhaDecodeError::OutputLimitExceeded {
+            limit: max_output,
+            declared: original_size,
+        });
+    }
+    let target =
+        usize::try_from(original_size).map_err(|_| LhaDecodeError::OutputLimitExceeded {
+            limit: max_output,
+            declared: original_size,
+        })?;
+    let mut output: Vec<u8> = Vec::new();
+    output
+        .try_reserve_exact(target)
+        .map_err(|_| LhaDecodeError::Allocation)?;
+    const DICTIONARY_SIZE: usize = 1 << 13;
+    let mut ring = vec![b' '; DICTIONARY_SIZE];
+    let mut ring_pos = 0usize;
+    let mut bits = BitReader::new(compressed);
+    let mut block_remaining: u32 = 0;
+    let mut code_table = CodeTable::empty();
+    let mut offset_table = CodeTable::empty();
+    while (output.len() as u64) < original_size {
+        if block_remaining == 0 {
+            let block_commands = bits.read_bits(16)?;
+            if block_commands == 0 {
+                return Err(LhaDecodeError::ZeroLengthBlock);
+            }
+            block_remaining = block_commands;
+            code_table = read_lh3_code_table(&mut bits)?;
+            offset_table = read_lh3_offset_table(&mut bits)?;
+        }
+        block_remaining -= 1;
+        let mut code = code_table.decode(&mut bits, "literal/length")?;
+        if code == 285 {
+            code = code
+                .checked_add(bits.read_bits(8)? as u16)
+                .ok_or(LhaDecodeError::InvalidTable("literal/length"))?;
+        }
+        if code < 256 {
+            let byte = code as u8;
+            ring[ring_pos] = byte;
+            ring_pos += 1;
+            if ring_pos == DICTIONARY_SIZE {
+                ring_pos = 0;
+            }
+            output.push(byte);
+            continue;
+        }
+        let length = usize::from(code)
+            .checked_sub(253)
+            .ok_or(LhaDecodeError::InvalidSymbol {
+                table: "literal/length",
+                symbol: code,
+            })?;
+        let offset_symbol = offset_table.decode(&mut bits, "offset")?;
+        if offset_symbol >= 128 {
+            return Err(LhaDecodeError::InvalidSymbol {
+                table: "offset",
+                symbol: offset_symbol,
+            });
+        }
+        let low = bits.read_bits(6)? as usize;
+        let distance = ((usize::from(offset_symbol) << 6) | low) + 1;
+        if distance > DICTIONARY_SIZE {
+            return Err(LhaDecodeError::InvalidDistance {
+                distance: distance as u32,
+                dictionary_size: DICTIONARY_SIZE as u32,
+            });
+        }
+        let produced = output.len() as u64;
+        let remaining = original_size - produced;
+        if length as u64 > remaining {
+            return Err(LhaDecodeError::OutputOverrun {
+                produced,
+                requested: length as u64,
+                declared: original_size,
+            });
+        }
+        let mut source = (ring_pos + DICTIONARY_SIZE - distance) % DICTIONARY_SIZE;
+        for _ in 0..length {
+            let byte = ring[source];
+            ring[ring_pos] = byte;
+            output.push(byte);
+            source += 1;
+            if source == DICTIONARY_SIZE {
+                source = 0;
+            }
+            ring_pos += 1;
+            if ring_pos == DICTIONARY_SIZE {
+                ring_pos = 0;
+            }
+        }
+    }
+    Ok(output)
+}
+
 /// Decode `-lh4-` compressed bytes. Its bitstream layout is the same as
 /// `-lh5-`; only the encoder's block sizing differs.
 pub fn decode_lh4(
@@ -509,6 +671,7 @@ pub fn decode(
         LhaCodec::Stored => decode_stored(compressed, original_size, max_output),
         LhaCodec::Lh1 => decode_lh1(compressed, original_size, max_output),
         LhaCodec::Lh2 => decode_lh2(compressed, original_size, max_output),
+        LhaCodec::Lh3 => decode_lh3(compressed, original_size, max_output),
         LhaCodec::Lh4 => decode_lh4(compressed, original_size, max_output),
         LhaCodec::Lh5 => decode_lh5(compressed, original_size, max_output),
         LhaCodec::Lh6 => decode_lh6(compressed, original_size, max_output),

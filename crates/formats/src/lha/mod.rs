@@ -63,6 +63,8 @@ pub enum LhaMethod {
     Lh1,
     /// `-lh2-`: 8 KiB dictionary with adaptive Huffman for literals/lengths and positions.
     Lh2,
+    /// `-lh3-`: 8 KiB dictionary with static Huffman for literals/lengths and positions.
+    Lh3,
     /// `-lh4-`: static Huffman using the `-lh5-` layout.
     Lh4,
     /// `-lh5-`: 8 KiB dictionary.
@@ -89,6 +91,7 @@ impl LhaMethod {
             b"-lh0-" => Self::Stored,
             b"-lh1-" => Self::Lh1,
             b"-lh2-" => Self::Lh2,
+            b"-lh3-" => Self::Lh3,
             b"-lh4-" => Self::Lh4,
             b"-lh5-" => Self::Lh5,
             b"-lh6-" => Self::Lh6,
@@ -106,6 +109,7 @@ impl LhaMethod {
             Self::Stored => *b"-lh0-",
             Self::Lh1 => *b"-lh1-",
             Self::Lh2 => *b"-lh2-",
+            Self::Lh3 => *b"-lh3-",
             Self::Lh4 => *b"-lh4-",
             Self::Lh5 => *b"-lh5-",
             Self::Lh6 => *b"-lh6-",
@@ -125,6 +129,7 @@ impl LhaMethod {
             Self::Stored
                 | Self::Lh1
                 | Self::Lh2
+                | Self::Lh3
                 | Self::Lh4
                 | Self::Lh5
                 | Self::Lh6
@@ -243,6 +248,7 @@ impl LhaEntry {
             LhaMethod::Stored => Some(LhaCodec::Stored),
             LhaMethod::Lh1 => Some(LhaCodec::Lh1),
             LhaMethod::Lh2 => Some(LhaCodec::Lh2),
+            LhaMethod::Lh3 => Some(LhaCodec::Lh3),
             LhaMethod::Lh4 => Some(LhaCodec::Lh4),
             LhaMethod::Lh5 => Some(LhaCodec::Lh5),
             LhaMethod::Lh6 => Some(LhaCodec::Lh6),

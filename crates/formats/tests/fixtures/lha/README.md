@@ -154,7 +154,13 @@ incompressible stored members). Those temporary archives are not committed.
 ## Parser/decoder scope notes
 
 * Supported header levels: 0, 1, 2, 3. Split/multi-volume archives are not
-  supported. `level2_lh2.lzh` is a synthetic level-2 archive whose `-lh2-`
+  supported. `level2_lh3.lzh` is a synthetic level-2 archive with a 404-byte
+  `-lh3-` payload produced by a small test-side MSB-first bit writer: block 1
+  uses a 9-bit literal/length tree (symbols 0..256), the fixed lh3 offset
+  table, literal `A` and a length-3/distance-1 match; block 2 uses the same
+  literal tree, a dynamic 7-bit offset table, literal `B` and a length-3/
+  distance-1 match. The decoded output is `AAAABBBB` (CRC-16 0x1ba3).
+  `level2_lh2.lzh` is a synthetic level-2 archive whose `-lh2-`
   payload was generated from `payload/repeat.txt` with the `compcol` 0.7.0
   encoder (88 bytes, CRC-16 0xf6bf). `level3_lh5.lzh` is a synthetic level-3 wrapper around the real
   LH5 compressed bytes of `repeat.txt` from `level2_lh5.lzh`, with extended
@@ -162,11 +168,12 @@ incompressible stored members). Those temporary archives are not committed.
   resolved name is `dir/repeat.txt`); it has no common-CRC extended header.
 * Decodable methods: `-lh0-` (stored), `-lh1-` (4 KiB dictionary, legacy
   adaptive Huffman), `-lh2-` (8 KiB dictionary, adaptive literal/length and
-  position Huffman through `compcol` 0.7.0), `-lh4-` (same static-Huffman layout as `-lh5-`),
+  position Huffman through `compcol` 0.7.0), `-lh3-` (8 KiB dictionary,
+  static literal/length and position Huffman), `-lh4-` (same static-Huffman layout as `-lh5-`),
   `-lh5-` (8 KiB dictionary), `-lh6-`
   (32 KiB dictionary), `-lh7-` (64 KiB dictionary), `-lz5-` (legacy LArc
   4 KiB ring) and `-lzs-` (legacy LArc 2 KiB ring). Other methods such as
-  `-lh3-` is listed with its raw five-byte ID and fail decoding with
+  Other methods such as `-lh8-` are listed with their raw five-byte ID and fail decoding with
   `UnsupportedMethod`; they are never skipped. LHA has no standard encrypted
   method ID, so any non-standard/encrypted method likewise remains unsupported
   and fails explicitly (or fails the CRC check if it masquerades as a known

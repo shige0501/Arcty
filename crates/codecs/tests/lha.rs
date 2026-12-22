@@ -177,6 +177,7 @@ fn codec_ids_and_dictionary_sizes() {
     assert_eq!(LhaCodec::from_method_id(b"-lh0-"), Some(LhaCodec::Stored));
     assert_eq!(LhaCodec::from_method_id(b"-lh1-"), Some(LhaCodec::Lh1));
     assert_eq!(LhaCodec::from_method_id(b"-lh2-"), Some(LhaCodec::Lh2));
+    assert_eq!(LhaCodec::from_method_id(b"-lh3-"), Some(LhaCodec::Lh3));
     assert_eq!(LhaCodec::from_method_id(b"-lh4-"), Some(LhaCodec::Lh4));
     assert_eq!(LhaCodec::from_method_id(b"-lh5-"), Some(LhaCodec::Lh5));
     assert_eq!(LhaCodec::from_method_id(b"-lh6-"), Some(LhaCodec::Lh6));
@@ -184,11 +185,12 @@ fn codec_ids_and_dictionary_sizes() {
     assert_eq!(LhaCodec::from_method_id(b"-lz5-"), Some(LhaCodec::Lz5));
     assert_eq!(LhaCodec::from_method_id(b"-lzs-"), Some(LhaCodec::Lzs));
     assert_eq!(LhaCodec::from_method_id(b"-lhd-"), None);
-    assert_eq!(LhaCodec::from_method_id(b"-lh3-"), None);
+    assert_eq!(LhaCodec::from_method_id(b"-lh8-"), None);
     for codec in [
         LhaCodec::Stored,
         LhaCodec::Lh1,
         LhaCodec::Lh2,
+        LhaCodec::Lh3,
         LhaCodec::Lh4,
         LhaCodec::Lh5,
         LhaCodec::Lh6,
@@ -201,6 +203,7 @@ fn codec_ids_and_dictionary_sizes() {
     assert_eq!(LhaCodec::Stored.dictionary_size(), 0);
     assert_eq!(LhaCodec::Lh1.dictionary_size(), 4 * 1024);
     assert_eq!(LhaCodec::Lh2.dictionary_size(), 8 * 1024);
+    assert_eq!(LhaCodec::Lh3.dictionary_size(), 8 * 1024);
     assert_eq!(LhaCodec::Lh4.dictionary_size(), 8 * 1024);
     assert_eq!(LhaCodec::Lh5.dictionary_size(), 8 * 1024);
     assert_eq!(LhaCodec::Lh6.dictionary_size(), 32 * 1024);

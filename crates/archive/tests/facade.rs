@@ -1128,7 +1128,7 @@ fn lha_links_directories_and_unsupported_methods_are_explicit() {
         ErrorKind::Plan(PlanErrorKind::UnsupportedEntryKind(_))
     ));
 
-    let mut synthetic = lha_level0_member(b"-lh3-", b"mystery.txt", b"opaque");
+    let mut synthetic = lha_level0_member(b"-lh8-", b"mystery.txt", b"opaque");
     synthetic.extend_from_slice(&lha_level0_member(b"-lh0-", b"empty.txt", b""));
     synthetic.push(0);
     let unsupported = Archive::open_bytes(synthetic).unwrap();

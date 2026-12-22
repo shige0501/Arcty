@@ -2795,3 +2795,32 @@ fn tar_sparse_overlay_crosses_read_chunks_without_memory_budget() {
         .unwrap();
     assert_eq!(completed.workspace.files["sparse.bin"], expected);
 }
+
+#[cfg(feature = "deflate")]
+#[test]
+fn malformed_split_mszip_cabinet_parts_never_panic() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/cab");
+    let parts: Vec<Vec<u8>> = (1..=5)
+        .map(|index| fs::read(base.join(format!("split_mszip.part{index}.cab"))).unwrap())
+        .collect();
+    let limits = arcty_formats::IndexLimits::default();
+    for cut in [0usize, 1, 16, 35, 36, 64, 128, 256] {
+        let mut mutated = parts.clone();
+        let cut = cut.min(mutated[0].len());
+        mutated[0].truncate(cut);
+        let _ = Archive::open_cab_parts(&mutated, &limits);
+    }
+    for part_index in 0..parts.len() {
+        for index in 0..64.min(parts[part_index].len()) {
+            for bit in 0..8u8 {
+                let mut mutated = parts.clone();
+                mutated[part_index][index] ^= 1 << bit;
+                let _ = Archive::open_cab_parts(&mutated, &limits);
+            }
+        }
+    }
+    let mut reversed = parts.clone();
+    reversed.reverse();
+    assert!(Archive::open_cab_parts(&reversed, &limits).is_err());
+    let _ = Archive::open_cab_parts(&parts[..4], &limits);
+}

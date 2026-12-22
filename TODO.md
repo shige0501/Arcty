@@ -17,24 +17,26 @@ Store-only archive テスト 66 件、MSRV 1.88.0、Linux / Windows / WASM コ�
 
 ## P0: 0.1.0 公開前に確認・実施する
 
-- [ ] **公開用ドキュメントの整備**
-  - [ ] README の英語版を用意し、日本語版と 2 言語構成にする（英語を既定、日本語を併記。他の言語は需要を見て追加）
-  - [ ] 英語版・日本語版で対応形式、既知の制限、テスト件数、ライセンス表記を同期する
-  - [ ] 0.1.0 リリースノートに「早期公開プレビュー」であることと主要な未対応機能を明記する
-- [ ] **ライセンス・由来の最終確認**
-  - [ ] `THIRD_PARTY_NOTICES.md` と `Cargo.lock` の依存ライセンス一覧を再照合する
-  - [ ] vendored な `vendor/ruzstd`（MIT、ローカルパッチ）と `vendor/lzxd`（MIT OR Apache-2.0、ローカルパッチ）の通知・差分を確認する
-  - [ ] libmspack / cabextract 由来のテストフィクスチャ（`tests/corpus/cab/quantum_mixed.cab`、`split_mszip.part1..5.cab`。LGPL-2.1 の test data として notice 済み）の再配布条件を確認する
-  - [ ] RAR 7.12 / RAR 6.24 で生成したテストフィクスチャ、LHA / 7z / その他コーパスの由来・再配布可否を確認する
-  - [ ] `rar-reader`（BSD-2-Clause）、`ppmd-rust`（CC0-1.0 OR MIT-0）、`compcol`（MIT）、`crc32fast`（MIT OR Apache-2.0）などの notice が最新の依存関係と一致していることを確認する
+- [x] **公開用ドキュメントの整備**
+  - [x] README の英語版を用意し、日本語版と 2 言語構成にする（英語を既定、日本語を併記。他の言語は需要を見て追加）
+  - [x] 英語版・日本語版で対応形式、既知の制限、テスト件数、ライセンス表記を同期する
+  - [x] 0.1.0 リリースノート（`CHANGELOG.md` / `CHANGELOG.ja.md`）に「早期公開プレビュー」であることと主要な未対応機能を明記する
+- [x] **ライセンス・由来の確認（文書・記録の監査）**
+  - [x] `THIRD_PARTY_NOTICES.md` と `Cargo.lock` の依存ライセンス一覧を再照合する
+  - [x] vendored な `vendor/ruzstd`（MIT、ローカルパッチ）と `vendor/lzxd`（MIT OR Apache-2.0、ローカルパッチ）の通知・差分を確認する
+  - [x] libmspack / cabextract 由来のテストフィクスチャ（`tests/corpus/cab/quantum_mixed.cab`、`split_mszip.part1..5.cab`。LGPL-2.1 の test data として notice 済み）の由来を記録する
+  - [x] RAR 7.12 / RAR 6.24 で生成したテストフィクスチャ、LHA / 7z / LZ4 / Unix compress / Zstandard / LZMA コーパスの由来 README を整備する
+  - [x] `rar-reader`（BSD-2-Clause）、`ppmd-rust`（CC0-1.0 OR MIT-0）、`compcol`（MIT）、`crc32fast`（MIT OR Apache-2.0）などの notice が最新の依存関係と一致していることを確認する
+  - [ ] 人間による法務・再配布条件の最終確認（記録と由来は整備済み。公開前に確認する）
 - [ ] **リリース作業（人間の確認後）**
-  - [ ] 公開前の最終 `./scripts/verify.sh` と clean な working tree を確認する
-  - [ ] `git push` はガード付きのため、内容を確認したうえで明示的に実行する
-  - [ ] 0.1.0 のタグ・GitHub Release・必要なら crates.io 公開手順を決める
-  - [ ] GitHub 上の CI 実走を確認する（この環境では workflow 定義の確認までで、GitHub 上の実行は未確認）
-- [ ] **公開時の注意書き**
-  - [ ] 長時間ファジング・第三者セキュリティ監査は未実施であることを明記する
-  - [ ] 重要なデータはバックアップしたうえで試すよう案内する
+  - [x] 公開前の最終 `./scripts/verify.sh` と clean な working tree を確認する（検証基準コミット `c5a9233`）
+  - [x] private GitHub リポジトリ `shige0501/Arcty` へ `main` を push する（Actions は無効化済み）
+  - [x] fresh clone で `cargo test --workspace` と CLI の probe/verify/extract を確認する
+  - [ ] public への切り替え、0.1.0 のタグ・GitHub Release・必要なら crates.io 公開手順を決める
+  - [ ] GitHub 上の CI 実走を確認する（現在 Actions 無効・ローカル CI 中心）
+- [x] **公開時の注意書き**
+  - [x] 長時間ファジング・第三者セキュリティ監査は未実施であることをリリースノートに明記する
+  - [x] 重要なデータはバックアップしたうえで試すよう案内する
 
 ---
 

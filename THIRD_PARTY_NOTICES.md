@@ -147,3 +147,24 @@ repository (LGPL-2.1; test fixtures only).
 CRC-32 checksums are computed through `crc32fast` 1.5.6 (MIT OR Apache-2.0,
 MSRV 1.63), which selects SIMD / PCLMULQDQ accelerated implementations at
 runtime where available and otherwise uses a portable table backend.
+
+
+## Test fixture provenance
+
+All synthetic corpus data created for Arcty (including LZMA, Zstandard, LZ4,
+Unix compress, synthetic CAB files, LHA synthetic wrappers, 7z/PPmd/BCJ2 and
+RAR generation outputs) is distributed under the repository's MIT OR
+Apache-2.0 license unless noted below.
+
+- `tests/corpus/cab/quantum_mixed.cab`, `split_mszip.part1.cab` through
+  `split_mszip.part5.cab`, and the libarchive LZX fixtures are third-party
+  test data as described in `tests/corpus/cab/README.md` (libmspack/cabextract
+  LGPL-2.1 test data; libarchive BSD-2-Clause test fixtures). They are used
+  only as test inputs and are not linked into Arcty.
+- `archive-design-examples.zip` (and its copy under `tests/corpus/`) contains
+  project-generated design verification examples (`Backref.lean`,
+  `extraction.qnt`, `backref.rs`, `overlap.zip`, README) created for Arcty.
+- RAR, 7z and LHA archives were generated with RARLAB RAR 7.12/6.24,
+  7-Zip 23.01/25.01, and LHa for Unix respectively, using only synthetic
+  payloads; those tools are not redistributed in this repository. See the
+  individual corpus README files for commands, tools and SHA-256 hashes.

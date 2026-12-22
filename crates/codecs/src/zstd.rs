@@ -143,6 +143,208 @@ pub fn decompress_zstd_to_sink(
     decompress_zstd_with_dictionary_to_sink(input, max_output, None, sink)
 }
 
+struct RawRleBlock {
+    rle_byte: Option<u8>,
+    offset: usize,
+    length: usize,
+}
+
+struct RawRlePlan {
+    blocks: Vec<RawRleBlock>,
+    checksum: Option<u32>,
+    total: u64,
+}
+
+/// Recognize a single Zstandard frame made only of Raw/RLE blocks. Such
+/// blocks do not reference previous history, so they can be produced in
+/// parallel. Frames with compressed blocks return `None` and use the normal
+/// sequential ruzstd path.
+fn parse_raw_rle_frame(frame: &[u8]) -> Result<Option<RawRlePlan>, ZstdError> {
+    if frame.len() < 6 || frame[..4] != [0x28, 0xB5, 0x2F, 0xFD] {
+        return Ok(None);
+    }
+    let mut pos = 4usize;
+    let descriptor = *frame
+        .get(pos)
+        .ok_or_else(|| ZstdError::Decode("truncated Zstandard frame descriptor".to_owned()))?;
+    pos += 1;
+    if descriptor & 0x08 != 0 {
+        return Err(ZstdError::Decode(
+            "reserved Zstandard frame bit is set".to_owned(),
+        ));
+    }
+    let content_size_flag = descriptor >> 6;
+    let single_segment = descriptor & 0x20 != 0;
+    let checksum = descriptor & 0x04 != 0;
+    let dict_id_flag = descriptor & 0x03;
+    if !single_segment {
+        pos += 1;
+        if pos > frame.len() {
+            return Err(ZstdError::Decode(
+                "truncated Zstandard window descriptor".to_owned(),
+            ));
+        }
+    }
+    let dict_size = match dict_id_flag {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    pos += dict_size;
+    let content_size = match content_size_flag {
+        0 => usize::from(single_segment),
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    pos += content_size;
+    if pos > frame.len() {
+        return Err(ZstdError::Decode(
+            "truncated Zstandard frame header".to_owned(),
+        ));
+    }
+    let mut blocks = Vec::new();
+    let mut total = 0u64;
+    loop {
+        let header = frame
+            .get(pos..pos + 3)
+            .ok_or_else(|| ZstdError::Decode("truncated Zstandard block header".to_owned()))?;
+        let value =
+            u32::from(header[0]) | (u32::from(header[1]) << 8) | (u32::from(header[2]) << 16);
+        let last = value & 1 != 0;
+        let block_type = (value >> 1) & 3;
+        let size = (value >> 3) as usize;
+        pos += 3;
+        if block_type == 3 {
+            return Err(ZstdError::Decode(
+                "reserved Zstandard block type".to_owned(),
+            ));
+        }
+        if block_type == 2 {
+            return Ok(None);
+        }
+        if block_type == 0 {
+            let end = pos
+                .checked_add(size)
+                .filter(|&end| end <= frame.len())
+                .ok_or_else(|| ZstdError::Decode("truncated Zstandard block".to_owned()))?;
+            blocks.push(RawRleBlock {
+                rle_byte: None,
+                offset: pos,
+                length: size,
+            });
+            total = total.saturating_add(size as u64);
+            pos = end;
+        } else {
+            let byte = *frame
+                .get(pos)
+                .ok_or_else(|| ZstdError::Decode("truncated Zstandard RLE block".to_owned()))?;
+            blocks.push(RawRleBlock {
+                rle_byte: Some(byte),
+                offset: pos,
+                length: size,
+            });
+            total = total.saturating_add(size as u64);
+            pos += 1;
+        }
+        if last {
+            break;
+        }
+    }
+    let checksum = if checksum {
+        let bytes = frame
+            .get(pos..pos + 4)
+            .ok_or_else(|| ZstdError::Decode("truncated Zstandard checksum".to_owned()))?;
+        pos += 4;
+        Some(u32::from_le_bytes(bytes.try_into().unwrap()))
+    } else {
+        None
+    };
+    if pos != frame.len() {
+        return Ok(None);
+    }
+    Ok(Some(RawRlePlan {
+        blocks,
+        checksum,
+        total,
+    }))
+}
+
+fn decode_raw_rle_parallel(
+    frame: &[u8],
+    plan: &RawRlePlan,
+    max_output: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, ZstdError> {
+    if plan.total > max_output {
+        return Err(ZstdError::OutputLimitExceeded {
+            limit: max_output,
+            produced: 0,
+        });
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(plan.blocks.len().max(1));
+    type Slot = std::sync::Mutex<Option<Vec<u8>>>;
+    let results: Vec<Slot> = plan
+        .blocks
+        .iter()
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= plan.blocks.len() {
+                    break;
+                }
+                let block = &plan.blocks[index];
+                let output = match block.rle_byte {
+                    Some(byte) => vec![byte; block.length],
+                    None => frame[block.offset..block.offset + block.length].to_vec(),
+                };
+                *results[index].lock().unwrap() = Some(output);
+            });
+        }
+    });
+    let mut total = 0u64;
+    let mut checksum_hasher = plan.checksum.map(|_| {
+        let mut hasher = twox_hash::XxHash64::with_seed(0);
+        // Ensure the Hasher trait is in scope.
+        let _ = &mut hasher as &mut dyn std::hash::Hasher;
+        hasher
+    });
+    for slot in results {
+        let output = slot
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .ok_or_else(|| {
+                ZstdError::Decode("Zstandard block worker produced no result".to_owned())
+            })?;
+        if let Some(hasher) = checksum_hasher.as_mut() {
+            use std::hash::Hasher as _;
+            hasher.write(&output);
+        }
+        if !output.is_empty() {
+            sink(&output).map_err(ZstdError::Sink)?;
+        }
+        total = total.saturating_add(output.len() as u64);
+    }
+    if let (Some(expected), Some(hasher)) = (plan.checksum, checksum_hasher) {
+        use std::hash::Hasher as _;
+        let actual = hasher.finish() as u32;
+        if actual != expected {
+            return Err(ZstdError::Decode(
+                "Zstandard content checksum mismatch".to_owned(),
+            ));
+        }
+    }
+    Ok(total)
+}
+
 /// Decode Zstandard frames with an optional dictionary. Bytes beginning with
 /// the standard dictionary magic `0xEC30A437` are parsed as a formatted
 /// dictionary; any other bytes are used as a raw content dictionary.
@@ -156,6 +358,15 @@ pub fn decompress_zstd_with_dictionary_to_sink(
         return Err(ZstdError::Decode("empty input".to_owned()));
     }
     let ranges = frame_ranges(input)?;
+    if ranges.len() == 1 {
+        let (start, end) = ranges[0];
+        let frame = &input[start..end];
+        if let Some(plan) = parse_raw_rle_frame(frame)? {
+            if plan.blocks.len() > 1 {
+                return decode_raw_rle_parallel(frame, &plan, max_output, sink);
+            }
+        }
+    }
     if ranges.len() > 1 {
         let workers = std::thread::available_parallelism()
             .map(|count| count.get())

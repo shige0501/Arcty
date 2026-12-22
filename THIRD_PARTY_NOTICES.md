@@ -42,6 +42,7 @@ license text.
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
+| twox-hash | 2.1.5 | MIT |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | version_check | 0.9.5 | MIT/Apache-2.0 |

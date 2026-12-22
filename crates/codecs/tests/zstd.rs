@@ -272,3 +272,56 @@ fn corrupt_raw_dictionary_frames_never_panic() {
         }
     }
 }
+
+fn raw_rle_frame(with_checksum: bool) -> (Vec<u8>, Vec<u8>) {
+    let mut frame = vec![
+        0x28,
+        0xb5,
+        0x2f,
+        0xfd,
+        if with_checksum { 0x04 } else { 0x00 },
+        0x00,
+    ];
+    frame.extend_from_slice(&[0x20, 0x00, 0x00, 1, 2, 3, 4]);
+    frame.extend_from_slice(&[0x2a, 0x00, 0x00, 0xaa]);
+    frame.extend_from_slice(&[0x19, 0x00, 0x00, 5, 6, 7]);
+    let expected = vec![1, 2, 3, 4, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 5, 6, 7];
+    if with_checksum {
+        use std::hash::Hasher as _;
+        let mut hasher = twox_hash::XxHash64::with_seed(0);
+        hasher.write(&expected);
+        let checksum = (hasher.finish() as u32).to_le_bytes();
+        frame.extend_from_slice(&checksum);
+    }
+    (frame, expected)
+}
+
+#[test]
+fn decodes_parallel_raw_rle_frame_and_checksum() {
+    let (frame, expected) = raw_rle_frame(true);
+    assert_eq!(decompress_zstd(&frame, 100).unwrap(), expected);
+    let mut streamed = Vec::new();
+    decompress_zstd_to_sink(&frame, 100, &mut |chunk| {
+        streamed.extend_from_slice(chunk);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(streamed, expected);
+    let mut bad = frame.clone();
+    let last = bad.len() - 1;
+    bad[last] ^= 0xff;
+    assert!(matches!(
+        decompress_zstd(&bad, 100),
+        Err(ZstdError::Decode(_))
+    ));
+    assert!(matches!(
+        decompress_zstd(&frame, 5),
+        Err(ZstdError::OutputLimitExceeded { .. })
+    ));
+    assert!(matches!(
+        decompress_zstd_to_sink(&frame, 100, &mut |_| Err("sink full".to_owned())),
+        Err(ZstdError::Sink(_))
+    ));
+    let (no_checksum, expected) = raw_rle_frame(false);
+    assert_eq!(decompress_zstd(&no_checksum, 100).unwrap(), expected);
+}

@@ -169,18 +169,18 @@ crates/extract   計画・安全パス・名前解決・Job・Workspace 契約�
     ├──────────────┤
 crates/formats   ZIP32/JAR/APK、TAR、LHA、7z、RAR5 の索引・ヘッダー・検査付き範囲
     │
-crates/codecs    CRC-32（crc32fast のSIMDバックエンド）/CRC-16、DEFLATE / Deflate64、GZIP、LZMA/LZMA2、LHA LH1/2/4/5/6/7・LZ5/LZS（OS 非依存）
+crates/codecs    CRC-32（crc32fast のSIMDバックエンド）/CRC-16、DEFLATE / Deflate64、GZIP、LZMA/LZMA2、LHA LH1〜7・LZ5/LZS、XZ、Zstd、bzip2、LZ4（OS 非依存）
 
 spec/quint       ジョブと範囲の有限モデル（実行時依存なし）
 proofs/lean      LZ77 参照モデルの定理（実行時依存なし）
 tests/corpus     実データ回帰テスト
 ```
 
-- 全クレートで `unsafe` を禁止。コアの `arcty-codecs` は標準ライブラリだけで、ファイル・パス・時計・スレッド・乱数を知らない。
+- 自前クレートで `unsafe` を禁止。コアの `arcty-codecs` は OS 非依存で、pure Rust の補助クレート以外は標準ライブラリを利用する。
 - ファイル I/O は `ArchiveInput`（再読可能な範囲読み取り）と `Workspace`（排他出力）の外側アダプターに隔離する。デコーダーへファイル作成権限や項目名を渡さない。
-- コーデックと形式解析は実行時外部依存なし。名前変換に `encoding_rs`、衝突検査に `unicode-normalization`、CLI の Ctrl-C に `ctrlc` を使う。既存の圧縮・書庫解析ライブラリは実行時依存に含めない。
+- 形式解析は自前実装を基本とし、補助的に `encoding_rs`、`unicode-normalization`、`ctrlc`、`crc32fast`、`ruzstd`、`rar-reader`、`ppmd-rust`、`compcol`、`lzxd`、`aes`、`cbc`、`sha2`、`twox-hash` を利用する。詳細とライセンスは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照。
 - `deflate` feature を無効にすると ZIP は Store のみ、GZIP は無効になり、Deflate/GZIP 項目は明示エラーになる。TAR・LHA・7z・RAR5 のリーダーは引き続きビルドされる。
-- **非 ZIP 形式の初期実装上の制約**: TAR/GZIP/LHA/7z/RAR5 はアダプターがペイロードを上限付きメモリバッファへ正規化してから、共通の計画・検査・ジョブ・安全パス・出力エンジンへ渡す（`IndexLimits.max_normalized_bytes`、既定 512 MiB）。TAR の GNU sparse 項目は `SparseOverlayInput` により、穴を読み取り時にゼロ合成し格納済み extent を元入力から直接読む仮想範囲として共通エンジンへ渡す（論理サイズ全体をメモリへ展開しない）。`tar.gz` や圧縮 7z は開く段階で全体を復号するため、ZIP のようなチャンク単位の逐次展開・開く段階での Ctrl-C キャンセル・進捗通知はまだない。7z ソリッドの複数項目は各項目取得時にフォルダを復号する。巨大書庫向けのストリーミング化は次の拡張点。
+- **非 ZIP 形式のストリーミング範囲**: GZIP / LZ4 / Zstandard / bzip2 / Unix compress / legacy LZMA1 / XZ は圧縮入力を `Read` またはレンジ読みで処理し、TAR はメタデータだけを逐次索引化する。TAR の GNU sparse は `SparseOverlayInput` により、穴を読み取り時にゼロ合成し格納済み extent を元入力から直接読む仮想範囲として共通エンジンへ渡す（論理サイズ全体をメモリへ展開しない）。LHA / 7z / 圧縮 RAR は開く段階でフォルダー／全項目をスプールへ復号するため、選択項目だけの遅延復号ではなく、開く段階の Ctrl-C・進捗通知・巨大書庫の完全な低メモリ処理は未保証。
 
 ## 検証
 
@@ -208,7 +208,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 440 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01/25.01 生成物、RAR5 は RAR 7.12 生成物、RAR4 は RAR 6.24 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-22 の実測では Rust 440 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ・範囲・バッチモデル検査、Apalache による網羅探索と到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01/25.01 生成物、RAR5 は RAR 7.12 生成物、RAR4 は RAR 6.24 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 
@@ -222,8 +222,4 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 - [LICENSE-APACHE](LICENSE-APACHE): 特許許諾と変更表示の条件を明示する Apache-2.0。企業の法務確認を通しやすい。
 - Rust エコシステムで広く使われる組み合わせであり、片方だけを選ぶより採用時の摩擦が小さい。コントリビューションも同じデュアルライセンスで受け入れる想定。
 
-依存クレートのライセンス一覧と配布条件の最終確認は、公開前に `cargo license` 等で別途行う。
-
-## ライセンス
-
-Arcty 本体は MIT OR Apache-2.0 です。依存クレート（`ruzstd` を含む）のライセンス一覧と `ruzstd` の MIT 全文は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
+依存クレートのライセンス一覧と配布条件の最終確認は、公開前に `cargo license` 等で別途行う。現在の依存クレート一覧と notice は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。

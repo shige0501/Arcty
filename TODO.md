@@ -8,7 +8,7 @@
 過去のラウンド記録や設計メモには当時のスナップショットが残っているため、
 現在の未達・未検証項目はこのファイルを優先する。
 
-基準状態: `version = "0.1.0"`、最新コミット `c5a9233`、
+基準状態: `version = "0.1.0"`、検証基準コミット `c5a9233`、
 Rust テスト 440 件成功（codecs 148 / formats 129 / extract 41 / archive 78 / CLI 44）、
 Store-only archive テスト 66 件、MSRV 1.88.0、Linux / Windows / WASM コンパイル確認、
 `./scripts/verify.sh` 成功（Quint/Apalache、Lean 49 定理の監査を含む）。

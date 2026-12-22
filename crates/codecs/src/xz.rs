@@ -911,6 +911,287 @@ fn decode_xz_block(job: &XzBlockJob) -> Result<Vec<u8>, XzError> {
     Ok(decoded)
 }
 
+fn build_stream_filters(job: &XzBlockJob) -> Option<Vec<StreamFilterStep>> {
+    if !matches!(job.check_type, 0x00 | 0x01 | 0x04 | 0x0A)
+        || !job
+            .filters
+            .last()
+            .is_some_and(|(id, _)| *id == FILTER_LZMA2)
+    {
+        return None;
+    }
+    let mut steps = Vec::new();
+    let mut supported = true;
+    for (id, props) in job.filters[..job.filters.len() - 1].iter().rev() {
+        match *id {
+            FILTER_DELTA if props.len() == 1 => {
+                steps.push(StreamFilterStep::Delta(StreamingDelta::new(
+                    usize::from(props[0]) + 1,
+                )));
+            }
+            FILTER_ARMTHUMB if props.is_empty() || props.len() == 4 => {
+                let now_pos = if props.len() == 4 {
+                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                } else {
+                    0
+                };
+                steps.push(StreamFilterStep::ArmThumb(StreamingArmThumb::new(now_pos)));
+            }
+            FILTER_RISCV if props.is_empty() || props.len() == 4 => {
+                let now_pos = if props.len() == 4 {
+                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                } else {
+                    0
+                };
+                steps.push(StreamFilterStep::RiscV(StreamingRiscV::new(now_pos)));
+            }
+            FILTER_X86 if props.is_empty() || props.len() == 4 => {
+                let now_pos = if props.len() == 4 {
+                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                } else {
+                    0
+                };
+                steps.push(StreamFilterStep::X86(StreamingX86::new(now_pos)));
+            }
+            FILTER_ARM | FILTER_ARM64 | FILTER_POWERPC | FILTER_SPARC | FILTER_IA64
+                if props.is_empty() || props.len() == 4 =>
+            {
+                let kind = match *id {
+                    FILTER_ARM => WordFilterKind::Arm,
+                    FILTER_ARM64 => WordFilterKind::Arm64,
+                    FILTER_POWERPC => WordFilterKind::PowerPc,
+                    FILTER_SPARC => WordFilterKind::Sparc,
+                    FILTER_IA64 => WordFilterKind::Ia64,
+                    _ => unreachable!(),
+                };
+                let now_pos = if props.len() == 4 {
+                    u32::from_le_bytes(props.as_slice().try_into().unwrap())
+                } else {
+                    0
+                };
+                steps.push(StreamFilterStep::Words(StreamingWordFilter::new(
+                    kind, now_pos,
+                )));
+            }
+            _ => {
+                supported = false;
+                break;
+            }
+        }
+    }
+    supported.then_some(steps)
+}
+
+fn decode_xz_block_stream(
+    job: &XzBlockJob,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), XzError> {
+    let Some(mut filters) = build_stream_filters(job) else {
+        return Err(XzError::InvalidData("unsupported XZ streaming filter"));
+    };
+    let limits = LzmaLimits {
+        max_output_size: job.max_output,
+        ..LzmaLimits::default()
+    };
+    let mut crc32_state = Crc32::new();
+    let mut crc64_state = u64::MAX;
+    let mut sha256_state = Sha256::new();
+    let check_type = job.check_type;
+    let mut update_checks = |data: &[u8]| match check_type {
+        0x01 => crc32_state.update(data),
+        0x04 => {
+            for &byte in data {
+                crc64_state ^= u64::from(byte);
+                for _ in 0..8 {
+                    crc64_state = if crc64_state & 1 != 0 {
+                        (crc64_state >> 1) ^ CRC64_POLY
+                    } else {
+                        crc64_state >> 1
+                    };
+                }
+            }
+        }
+        0x0A => sha256_state.update(data),
+        _ => {}
+    };
+    let mut sink_error: Option<String> = None;
+    let mut forwarding = |chunk: &[u8]| -> Result<(), String> {
+        let filtered_storage;
+        let filtered: &[u8] = if filters.is_empty() {
+            chunk
+        } else {
+            let mut current = filters[0].process(chunk);
+            for step in &mut filters[1..] {
+                current = step.process(&current);
+            }
+            filtered_storage = current;
+            &filtered_storage
+        };
+        update_checks(filtered);
+        match sink(filtered) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                sink_error = Some(error);
+                Err("sink failed".to_owned())
+            }
+        }
+    };
+    let result = decompress_lzma2_to_sink(
+        &job.compressed,
+        job.property,
+        job.uncompressed,
+        limits,
+        &mut forwarding,
+    );
+    if let Some(error) = sink_error {
+        return Err(XzError::Sink(error));
+    }
+    result.map_err(XzError::Lzma)?;
+    let mut pending = Vec::new();
+    for index in 0..filters.len() {
+        let tail = filters[index].finish();
+        if tail.is_empty() {
+            continue;
+        }
+        let mut current = tail;
+        for step in &mut filters[index + 1..] {
+            current = step.process(&current);
+        }
+        pending.extend_from_slice(&current);
+    }
+    if !pending.is_empty() {
+        update_checks(&pending);
+        if let Err(error) = sink(&pending) {
+            return Err(XzError::Sink(error));
+        }
+    }
+    match check_type {
+        0x01 => {
+            let expected =
+                u32::from_le_bytes(job.check_bytes.as_slice().try_into().unwrap()) as u64;
+            let actual = u64::from(crc32_state.finalize());
+            if expected != actual {
+                return Err(XzError::ChecksumMismatch {
+                    kind: "CRC32",
+                    expected,
+                    actual,
+                });
+            }
+        }
+        0x04 => {
+            let expected = u64::from_le_bytes(job.check_bytes.as_slice().try_into().unwrap());
+            let actual = !crc64_state;
+            if expected != actual {
+                return Err(XzError::ChecksumMismatch {
+                    kind: "CRC64",
+                    expected,
+                    actual,
+                });
+            }
+        }
+        0x0A => {
+            let actual = sha256_state.finalize();
+            if job.check_bytes.as_slice() != actual.as_slice() {
+                return Err(XzError::InvalidData("SHA-256 check mismatch"));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+struct XzTempFile {
+    path: std::path::PathBuf,
+}
+
+impl Drop for XzTempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn decode_xz_blocks_parallel_streams(
+    jobs: &[XzBlockJob],
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), XzError> {
+    use std::io::{Read, Write};
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut temps = Vec::with_capacity(jobs.len());
+    for index in 0..jobs.len() {
+        let serial = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "arcty-xz-{}-{}-{}.tmp",
+            std::process::id(),
+            serial,
+            index
+        ));
+        temps.push(XzTempFile { path });
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(jobs.len());
+    type Slot = std::sync::Mutex<Option<Result<(), XzError>>>;
+    let results: Vec<Slot> = (0..jobs.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= jobs.len() {
+                    break;
+                }
+                let result = (|| -> Result<(), XzError> {
+                    let file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&temps[index].path)
+                        .map_err(|_| {
+                            XzError::InvalidData("could not create XZ temporary spill file")
+                        })?;
+                    let mut writer = std::io::BufWriter::new(file);
+                    let mut write_sink = |chunk: &[u8]| -> Result<(), String> {
+                        writer.write_all(chunk).map_err(|error| error.to_string())
+                    };
+                    decode_xz_block_stream(&jobs[index], &mut write_sink)?;
+                    writer
+                        .flush()
+                        .map_err(|error| XzError::Sink(error.to_string()))
+                })();
+                *results[index].lock().unwrap() = Some(result);
+            });
+        }
+    });
+    let mut collected = Vec::with_capacity(jobs.len());
+    for slot in results {
+        let result = slot
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .ok_or(XzError::InvalidData("XZ block worker produced no result"))?;
+        collected.push(result);
+    }
+    for result in collected {
+        result?;
+    }
+    let mut buffer = [0u8; 64 * 1024];
+    for temp in &temps {
+        let mut file = std::fs::File::open(&temp.path)
+            .map_err(|_| XzError::InvalidData("could not open XZ temporary spill file"))?;
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|_| XzError::InvalidData("could not read XZ temporary spill file"))?;
+            if read == 0 {
+                break;
+            }
+            sink(&buffer[..read]).map_err(XzError::Sink)?;
+        }
+    }
+    Ok(())
+}
+
 /// Decode a single XZ stream into a caller-provided sink. Each LZMA2 block is
 /// decoded to one bounded vector, checked, then written to the sink.
 fn decompress_xz_single_to_sink(
@@ -1152,186 +1433,12 @@ fn decompress_xz_single_to_sink(
     // filters can forward decoded chunks directly to the caller's sink while
     // updating the integrity check incrementally. Multiple blocks keep the
     // parallel/vector block path.
-    let stream_filters = if jobs.len() == 1
-        && matches!(jobs[0].check_type, 0x00 | 0x01 | 0x04 | 0x0A)
-        && jobs[0]
-            .filters
-            .last()
-            .is_some_and(|(id, _)| *id == FILTER_LZMA2)
-    {
-        let mut steps = Vec::new();
-        let mut supported = true;
-        for (id, props) in jobs[0].filters[..jobs[0].filters.len() - 1].iter().rev() {
-            match *id {
-                FILTER_DELTA if props.len() == 1 => {
-                    steps.push(StreamFilterStep::Delta(StreamingDelta::new(
-                        usize::from(props[0]) + 1,
-                    )));
-                }
-                FILTER_ARMTHUMB if props.is_empty() || props.len() == 4 => {
-                    let now_pos = if props.len() == 4 {
-                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                    } else {
-                        0
-                    };
-                    steps.push(StreamFilterStep::ArmThumb(StreamingArmThumb::new(now_pos)));
-                }
-                FILTER_RISCV if props.is_empty() || props.len() == 4 => {
-                    let now_pos = if props.len() == 4 {
-                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                    } else {
-                        0
-                    };
-                    steps.push(StreamFilterStep::RiscV(StreamingRiscV::new(now_pos)));
-                }
-                FILTER_X86 if props.is_empty() || props.len() == 4 => {
-                    let now_pos = if props.len() == 4 {
-                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                    } else {
-                        0
-                    };
-                    steps.push(StreamFilterStep::X86(StreamingX86::new(now_pos)));
-                }
-                FILTER_ARM | FILTER_ARM64 | FILTER_POWERPC | FILTER_SPARC | FILTER_IA64
-                    if props.is_empty() || props.len() == 4 =>
-                {
-                    let kind = match *id {
-                        FILTER_ARM => WordFilterKind::Arm,
-                        FILTER_ARM64 => WordFilterKind::Arm64,
-                        FILTER_POWERPC => WordFilterKind::PowerPc,
-                        FILTER_SPARC => WordFilterKind::Sparc,
-                        FILTER_IA64 => WordFilterKind::Ia64,
-                        _ => unreachable!(),
-                    };
-                    let now_pos = if props.len() == 4 {
-                        u32::from_le_bytes(props.as_slice().try_into().unwrap())
-                    } else {
-                        0
-                    };
-                    steps.push(StreamFilterStep::Words(StreamingWordFilter::new(
-                        kind, now_pos,
-                    )));
-                }
-                _ => {
-                    supported = false;
-                    break;
-                }
-            }
-        }
-        supported.then_some(steps)
-    } else {
-        None
-    };
-    if let Some(mut filters) = stream_filters {
-        let job = &jobs[0];
-        let limits = LzmaLimits {
-            max_output_size: job.max_output,
-            ..LzmaLimits::default()
-        };
-        let mut crc32_state = Crc32::new();
-        let mut crc64_state = u64::MAX;
-        let mut sha256_state = Sha256::new();
-        let check_type = job.check_type;
-        let mut update_checks = |data: &[u8]| match check_type {
-            0x01 => crc32_state.update(data),
-            0x04 => {
-                for &byte in data {
-                    crc64_state ^= u64::from(byte);
-                    for _ in 0..8 {
-                        crc64_state = if crc64_state & 1 != 0 {
-                            (crc64_state >> 1) ^ CRC64_POLY
-                        } else {
-                            crc64_state >> 1
-                        };
-                    }
-                }
-            }
-            0x0A => sha256_state.update(data),
-            _ => {}
-        };
-        let mut sink_error: Option<String> = None;
-        let mut forwarding = |chunk: &[u8]| -> Result<(), String> {
-            let filtered_storage;
-            let filtered: &[u8] = if filters.is_empty() {
-                chunk
-            } else {
-                let mut current = filters[0].process(chunk);
-                for step in &mut filters[1..] {
-                    current = step.process(&current);
-                }
-                filtered_storage = current;
-                &filtered_storage
-            };
-            update_checks(filtered);
-            match sink(filtered) {
-                Ok(()) => Ok(()),
-                Err(error) => {
-                    sink_error = Some(error);
-                    Err("sink failed".to_owned())
-                }
-            }
-        };
-        let result = decompress_lzma2_to_sink(
-            &job.compressed,
-            job.property,
-            job.uncompressed,
-            limits,
-            &mut forwarding,
-        );
-        if let Some(error) = sink_error {
-            return Err(XzError::Sink(error));
-        }
-        result.map_err(XzError::Lzma)?;
-        let mut pending = Vec::new();
-        for index in 0..filters.len() {
-            let tail = filters[index].finish();
-            if tail.is_empty() {
-                continue;
-            }
-            let mut current = tail;
-            for step in &mut filters[index + 1..] {
-                current = step.process(&current);
-            }
-            pending.extend_from_slice(&current);
-        }
-        if !pending.is_empty() {
-            update_checks(&pending);
-            if let Err(error) = sink(&pending) {
-                return Err(XzError::Sink(error));
-            }
-        }
-        match check_type {
-            0x01 => {
-                let expected =
-                    u32::from_le_bytes(job.check_bytes.as_slice().try_into().unwrap()) as u64;
-                let actual = u64::from(crc32_state.finalize());
-                if expected != actual {
-                    return Err(XzError::ChecksumMismatch {
-                        kind: "CRC32",
-                        expected,
-                        actual,
-                    });
-                }
-            }
-            0x04 => {
-                let expected = u64::from_le_bytes(job.check_bytes.as_slice().try_into().unwrap());
-                let actual = !crc64_state;
-                if expected != actual {
-                    return Err(XzError::ChecksumMismatch {
-                        kind: "CRC64",
-                        expected,
-                        actual,
-                    });
-                }
-            }
-            0x0A => {
-                let actual = sha256_state.finalize();
-                if job.check_bytes.as_slice() != actual.as_slice() {
-                    return Err(XzError::InvalidData("SHA-256 check mismatch"));
-                }
-            }
-            _ => {}
-        }
+    if jobs.len() == 1 && build_stream_filters(&jobs[0]).is_some() {
+        decode_xz_block_stream(&jobs[0], sink)?;
+        return Ok(produced_total);
+    }
+    if jobs.len() > 1 && jobs.iter().all(|job| build_stream_filters(job).is_some()) {
+        decode_xz_blocks_parallel_streams(&jobs, sink)?;
         return Ok(produced_total);
     }
     let decoded_blocks = if jobs.len() > 1 {

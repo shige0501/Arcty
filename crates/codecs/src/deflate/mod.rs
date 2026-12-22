@@ -616,11 +616,85 @@ pub(crate) fn parse_dynamic_header(
     Some(Ok(cursor))
 }
 
+/// Fast path for a raw DEFLATE stream made only of multiple stored blocks.
+/// Stored blocks carry independent byte payloads, so they can be copied in
+/// parallel. Any non-stored block, malformed header, trailing data or output
+/// limit excess returns `None` and falls back to the full streaming decoder.
+fn try_decompress_stored_blocks(input: &[u8], output_limit: usize) -> Option<Vec<u8>> {
+    let mut pos = 0usize;
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let header = *input.get(pos)?;
+        pos += 1;
+        let last = header & 1 != 0;
+        if (header >> 1) & 3 != 0 {
+            return None;
+        }
+        let length_bytes = input.get(pos..pos + 2)?;
+        let length = usize::from(u16::from_le_bytes(length_bytes.try_into().ok()?));
+        let complement_bytes = input.get(pos + 2..pos + 4)?;
+        let complement = u16::from_le_bytes(complement_bytes.try_into().ok()?);
+        if u16::from_le_bytes([length as u8, (length >> 8) as u8]) != !complement {
+            return None;
+        }
+        pos += 4;
+        let end = pos.checked_add(length)?;
+        if end > input.len() {
+            return None;
+        }
+        total = total.checked_add(length)?;
+        if total > output_limit {
+            return None;
+        }
+        blocks.push((pos, length));
+        pos = end;
+        if last {
+            break;
+        }
+    }
+    if pos != input.len() || blocks.len() <= 1 {
+        return None;
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(blocks.len());
+    type Slot = std::sync::Mutex<Option<Vec<u8>>>;
+    let results: Vec<Slot> = blocks.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= blocks.len() {
+                    break;
+                }
+                let (start, length) = blocks[index];
+                *results[index].lock().unwrap() = Some(input[start..start + length].to_vec());
+            });
+        }
+    });
+    let mut output = Vec::with_capacity(total);
+    for slot in results {
+        output.extend_from_slice(
+            &slot
+                .into_inner()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .expect("DEFLATE stored block worker produced no result"),
+        );
+    }
+    Some(output)
+}
+
 /// Decode one complete raw DEFLATE stream into a new `Vec<u8>`.
 ///
 /// `output_limit` bounds the total output. Extra complete bytes after the
 /// final block are rejected with [`CodecError::TrailingData`].
 pub fn decompress(input: &[u8], output_limit: usize) -> Result<Vec<u8>, CodecError> {
+    if let Some(output) = try_decompress_stored_blocks(input, output_limit) {
+        return Ok(output);
+    }
     let mut decoder = DeflateDecoder::with_output_limit(output_limit as u64);
     let mut output = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -661,6 +735,9 @@ pub fn decompress_with_dictionary(
     output_limit: usize,
     dictionary: &[u8],
 ) -> Result<Vec<u8>, CodecError> {
+    if let Some(output) = try_decompress_stored_blocks(input, output_limit) {
+        return Ok(output);
+    }
     let mut decoder = DeflateDecoder::with_output_limit(output_limit as u64);
     decoder.history = HistoryWindow::from_bytes(dictionary);
     let mut output = Vec::new();

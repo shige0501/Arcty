@@ -7,7 +7,7 @@
 | 領域 | 状態 |
 | --- | --- |
 | コンテナ | ZIP32/ZIP64（`.zip` / `.jar` / `.apk`）、TAR、GZIP / TAR.GZ、LHA/LZH、単一ボリューム 7z、RAR5/RAR4（平文ヘッダー、Store、LZSS/PPMd 圧縮）、Unix ar（`.ar` / `.deb` / `.a`）、CPIO newc/crc/odc/binary、LZ4 / TAR.LZ4、XZ / TAR.XZ、bzip2 / TAR.BZ2、Unix compress `.Z` / TAR.Z、Zstandard `.zst` / TAR.ZST、legacy LZMA1、CAB（非圧縮・MSZIP・LZX・Quantum） |
-| 方式 | Store / raw DEFLATE / Deflate64、GZIP、LZMA/LZMA2、bzip2、XZ（LZMA2/Delta/BCJ）、LZ4、Unix compress LZW、LHA `-lh0-` / `-lh1-` / `-lh2-` / `-lh4-` / `-lh5-` / `-lh6-` / `-lh7-` / `-lz5-` / `-lzs-`、7z Copy/LZMA/LZMA2/PPMd/bzip2/Deflate/Zstd/BCJ/BCJ2/Delta、ZIP 方法 9/12/14/93/95、RAR5/RAR4 Store を自前実装し、RAR の圧縮・ソリッド・フィルター・BLAKE2sp は pure Rust `rar-reader`、Zstandard は pure Rust `ruzstd`、CAB の LZX は `lzxd`、Quantum と LHA `-lh2-` は `compcol` を利用 |
+| 方式 | Store / raw DEFLATE（複数 stored ブロック並列対応）/ Deflate64、GZIP、LZMA/LZMA2、bzip2、XZ（LZMA2/Delta/BCJ）、LZ4、Unix compress LZW、LHA `-lh0-` / `-lh1-` / `-lh2-` / `-lh4-` / `-lh5-` / `-lh6-` / `-lh7-` / `-lz5-` / `-lzs-`、7z Copy/LZMA/LZMA2/PPMd/bzip2/Deflate/Zstd/BCJ/BCJ2/Delta、ZIP 方法 9/12/14/93/95、RAR5/RAR4 Store を自前実装し、RAR の圧縮・ソリッド・フィルター・BLAKE2sp は pure Rust `rar-reader`、Zstandard は pure Rust `ruzstd`、CAB の LZX は `lzxd`、Quantum と LHA `-lh2-` は `compcol` を利用 |
 | ユースケース | probe、ページ単位 list、選択／全件 plan、ファイルを書かない verify、トランザクション extract、検証／展開／保存のキャンセル、完成結果の非上書き export、CLI の `export --workspace` による別プロセス再試行 |
 | 名前・安全 | UTF-8 フラグ、Info-ZIP Unicode Path の検証、Windows-31J の明示デコード、制御文字・親参照・絶対パス・ドライブ・予約名の拒否、NFKC＋小文字化による衝突検出、排他的ファイル作成 |
 | 配布 | Rust ライブラリ（5 クレート）と CLI。コアは OS 非依存で、WebAssembly／Windows／Linux 向けにコンパイル確認済み |
@@ -206,7 +206,7 @@ quint verify spec/quint/job.qnt --max-steps=8 --observation reachesTooLate
 (cd proofs/lean && lake build)
 ```
 
-2026-12-21 の実測では Rust 435 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01/25.01 生成物、RAR5 は RAR 7.12 生成物、RAR4 は RAR 6.24 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
+2026-12-21 の実測では Rust 436 テスト（1.98.0 と宣言 MSRV の 1.88.0）、Quint の安全ジョブ 11 テスト・範囲 6 テスト・対照モデル 1 テスト、Apalache による Q01 の全実行探索と 5 つの到達可能性観測、Lean の監査対象 49 定理が通過。提供サンプル ZIP の展開結果はシステムの `unzip` と全ファイル一致した。追加形式は各形式の実フィクスチャ（TAR/GZIP はテスト内生成、LHA は LHa for Unix 生成物、7z は 7-Zip 23.01/25.01 生成物、RAR5 は RAR 7.12 生成物、RAR4 は RAR 6.24 生成物）で検証している。詳細な対応表、Quint のトレース統計と網羅範囲、Lean の定理・公理、交差コンパイル結果、未達事項は [docs/verification.md](docs/verification.md) にまとめている。
 
 **証明についての注意**: Lean が証明しているのは LZ77 参照モデルであり、配布 Rust の `HistoryWindow` やデコーダー全体が Lean モデルと一致することはまだ形式証明されていない。Quint の Q01 は Apalache により最大8ステップの全実行を探索し、状態変化が最大5ステップであることから全到達状態を網羅するが、非有界の帰納証明や時間的性質の証明ではなく、Rust とのリファインメント証明でもない。Charon/Aeneas の導入、D05、製品コード対応証明、Quint Connect は次の段階の作業。
 

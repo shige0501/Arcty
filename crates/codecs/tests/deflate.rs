@@ -285,3 +285,29 @@ fn decode_stream(
         }
     }
 }
+
+fn stored_block(last: bool, payload: &[u8]) -> Vec<u8> {
+    let length = payload.len() as u16;
+    let mut block = vec![if last { 1 } else { 0 }];
+    block.extend_from_slice(&length.to_le_bytes());
+    block.extend_from_slice(&(!length).to_le_bytes());
+    block.extend_from_slice(payload);
+    block
+}
+
+#[test]
+fn decompresses_multiple_stored_blocks_in_parallel() {
+    let mut stream = Vec::new();
+    stream.extend_from_slice(&stored_block(false, b"first stored block "));
+    stream.extend_from_slice(&stored_block(false, b""));
+    stream.extend_from_slice(&stored_block(true, &vec![0x5a; 60_000]));
+    let mut expected = b"first stored block ".to_vec();
+    expected.extend_from_slice(&vec![0x5a; 60_000]);
+    assert_eq!(decompress(&stream, expected.len()).unwrap(), expected);
+    assert_eq!(
+        arcty_codecs::deflate::decompress_with_dictionary(&stream, expected.len(), b"history")
+            .unwrap(),
+        expected
+    );
+    assert!(decompress(&stream, expected.len() - 1).is_err());
+}
